@@ -27,7 +27,7 @@ import { ALL_DAYS, dayOptions, readPick } from "@/lib/derive/job-days";
 import { SOURCE_FILTER, defaultJobSource, readJobSource, type JobSourceKey } from "@/lib/derive/job-source";
 import type { JobSort } from "@/lib/api/jobs";
 import { ErrorState } from "@/components/app/error-state";
-import { formatRelative } from "@/lib/format/timezone";
+import { formatPostedAge } from "@/lib/format/timezone";
 import { cn } from "@/lib/cn";
 import { EASE_OUT, POPOVER_TRANSITION } from "@/lib/motion";
 import { Button } from "@/components/ui/button";
@@ -375,7 +375,7 @@ export function JobExplorer({
                             <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-caption text-[var(--color-text-3)]">
                               <span className="inline-flex items-center gap-1"><PortalLogo portal={rowPortal} domain={job.company.domain} size={16} />{PORTALS[rowPortal].label}</span>
                               {job.rateMax ? <span className="font-mono">${job.rateMin}–{job.rateMax}/hr</span> : null}
-                              {job.postedAt ? <span>{formatRelative(job.postedAt)}</span> : null}
+                              {job.postedAt ? <span>{formatPostedAge(job.postedAt)}</span> : null}
                               {job.excludesC2C ? <Tag tone="amber">No C2C</Tag> : null}
                             </div>
                           </div>
@@ -486,7 +486,7 @@ function JobDetailHeader({
         <div className="min-w-0">
           <div className="mb-2 flex flex-wrap items-center gap-2 text-mono-sm uppercase tracking-[0.12em] text-[var(--color-text-3)]">
             <PortalLogo portal={portal} domain={job.company.domain} size={20} />
-            <span>{job.company.name}</span><span>·</span><span>{PORTALS[portal].label}</span>{job.postedAt ? <><span>·</span><span>{formatRelative(job.postedAt)}</span></> : null}
+            <span>{job.company.name}</span><span>·</span><span>{PORTALS[portal].label}</span>{job.postedAt ? <><span>·</span><span>{formatPostedAge(job.postedAt)}</span></> : null}
           </div>
           <h2 className="max-w-3xl text-h1 text-[var(--color-text)]">{job.title}</h2>
           <div className="mt-2 flex flex-wrap items-center gap-2 text-sm text-[var(--color-text-2)]">

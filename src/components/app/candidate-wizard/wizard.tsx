@@ -23,7 +23,7 @@ import { StepResume } from "./step-resume";
 import { StepWorkRate } from "./step-work-rate";
 import { Stepper } from "./stepper";
 import { SummaryCard } from "./summary-card";
-import { useWizard } from "./use-wizard";
+import { stepDepth, useWizard } from "./use-wizard";
 
 const STATUS_PHRASE: Record<Candidate["status"], string> = { ON_BENCH: "on the bench", INTERVIEWING: "interviewing", OFFER: "at offer", PLACED: "placed", PAUSED: "paused", INACTIVE: "inactive" };
 const phrases = WORKING_STATUSES.map((status) => STATUS_PHRASE[status]);
@@ -68,7 +68,9 @@ export function CandidateWizard() {
   }, [step]);
 
   const leave = useCallback(() => {
-    if (window.history.length > 1) router.back();
+    // Past every step entry this flow added, back to the page the flow was opened from.
+    const steps = stepDepth();
+    if (window.history.length > steps + 1) window.history.go(-(steps + 1));
     else router.push(toHref("candidates"));
   }, [router, toHref]);
 
@@ -84,7 +86,7 @@ export function CandidateWizard() {
         const nameOf = (id: string | null) => (id ? team.data?.find((user) => user.id === id)?.name ?? null : null);
         setCreated({ id: candidate.id, name: candidate.fullName, bdeName: nameOf(candidate.bdeId), managerName: nameOf(candidate.managerId) ?? "the manager" });
         wizard.reset();
-        wizard.goTo("resume");
+        wizard.goTo("resume", { replace: true });
       },
     });
   }, [create, createBlock, values, team.data, wizard]);

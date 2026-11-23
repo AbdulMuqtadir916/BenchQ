@@ -2,7 +2,7 @@
 
 import { ArrowUpRight, Clock3 } from "lucide-react";
 import type { Job } from "@/lib/schemas/job";
-import { formatRelative } from "@/lib/format/timezone";
+import { formatPostedAge } from "@/lib/format/timezone";
 import { jobLocation } from "@/lib/format/job";
 import { useJob } from "@/lib/hooks/use-jobs";
 import { Button } from "@/components/ui/button";
@@ -30,7 +30,7 @@ export function SourcePreview({ job, portal, onOpenSource = null }: { job: Job; 
         <div className="p-5">
           <div className="mb-5 flex items-start gap-3">
             <PortalLogo portal="COMPANY" domain={job.company.domain} size={40} />
-            <div><h3 className="text-h2 text-[var(--color-text)]">{job.title}</h3><p className="mt-0.5 text-sm text-[var(--color-text-2)]">{job.company.name} · {jobLocation(job)}</p><p className="mt-1 inline-flex items-center gap-1 text-caption text-[var(--color-text-3)]"><Clock3 size={12} />{job.postedAt ? `Posted ${formatRelative(job.postedAt)}` : "Posting date not given"}{job.applicantCount ? ` · ${job.applicantCount} applicants` : ""}</p></div>
+            <div><h3 className="text-h2 text-[var(--color-text)]">{job.title}</h3><p className="mt-0.5 text-sm text-[var(--color-text-2)]">{job.company.name} · {jobLocation(job)}</p><p className="mt-1 inline-flex items-center gap-1 text-caption text-[var(--color-text-3)]"><Clock3 size={12} />{job.postedAt ? `Posted ${formatPostedAge(job.postedAt)}` : "Posting date not given"}{job.applicantCount ? ` · ${job.applicantCount} applicants` : ""}</p></div>
           </div>
           {portal === "LINKEDIN" && sourceUrl ? <LinkedInFrame url={sourceUrl} title={job.title} /> : <Description job={job} portal={portal} />}
           {job.requirements.length > 0 ? (

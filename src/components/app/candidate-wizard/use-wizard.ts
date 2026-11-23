@@ -22,6 +22,13 @@ type Action =
   | { type: "start" }
   | { type: "reset" };
 
+/** How many step entries this flow has added to the browser's history, kept in the entry's own state. */
+const DEPTH_KEY = "benchqWizardStepDepth";
+export function stepDepth(): number {
+  const depth: unknown = (window.history.state as Record<string, unknown> | null)?.[DEPTH_KEY];
+  return typeof depth === "number" && depth > 0 ? depth : 0;
+}
+
 const INITIAL: State = { values: EMPTY_VALUES, drafted: new Set(), hasStarted: false };
 const isDraftable = (field: string): field is DraftableField => (DRAFTABLE as readonly string[]).includes(field);
 
@@ -53,15 +60,22 @@ export function useWizard() {
   // A reload starts empty, so a step past an unfinished one opens that one instead.
   const step = firstOpenStep(requested, state.values, state.hasStarted);
 
-  // The native history API, not router.replace: Next keys a page by its search params, so a router navigation would
-  // remount the page and lose everything entered. Next keeps useSearchParams in step with replaceState.
-  const goTo = useCallback((next: StepId) => {
+  // The native history API, not the router: Next keys a page by its search params, so a router navigation would
+  // remount the page and lose everything entered. Next keeps useSearchParams in step with pushState and replaceState.
+  // Each step gets its own history entry, so the browser's back (button or swipe) goes to the step before, not out of
+  // the flow. `replace` is for corrections that shouldn't add an entry.
+  const goTo = useCallback((next: StepId, { replace = false }: { replace?: boolean } = {}) => {
     if (next !== "resume") dispatch({ type: "start" });
-    window.history.replaceState(null, "", next === "resume" ? pathname : `${pathname}?step=${next}`);
+    const url = next === "resume" ? pathname : `${pathname}?step=${next}`;
+    const depth = stepDepth();
+    // Only our own key: Next adds its own state, and passing its `__NA` flag back would make Next skip the update
+    // (it reads that as its own call), so useSearchParams would never see the new step.
+    if (replace) window.history.replaceState({ [DEPTH_KEY]: depth }, "", url);
+    else window.history.pushState({ [DEPTH_KEY]: depth + 1 }, "", url);
   }, [pathname]);
 
   useEffect(() => {
-    if (step !== requested) goTo(step);
+    if (step !== requested) goTo(step, { replace: true });
   }, [step, requested, goTo]);
 
   const set = useCallback(<K extends keyof WizardValues>(field: K, value: WizardValues[K]) => dispatch({ type: "set", field, value }), []);
