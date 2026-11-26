@@ -77,7 +77,7 @@ def test_the_prompts_carry_his_rules_and_the_resume_not_a_profile(monkeypatch):
     _fake_model(monkeypatch, seen)
     _run()
     draft_prompt = seen[1]["prompt"]
-    for rule in ("Exactly 6 bullets for the most recent role", "matched or honestly gapped", "interview backtrack test",
+    for rule in ("Exactly 7 bullets for the most recent role", "matched or honestly gapped", "interview backtrack test",
                  "NO em-dashes", "elevator pitch", "Cut by signal, not by section"):
         assert rule in draft_prompt
     assert "ROLE 1" in draft_prompt and "JOB POSTING" in draft_prompt
@@ -147,7 +147,7 @@ def test_the_verify_step_checks_counts_repetition_and_verbs(monkeypatch):
     _fake_model(monkeypatch, seen)
     _run()
     verify = seen[4]["prompt"]
-    assert "Bullet counts: exactly 6" in verify and "No repetition" in verify and "Participated in code reviews" in verify
+    assert "Bullet counts: exactly 7" in verify and "No repetition" in verify and "Participated in code reviews" in verify
     assert "(2 bullets)" in verify
 
 

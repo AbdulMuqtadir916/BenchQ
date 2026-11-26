@@ -1,5 +1,5 @@
-"""How many bullets each role gets in a tailored résumé (Zuhair 2026-11-17: 6, 4, then 3 for each older role; replaces
-the handoff's ranges 4-6, 3-4, 2-3, under which the model often gave an older role 2).
+"""How many bullets each role gets in a tailored résumé (Zuhair 2026-11-26: 7, 5, then 4 for each older role, with a
+4-page limit; 2026-11-17 it was 6, 4, then 3 with 2 pages, which replaced the handoff's ranges 4-6, 3-4, 2-3).
 
 The prompts ask for the counts and the verify step cuts a role that is over; the model can't add a bullet through an
 edit, so this runs after the fact gate: a role over its count keeps its first bullets (the draft puts the most relevant
@@ -11,8 +11,8 @@ import re
 from backend.resume_tailor import resume_bits as rs
 from backend.resume_tailor.copy_builder import _bullets_of, _roles
 
-FIRST_ROLES = (6, 4)           # the most recent role, then the previous one
-OLDER_ROLE = 3                 # each older role
+FIRST_ROLES = (7, 5)           # the most recent role, then the previous one
+OLDER_ROLE = 4                 # each older role
 _WORDS = re.compile(r"[a-z0-9+#]+")
 # A résumé bullet is one the draft already rewrote when this share of its content words (4+ letters) is in one draft
 # bullet: a rewrite keeps the tools and the nouns.

@@ -104,7 +104,7 @@ def test_the_saves_id_rule_settles_the_copy(monkeypatch):
     settled = _with_ids(CONTENT, _tailored(monkeypatch).content)
     jobs = {job["company"]: job for job in settled["experiences"]}
     assert jobs["Gamma"]["id"] == "job-2"                                            # unchanged
-    # Acme: the draft kept 2 of its 3 bullets and the count step (6, 4, then 3) put the third back from its own
+    # Acme: the draft kept 2 of its 3 bullets and the count step (7, 5, then 4) put the third back from its own
     # résumé lines, so it is unchanged and keeps its ids (2026-11-17).
     assert jobs["Acme"]["id"] == "job-1"
     assert [b["id"] for b in jobs["Acme"]["bullets"]][:2] == ["job-1-b1", "job-1-b2"]   # the same text keeps its id

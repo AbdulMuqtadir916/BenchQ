@@ -86,7 +86,7 @@ async def tailor(base: dict, jd_text: str, title_of_the_job: str = "", *, setup:
     if gated:
         logger.warning(f"Mads tailor: {len(gated)} bullet(s) named what their role does not state: "
                        + "; ".join(sorted({entry['action'] for entry in gated})))
-    # 6, 4, then 3 bullets a role (Zuhair 2026-11-17): a short role gets its own unused résumé bullets.
+    # 7, 5, then 4 bullets a role (Zuhair 2026-11-26): a short role gets its own unused résumé bullets.
     draft, topped_up = bullet_counts.to_count(
         draft, base, [row.get("keyword") for row in analysis.get("keywords") or [] if isinstance(row, dict)])
 
