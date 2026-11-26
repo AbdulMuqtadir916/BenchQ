@@ -13,6 +13,8 @@ export interface TreeVersion {
   isLatest: boolean;
   /** Saved by an OWNER or MANAGER: no delete for the BDE. */
   madeByLead: boolean;
+  /** A tailored version's Match against its job (Q39); null for a base, or until it is worked out. */
+  matchScore: number | null;
 }
 
 export interface TreeTailored {
@@ -43,7 +45,7 @@ export interface TreeCandidate {
 function versionsOf(resume: Resume): TreeVersion[] {
   return [...resume.versions]
     .sort((a, b) => b.versionNumber - a.versionNumber)
-    .map((v: ResumeVersion) => ({ id: v.id, number: v.versionNumber, createdAt: v.createdAt, createdByUserId: v.createdByUserId, isLatest: v.id === resume.latestVersionId, madeByLead: v.madeByLead }));
+    .map((v: ResumeVersion) => ({ id: v.id, number: v.versionNumber, createdAt: v.createdAt, createdByUserId: v.createdByUserId, isLatest: v.id === resume.latestVersionId, madeByLead: v.madeByLead, matchScore: v.atsScore }));
 }
 
 const byCreated = (a: BaseResume, b: BaseResume) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id);
