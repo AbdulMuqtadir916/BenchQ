@@ -116,7 +116,8 @@ def test_the_total_is_scaled_by_the_main_skills_the_resume_has_used():
     java = {"title": "Senior Python Developer", "description": "Requirements\n- 5+ years of Java and Spring Boot\n"
             "- Java microservices with Kafka\n- PostgreSQL\n- Communication skills"}
     out = m.ats_match(resume(), java, today=TODAY)
-    assert out["main_skills_used"] < 0.5 and out["kept_share"] in (0.4, 0.6)
+    # match-1.7 (2026-11-25): the steps were softened from 0.4 / 0.6 (measured against the judges, match_benchmark).
+    assert out["main_skills_used"] < 0.5 and out["kept_share"] in (0.6, 0.75)
     assert "Java" in out["main_skills_missing"]
     assert out["score"] <= out["before_scaling"] * out["kept_share"] + 1
 
