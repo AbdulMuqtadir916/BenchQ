@@ -1,5 +1,5 @@
-"""Bullets a role gets in a tailored résumé (backend/resume_tailor/bullet_counts.py; Zuhair 2026-11-26): 7, 5, then 4
-for each older role. A role over its count keeps its first bullets; a short one gets its own unused résumé bullets,
+"""Bullets a role gets in a tailored résumé (backend/resume_tailor/bullet_counts.py; Zuhair 2026-11-26): 8 for
+every role. A role over its count keeps its first bullets; a short one gets its own unused résumé bullets,
 the most relevant to the posting first, never one the draft already says in other words; a role whose résumé holds
 fewer keeps what it has. And a database seeded with the old ranges gets the new wording, unless someone edited it.
 Every résumé line is made up."""
@@ -17,19 +17,21 @@ def _draft(*counts):
                            for number, count in enumerate(counts, start=1)]}
 
 
-def test_the_counts_are_7_5_then_4():
-    assert [bullet_counts.wanted(n) for n in (1, 2, 3, 4, 9)] == [7, 5, 4, 4, 4]
+def test_every_role_gets_8():
+    assert [bullet_counts.wanted(n) for n in (1, 2, 3, 4, 9)] == [8, 8, 8, 8, 8]
 
 
 def test_a_role_over_its_count_keeps_its_first_bullets():
-    draft, added = bullet_counts.to_count(_draft(9, 5, 4, 2), BASE)
-    assert [len(e["bullets"]) for e in draft["experience"]] == [7, 5, 4, 2] and added == 0
-    assert draft["experience"][0]["bullets"][-1] == "Rewritten point 1.6 about delivery."
+    """A role over 8 is cut to 8; one whose résumé holds fewer keeps all of its own (7, 5 and 2 here)."""
+    draft, added = bullet_counts.to_count(_draft(9, 7, 5, 2), BASE)
+    assert [len(e["bullets"]) for e in draft["experience"]] == [8, 7, 5, 2] and added == 0
+    assert draft["experience"][0]["bullets"][-1] == "Rewritten point 1.7 about delivery."
 
 
 def test_a_short_role_gets_its_own_resume_bullets_most_relevant_first():
-    """The older role had 2: it gets a third and a fourth from its own résumé lines, the keyword's first."""
-    draft, added = bullet_counts.to_count(_draft(7, 5, 2, 2), BASE, keywords=["Kafka"])
+    """The older role had 2: it gets its own résumé lines, the keyword's first, but not one that repeats a line it
+    already took (its résumé's other three say the same thing), so it stops at 4 of its 5."""
+    draft, added = bullet_counts.to_count(_draft(8, 7, 2, 2), BASE, keywords=["Kafka"])
     third = draft["experience"][2]["bullets"]
     assert len(third) == 4 and added == 2
     assert third[2] == "Developer task 3: tuned Kafka streams for alerts."        # names the posting's keyword
@@ -46,10 +48,10 @@ def test_a_resume_bullet_the_draft_already_rewrote_is_not_added_again():
 
 
 def test_the_prompts_ask_for_the_counts():
-    assert "Exactly 7 bullets for the most recent role, 5 for the previous one and 4 for each older role" in prompts.CV_RULES
+    assert "Exactly 8 bullets for every role (fewer only when the role's resume lines hold fewer)" in prompts.CV_RULES
     assert "4-6" not in prompts.CV_RULES and "2-3 a role" not in prompts.REVISE_PROMPT
-    assert "exactly 7, 5, then 4 a role" in prompts.REVISE_PROMPT
-    assert "exactly 7 for the most recent role" in prompts.VERIFY_PROMPT
+    assert "exactly 8 a role" in prompts.REVISE_PROMPT
+    assert "Bullet counts: exactly 8 for every role, fewer only when" in prompts.VERIFY_PROMPT
 
 
 def test_the_page_limit_is_4():

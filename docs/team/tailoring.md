@@ -102,7 +102,7 @@ handoff's base résumé (`build_base_resume`).
 Into `job_runs.meta`, counts only:
 - `gaps`;
 - `fact_gate_changes`;
-- `bullets_added` (2026-11-17): résumé bullets the count step put back to reach 7, 5, then 4 (6, 4, then 3 until 2026-11-26);
+- `bullets_added` (2026-11-17): résumé bullets the count step put back to reach 8 a role (6, 4, then 3 until 2026-11-26);
 - `review_edits_applied` and `review_edits_missed`, and the same two for verify;
 - `keywords`: covered, synonym only, missing (has it), missing (gap);
 - `seconds` and `tokens` (input, output) per step.

@@ -74,6 +74,8 @@ ANALYSIS_SCHEMA = _object("The posting evaluated against the resume.", {
          "priority": _choice("required or preferred.", ["required", "preferred"])},
         "One keyword."),
     "headline_keyword": _text("The most relevant keyword from the posting for the headline."),
+    "domain": _text("The industry the job serves, in one or two words (healthcare, banking, insurance, retail, "
+                    "telecom...), from the posting and the employer; \"\" when it is not clear."),
 })
 
 DRAFT_SCHEMA = _object("The CV drafted for this posting.", {
@@ -86,7 +88,8 @@ DRAFT_SCHEMA = _object("The CV drafted for this posting.", {
                                "years only and no dates; about the candidate, never about what the resume lists or "
                                "lacks."),
     "core_competencies": _list(
-        "5-7 competencies tailored to this posting, the ones the posting stresses first.",
+        "The competencies tailored to this posting, as many as the CV rules ask for, the ones the posting stresses "
+        "first.",
         {"label": _text("The bold category label, in the posting's own term where it truthfully applies; plain text, "
                         "no ** or other markup."),
          "text": _text("One short line (at most about 20 words) of noun phrases naming the candidate's real tools "
@@ -96,9 +99,8 @@ DRAFT_SCHEMA = _object("The CV drafted for this posting.", {
     "experience": _list(
         "One entry per resume role, in the resume's order; every role stays.",
         {"role_number": _number("The role's number as the resume numbers it (ROLE 1 is the most recent)."),
-         "bullets": _texts("The role's bullets, most relevant to this posting first: exactly 7 for the most recent "
-                           "role, 5 for the previous one, 4 for each older role (fewer only when the resume role "
-                           "holds fewer).",
+         "bullets": _texts("The role's bullets, most relevant to this posting first: exactly 8 for every role "
+                           "(fewer only when the resume role holds fewer).",
                            "One bullet as plain text: no list marker, at most about 30 words, no pronouns.")},
         "One role."),
     "projects": _list(

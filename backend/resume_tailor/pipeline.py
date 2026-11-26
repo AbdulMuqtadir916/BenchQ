@@ -6,7 +6,8 @@ through OpenRouter (docs/team/tailoring.md; the tailoring handoff, Part 2 §5).
   3. review   a hiring-manager proxy: grounding audit, Part A exact edits, Part B notes
   4. revise   Part A applied as exact replacements (his Edit tool), then one call for Part B
   5. verify   keyword coverage and his checklist; their edits applied as exact replacements
-  6. gate     in code: every bullet checked against its own role's lines (fact_gate.py)
+  6. gate     in code: every bullet checked against its own role's lines (fact_gate.py), each role brought to its
+              bullet count (bullet_counts.py), and no em dash (dashes.py)
 
 The model writes the copy; code only checks each bullet against its own role, then puts the copy together from the
 final draft with the résumé's own facts (titles, employers, dates, education, contact items).
@@ -27,6 +28,7 @@ from backend.analyzer.model_json import parse_model_json
 from backend.analyzer.prompt_fence import fence
 from backend.resume_tailor import bullet_counts
 from backend.resume_tailor import copy_builder as cb
+from backend.resume_tailor import dashes
 from backend.resume_tailor import fact_gate
 from backend.resume_tailor import resume_bits as rs
 from backend.resume_tailor.settings import PROVIDER, Setup
@@ -86,9 +88,13 @@ async def tailor(base: dict, jd_text: str, title_of_the_job: str = "", *, setup:
     if gated:
         logger.warning(f"Mads tailor: {len(gated)} bullet(s) named what their role does not state: "
                        + "; ".join(sorted({entry['action'] for entry in gated})))
-    # 7, 5, then 4 bullets a role (Zuhair 2026-11-26): a short role gets its own unused résumé bullets.
+    # 8 bullets a role (Zuhair 2026-11-26): a short role gets its own unused résumé bullets.
     draft, topped_up = bullet_counts.to_count(
         draft, base, [row.get("keyword") for row in analysis.get("keywords") or [] if isinstance(row, dict)])
+    # No em dash (the writing style's rule 1, kept in code: Zuhair 2026-11-26).
+    draft, dashed = dashes.draft_without_dashes(draft)
+    if dashed:
+        logger.info(f"Mads tailor: em dashes taken out of {dashed} text(s)")
 
     copy = cb.assemble_v2_resume(as_v2_reply(draft, analysis), base, jd_text, title_of_the_job)
     copy[REPORT_KEY].update({
