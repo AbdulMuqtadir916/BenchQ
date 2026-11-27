@@ -82,6 +82,8 @@ export const queryKeys = {
     aiAvailableModels: () => ["platform", "aiAvailableModels"] as const,
     /** A preset's version history; every preset's without an id (what a save refreshes). */
     aiPresetVersions: (presetId?: string) => (presetId ? ["platform", "aiPresetVersions", presetId] : ["platform", "aiPresetVersions"]) as readonly string[],
+    /** AI spend and search activity for a period, one firm or all (/admin/usage, docs/02 §3.2). */
+    usage: (from: string, to: string, firmId: string) => ["platform", "usage", from, to, firmId || "all"] as const,
     /** The Super Admin's own notifications (07 Q54). */
     notifications: () => ["platform", "notifications"] as const,
   },

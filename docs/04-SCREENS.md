@@ -1030,6 +1030,21 @@ Super Admin only; `g i`. Rules: [integration/08-ai-presets.md](./integration/08-
   placeholders. One box is open at a time: opening another locks the last and keeps its unsaved text until Save or Cancel. Email classification's boxes are **State** and **Question**, as JSON.
 - States: skeleton while loading, an error with retry, and an empty state if no use case exists.
 
+## 14.9b `/admin/usage` — Usage and costs (2026-11-27, Phase S)
+
+Super Admin only; `g u`. Contract: `docs/02` §3.2 (AiUsage, UsageSummary).
+
+- **Filters, in the URL:** firm (all firms and platform, or one firm) and period (Today, Last 7 days, Last 30 days,
+  This month (default), Last month, Custom range with From and To). Periods are IST days, both ends included.
+- **Totals:** AI cost, AI calls (and how many failed), cost per tailoring (and tailorings completed and failed), job
+  searches (and jobs found).
+- **AI spend** split by use case, by firm (all firms only; platform cost shows as "Platform (no firm)"), by model, by
+  preset version and by IST day. Each table shows calls, failed, tokens in and out, cost and share, its Total row last.
+- **Job search:** searches, failed, extension captures, jobs found and kept, and a table by source (found, kept, left
+  out). No search source is paid: search costs only its AI search titles, named in the card.
+- States: skeleton tiles and tables while loading, an error with retry, an empty table when the period has nothing,
+  and a prompt for both dates when a custom range is incomplete.
+
 ## 14.10 Support view
 
 **Start from the firm page:** "View workspace" opens a dialog: firm name, a required reason (min. 10

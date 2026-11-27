@@ -600,7 +600,7 @@ obvious reading and marked **(approved 2026-10-16)** where it appears. Tell me i
 
 ---
 
-### 3.2 System contracts — APPROVED, NOT BUILT (2026-10-19)
+### 3.2 System contracts — APPROVED (2026-10-19); AiUsage and UsageSummary BUILDING (2026-11-27)
 
 > **Status: approved, not built.** Every open question (S1–S12) was answered on 2026-10-19 (07 Q33, Q34)
 > and the answers are applied below. **Nothing is built from it yet** — no schema, fixture, adapter or
@@ -679,57 +679,60 @@ export const ScraperRunSchema = z.object({
 
 **Retention (S7, answered):** scraper runs are kept **90 days**.
 
-#### AiUsage — one call to an AI model
+#### AiUsage — one call to an AI model (updated 2026-11-27: Phase S restarted, Abdul approved)
+
+The backend's `llm_call_log` row, one per model call. Read **only as period summaries** (`UsageSummary`
+below); no screen lists raw calls. Two changes to the 2026-10-19 contract, both because of what was built since:
+
+- **The use cases are the ones that exist** (they replace S8's list, whose job scoring, studio rewrite and job
+  parsing were never built): `RESUME_TAILOR` (`resume_tailor`), `RESUME_PARSE` (`resume_parse`), `SEARCH_TITLES`
+  (`search_titles`), `EMAIL_CLASSIFY` (`email_classification`), `PRESET_TEST` (`preset_test:<use case>`, 08 Q16),
+  `ADMIN_ASSISTANT` (`admin_assistant`, the admin chat), and `OTHER` for any other purpose.
+- **A call can have no firm (amends S6):** preset tests and the admin assistant are platform cost, charged to no
+  firm (08 Q16). Every call made for a firm still carries its `firmId`.
+
+Cost is **micro-US-dollars**, an integer: each row's `cost_usd` is rounded to whole micro-dollars before it is
+summed, so totals never drift (S3). The backend prices each call (S4). Failed calls count when billed (S12).
+
+#### UsageSummary — AI spend and search activity for a period (2026-11-27)
+
+`GET /api/admin/usage?from=YYYY-MM-DD&to=YYYY-MM-DD&firm=<firmId>` (Super Admin only). `from` and `to` are IST
+calendar days, both included (S11); no `firm` means every firm plus platform cost. Every number is summed from
+the rows at request time, never stored.
 
 ```ts
-export const AiPurpose = z.enum([
-  'RESUME_TAILOR',      // the tailoring agent (a tailoring's `job_runs` row, §8.3)
-  'JOB_SCORE_FULL',     // backend purpose "score_full"
-  'JOB_SCORE_LIGHT',    // "score_light"
-  'EMAIL_CLASSIFY',     // "email"
-  'RESUME_REWRITE',     // resume text rewrite: the studio's "Ask AI"
-  'RESUME_PARSE',       // resume parsing on upload
-  'JOB_PARSE',          // job description parsing on capture
-  'OTHER',
-]);                     // S8 (answered, 07 Q34): this list, OTHER allowed
-
-export const AiUsageSchema = z.object({
-  id: z.string(),
-  /** A17 + S6 (answered, 07 Q33): every AI usage row carries its firm — required, never null. */
-  firmId: z.string(),
-  purpose: AiPurpose,
-  provider: z.string(),                 // "anthropic"
-  modelId: z.string(),                  // "claude-sonnet-5-5"
-  inputTokens: z.number().int().nonnegative(),
-  outputTokens: z.number().int().nonnegative(),
-  cacheReadTokens: z.number().int().nonnegative(),
-  cacheWriteTokens: z.number().int().nonnegative(),
-  /**
-   * Cost in **micro-US-dollars** (1 USD = 1,000,000), an integer, so sums never drift (S3, answered: USD,
-   * whole micro-dollars; the backend stores a float `cost_usd`, the mapper converts). S4 (answered): the
-   * backend prices each call at call time from the provider's price list; the frontend never prices.
-   */
-  costMicroUsd: z.number().int().nonnegative(),
-  /** The run this call belongs to (a tailoring's `job_runs` id, §8.3), if any. */
-  runId: z.string().nullable(),
-  jobId: z.string().nullable(),
-  durationMs: z.number().int().nonnegative(),
-  success: z.boolean(),
-  createdAt: z.string().datetime(),
-});
+UsageTotals = {
+  calls: number, failedCalls: number,
+  inputTokens: number, outputTokens: number, cacheReadTokens: number, cacheWriteTokens: number,
+  costMicroUsd: number,
+}
+UsageSummary = {
+  period: { from: string, to: string },               // the IST days asked for
+  firmId: string | null,                                // null = every firm and platform cost
+  ai: {
+    total: UsageTotals,
+    byUseCase: ({ useCase: AiUseCase } & UsageTotals)[],          // the AiUsage use cases above
+    byFirm: ({ firmId: string | null, firmName: string | null } & UsageTotals)[],   // null = platform
+    byModel: ({ modelId: string } & UsageTotals)[],
+    byPreset: ({ useCase: AiUseCase, presetId: string, presetName: string, version: number } & UsageTotals)[],
+    byDay: ({ date: string } & UsageTotals)[],          // IST days with at least one call
+  },
+  tailorings: { completed: number, failed: number,
+                costPerCompletedMicroUsd: number | null },   // tailoring spend / completed tailorings; null when none
+  search: {
+    searches: number, failedSearches: number, captures: number,   // job searches; extension captures
+    found: number, saved: number,                                 // jobs found and kept, every source
+    bySource: { source: string, found: number, saved: number, skipped: number }[],
+    byFirm: { firmId: string, firmName: string, searches: number, found: number, saved: number }[],
+    titlesCostMicroUsd: number,                                   // the AI search titles: search's only cost
+  },
+}
 ```
 
+Search has **no paid service** today (Indeed and LinkedIn are read directly, freehire.me is free): its only cost
+is the AI search titles, which `ai.byUseCase` also counts. A paid source added later adds its own cost here.
+
 **Retention (S7, answered):** AI usage rows are kept **13 months**.
-
-**Derived, never stored** (all on `/admin/system` and, once approved, the overview's AI spend group):
-
-| Value | Definition |
-|---|---|
-| Spend in a period | sum of `costMicroUsd` over the period's rows; failed calls count when the provider billed them (S12). Periods ("this month") are IST calendar periods (S11) |
-| Spend by firm | the same, grouped by `firmId` (always set, S6) |
-| Spend by model | grouped by `modelId` |
-| Tokens by purpose | sums of the four token counts, grouped by `purpose` |
-| Scraper health | the `SCRAPER` rule above (the last run) |
 
 #### Questions for sign-off — all answered (07 Q33, Q34)
 
