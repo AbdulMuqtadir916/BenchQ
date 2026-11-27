@@ -7,7 +7,8 @@ import type { AiSetup } from "@/lib/schemas/ai-presets";
 
 const key = queryKeys.platform.aiSetup;
 
-/** /admin/ai-presets. Every write answers with the whole setup, which replaces the cache; the audit log refreshes too. */
+/** /admin/ai-presets. Every write answers with the whole setup, which replaces the cache; the audit log and the
+ * presets' histories refresh too (an edit is a new version). */
 function useSetupMutation<Input>(write: (input: Input) => Promise<AiSetup>) {
   const client = useQueryClient();
   return useMutation({
@@ -15,6 +16,7 @@ function useSetupMutation<Input>(write: (input: Input) => Promise<AiSetup>) {
     onSuccess: (setup) => {
       client.setQueryData(key(), setup);
       void client.invalidateQueries({ queryKey: queryKeys.platform.audit() });
+      void client.invalidateQueries({ queryKey: queryKeys.platform.aiPresetVersions() });
     },
   });
 }
@@ -25,6 +27,11 @@ export const useAvailableAiModels = (isEnabled: boolean) => useQuery({
   queryFn: aiPresetsApi.availableModels,
   enabled: isEnabled,
   staleTime: 3_600_000,
+});
+/** A preset's versions, newest first, read when its history opens. */
+export const useAiPresetVersions = (presetId: string) => useQuery({
+  queryKey: queryKeys.platform.aiPresetVersions(presetId),
+  queryFn: () => aiPresetsApi.versions(presetId),
 });
 export const useSaveAiProvider = () => useSetupMutation(aiPresetsApi.saveProvider);
 export const useAddAiModel = () => useSetupMutation(aiPresetsApi.addModel);

@@ -219,6 +219,17 @@ def get_setup(db: DbSession = Depends(get_db)):
     return _overview(db)
 
 
+@router.get("/presets/{preset_id}/versions", summary="A preset's versions, newest first (its history)")
+def preset_versions(preset_id: uuid.UUID, db: DbSession = Depends(get_db)):
+    """Every version a preset has had, in the shape `current` has. Versions are never edited (08 Q5): going back to one
+    is an edit that saves its setup as the newest version, so every run keeps the version it used."""
+    preset = _preset(db, preset_id)
+    module = _module(preset.module)
+    rows = (db.query(AiPresetVersion).filter(AiPresetVersion.preset_id == preset.id)
+            .order_by(AiPresetVersion.version.desc()).all())
+    return {"versions": [_version_json(module, row) for row in rows]}
+
+
 @router.get("/available-models", summary="OpenRouter's live model list, to approve from")
 async def available_models():
     try:

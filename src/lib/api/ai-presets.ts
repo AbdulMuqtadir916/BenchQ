@@ -1,5 +1,5 @@
-import type { AiSetup } from "@/lib/schemas/ai-presets";
-import { AiSetupDto, AvailableModelsDto, TestRunDto, toAiSetup } from "./dto/ai-presets";
+import type { AiPresetVersion, AiSetup } from "@/lib/schemas/ai-presets";
+import { AiPresetVersionsDto, AiSetupDto, AvailableModelsDto, TestRunDto, toAiPresetVersion, toAiSetup } from "./dto/ai-presets";
 import { http } from "./http";
 
 const BASE = "/api/admin/ai";
@@ -25,6 +25,9 @@ const setup = (dto: Parameters<typeof toAiSetup>[0]): AiSetup => toAiSetup(dto);
 
 export const aiPresetsApi = {
   get: async () => setup(await http.get(BASE, AiSetupDto)),
+  /** A preset's history, newest first. Going back to a version is `editPreset` with its setup (a new version). */
+  versions: async (id: string): Promise<AiPresetVersion[]> =>
+    (await http.get(`${BASE}/presets/${encodeURIComponent(id)}/versions`, AiPresetVersionsDto)).versions.map(toAiPresetVersion),
   availableModels: () => http.get(`${BASE}/available-models`, AvailableModelsDto),
   saveProvider: async (input: { provider: string; apiKey?: string; force?: boolean }) =>
     setup(await http.put(`${BASE}/provider`, AiSetupDto, {

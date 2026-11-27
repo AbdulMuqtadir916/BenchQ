@@ -72,6 +72,11 @@ These replace the decisions above where they differ.
   classifier preset, or changing the active one's State or Question, sends that exact setup to OpenRouter first.
 - **A removed model can't go live:** a preset on it can't be made active until it's edited to an approved model.
 - **Archiving can be undone:** Restore brings a preset back, not active. Its name stays reserved while archived.
+- **Version history (Zuhair, 2026-11-27):** each preset's History lists every version, newest first, and what each
+  changed from the one before (model, effort, each prompt line by line). Going back to a version saves its setup as
+  the newest version through the ordinary edit (its checks, the test of an active preset, the ledger entry); versions
+  are never edited (Q5), so every run keeps the version it used. Who saved a version isn't shown: it isn't in the
+  contract yet.
 - **Limits:** résumé tailoring 40 and the parser 10 at once **per backend process**, editable on the panel, applied
   without a restart; extra runs wait. Each existing candidate takes **5 saved résumé uploads per firm work day**; the
   next is refused with "Upload limit reached. Next upload at <the firm's next shift start>." The résumé a candidate was

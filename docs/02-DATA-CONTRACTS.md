@@ -854,6 +854,7 @@ case), `ai_preset_versions` (never edited). `llm_call_log` gains `preset_id` and
 | `PUT /provider` | Tests, then saves the provider and key. 422 rejected; 409 unreachable, unless `force` |
 | `POST /models`, `DELETE /models/{id}` | Approves a model from the live list; hides one no active preset uses |
 | `POST /presets`, `PATCH /presets/{id}` | Creates or edits a preset; a model, effort or prompt change is a new version |
+| `GET /presets/{id}/versions` | The preset's history: `{ versions: [...] }`, newest first, each in `current`'s shape. Going back to one is a `PATCH` with its setup (2026-11-27) |
 | `POST /presets/{id}/activate`, `/archive`, `/restore` | Makes it active after testing it (refused if its model is no longer approved); archives one that isn't active; brings an archived one back, not active |
 | `POST /presets/{id}/test-run` | Runs a pasted sample; nothing is saved |
 | `PATCH /limits` | Sets the tailoring and parser limits, applied without a restart |

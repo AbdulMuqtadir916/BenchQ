@@ -207,6 +207,7 @@ ROUTE_ACCESS: dict[str, Access] = {
     "DELETE /api/admin/ai/models/{model_uuid}": A,
     "POST /api/admin/ai/presets": A,
     "PATCH /api/admin/ai/presets/{preset_id}": A,
+    "GET /api/admin/ai/presets/{preset_id}/versions": A,
     "POST /api/admin/ai/presets/{preset_id}/activate": A,
     "POST /api/admin/ai/presets/{preset_id}/archive": A,
     "POST /api/admin/ai/presets/{preset_id}/restore": A,

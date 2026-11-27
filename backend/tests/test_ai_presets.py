@@ -434,3 +434,39 @@ def test_an_archived_preset_can_be_restored_not_active(api_client, ai):
     r = api_client.post(f"/api/admin/ai/presets/{second['id']}/restore")
     restored = next(p for p in _module(r.json(), "search_titles")["presets"] if p["id"] == second["id"])
     assert r.status_code == 200 and restored["archived_at"] is None and not restored["is_active"]
+
+
+def test_a_presets_history_lists_every_version_newest_first(api_client, ai):
+    created = api_client.post("/api/admin/ai/presets", json=_body(_setup(api_client))).json()
+    preset = next(p for p in _module(created, "search_titles")["presets"] if p["name"] == "Second")
+    first_prompt = preset["current"]["prompts"]["prompt"]
+    url = f"/api/admin/ai/presets/{preset['id']}"
+    api_client.patch(url, json={"prompts": {"prompt": "New wording for {target_role}"}})
+    r = api_client.get(f"{url}/versions")
+    assert r.status_code == 200, r.text
+    versions = r.json()["versions"]
+    assert [v["version"] for v in versions] == [2, 1]
+    assert versions[0]["prompts"]["prompt"] == "New wording for {target_role}"
+    assert versions[1]["prompts"]["prompt"] == first_prompt
+    assert set(versions[0]) == {"version", "model_id", "effort", "prompts", "created_at"}   # the shape `current` has
+
+
+def test_going_back_to_a_version_saves_it_as_the_newest_and_keeps_the_rest(api_client, ai):
+    """History is never rewritten (08 Q5): restoring v1 is an edit with v1's setup, saved as v3."""
+    created = api_client.post("/api/admin/ai/presets", json=_body(_setup(api_client))).json()
+    preset = next(p for p in _module(created, "search_titles")["presets"] if p["name"] == "Second")
+    url = f"/api/admin/ai/presets/{preset['id']}"
+    api_client.patch(url, json={"prompts": {"prompt": "New wording for {target_role}"}})
+    first = api_client.get(f"{url}/versions").json()["versions"][-1]
+    api_client.patch(url, json={"model_id": first["model_id"], "effort": first["effort"], "prompts": first["prompts"]})
+    versions = api_client.get(f"{url}/versions").json()["versions"]
+    assert [v["version"] for v in versions] == [3, 2, 1]
+    assert versions[0]["prompts"] == first["prompts"] and versions[1]["prompts"]["prompt"] == "New wording for {target_role}"
+
+
+def test_an_unknown_presets_history_is_not_found_and_a_firm_user_cant_read_one(api_client, anonymous_client, accounts, ai):
+    assert api_client.get(f"/api/admin/ai/presets/{uuid.uuid4()}/versions").status_code == 404
+    preset = next(p for p in _module(_setup(api_client), "search_titles")["presets"] if p["is_active"])
+    r = anonymous_client.get(f"/api/admin/ai/presets/{preset['id']}/versions",
+                             headers={"cookie": f"bq_session={accounts.firm_token}"})
+    assert r.status_code == 403

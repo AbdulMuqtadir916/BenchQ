@@ -1,7 +1,6 @@
 "use client";
 
 import { useState } from "react";
-import { ApiError } from "@/lib/api/client";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { useCreateAiPreset, useEditAiPreset } from "@/lib/hooks/use-ai-presets";
@@ -9,6 +8,7 @@ import type { AiPreset, AiUseCase } from "@/lib/schemas/ai-presets";
 import { AdminDialog, Field, errorMessage, fieldAria } from "../admin-dialog";
 import { PromptField } from "./prompt-field";
 import { promptProblem } from "./prompt-rules";
+import { asksToSaveAnyway } from "./save-anyway";
 
 /** Create a preset, or edit one: a change to its model, effort or prompts saves a new version (08 Q5). */
 export function PresetDialog({ useCase, efforts, preset, onClose }: { useCase: AiUseCase; efforts: string[]; preset: AiPreset | null; onClose: () => void }) {
@@ -23,7 +23,7 @@ export function PresetDialog({ useCase, efforts, preset, onClose }: { useCase: A
   const [prompts, setPrompts] = useState<Record<string, string>>(() => ({ ...(starting?.current.prompts ?? {}) }));
   const [editingPrompt, setEditingPrompt] = useState<string | null>(null);
   const [isSubmitted, setIsSubmitted] = useState(false);
-  const isUnreachable = preset !== null && edit.error instanceof ApiError && edit.error.status === 409 && edit.error.message.includes("Save anyway");
+  const isUnreachable = preset !== null && asksToSaveAnyway(edit.error);
   const modelIds = useCase.modelIds.includes(modelId) || !modelId ? useCase.modelIds : [modelId, ...useCase.modelIds];
   const problems = Object.fromEntries(useCase.prompts.map((spec) => [spec.name, promptProblem(spec, prompts[spec.name] ?? "")]));
   const nameError = name.trim() ? null : "Enter a name.";
