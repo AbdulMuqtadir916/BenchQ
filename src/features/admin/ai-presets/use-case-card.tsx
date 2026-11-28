@@ -11,7 +11,7 @@ import type { AiPreset, AiUseCase } from "@/lib/schemas/ai-presets";
 import { errorMessage } from "../admin-dialog";
 import { HistoryDialog } from "./history-dialog";
 import { PresetDialog } from "./preset-dialog";
-import { TestRunDialog } from "./test-run-dialog";
+import { TestRunDialog, hasTestRun } from "./test-run-dialog";
 import { ErrorNote } from "@/components/app/error-note";
 
 type Open = { kind: "new" } | { kind: "edit"; preset: AiPreset } | { kind: "test"; preset: AiPreset } | { kind: "history"; preset: AiPreset } | null;
@@ -54,7 +54,7 @@ export function UseCaseCard({ useCase, efforts, canEdit }: { useCase: AiUseCase;
                 <Button variant="ghost" size="sm" aria-label={`History of ${preset.name}`} onClick={() => setOpen({ kind: "history", preset })}><History size={13} aria-hidden /> History</Button>
                 {canEdit ? (<>
                   {!preset.isActive ? <Button variant="secondary" size="sm" disabled={activate.isPending} onClick={() => { setLastActivated(preset.id); activate.mutate({ id: preset.id }); }}>{activate.isPending && lastActivated === preset.id ? "Testing…" : "Make active"}</Button> : null}
-                  <Button variant="ghost" size="sm" onClick={() => setOpen({ kind: "test", preset })}><FlaskConical size={13} aria-hidden /> Test</Button>
+                  {hasTestRun(useCase.key) ? <Button variant="ghost" size="sm" onClick={() => setOpen({ kind: "test", preset })}><FlaskConical size={13} aria-hidden /> Test</Button> : null}
                   <Button variant="ghost" size="sm" onClick={() => setOpen({ kind: "edit", preset })}><Pencil size={13} aria-hidden /> Edit</Button>
                   {!preset.isActive ? <Button variant="ghost" size="sm" disabled={archive.isPending} onClick={() => archive.mutate(preset.id)}><Archive size={13} aria-hidden /> Archive</Button> : null}
                 </>) : null}

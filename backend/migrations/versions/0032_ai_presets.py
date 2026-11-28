@@ -85,6 +85,8 @@ def _copy_settings(conn) -> None:
 
     known: set[str] = set()
     for module in PRESET_MODULES.values():
+        if module.key not in _MODEL_ROWS:
+            continue            # a use case added after 0032 (the admin assistant): seeding gives it its Preset 1
         model = (rows.get(_MODEL_ROWS[module.key]) or "").strip() or module.default_model
         if model not in known:
             known.add(model)

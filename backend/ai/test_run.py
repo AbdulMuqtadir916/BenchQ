@@ -81,4 +81,7 @@ _RUNNERS = {"resume_parse": _parse, "search_titles": _titles, "resume_tailor": _
 async def run_test(cfg: AiConfig, sample: dict) -> dict:
     if cfg.module not in PRESET_MODULES:
         raise TestRunRefused("This use case has no test run.")
-    return await _RUNNERS[cfg.module](cfg, sample)
+    runner = _RUNNERS.get(cfg.module)
+    if runner is None:          # the admin assistant: tried in the Ask AI panel, not here
+        raise TestRunRefused("This use case has no test run.")
+    return await runner(cfg, sample)

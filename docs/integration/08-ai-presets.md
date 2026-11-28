@@ -72,11 +72,20 @@ These replace the decisions above where they differ.
   classifier preset, or changing the active one's State or Question, sends that exact setup to OpenRouter first.
 - **A removed model can't go live:** a preset on it can't be made active until it's edited to an approved model.
 - **Archiving can be undone:** Restore brings a preset back, not active. Its name stays reserved while archived.
-- **Version history (Zuhair, 2026-11-27):** each preset's History lists every version, newest first, and what each
-  changed from the one before (model, effort, each prompt line by line). Going back to a version saves its setup as
-  the newest version through the ordinary edit (its checks, the test of an active preset, the ledger entry); versions
-  are never edited (Q5), so every run keeps the version it used. Who saved a version isn't shown: it isn't in the
-  contract yet.
+- **The admin assistant (Zuhair, 2026-11-27):** a fifth use case, `admin_assistant`, with one prompt (System, which must
+  keep `{today}`), GPT-6 Luna by default. It has no Test button: it is tried in the Ask AI panel (docs/04 §14.9c, docs/02 §3.6).
+- **Version history and the version in use (Zuhair, 2026-11-27):** each preset's History lists every version, newest
+  first, and what each changed from the one before (model, effort, each prompt line by line). **Choosing a version makes
+  it the one in use; no new version is saved** (`ai_presets.current_version`, migration 0033), so runs record the
+  version they ran: choose v2 and the runs say v2. It is checked like an edit (the model still approved, the prompts
+  meeting today's rules, an active preset's new model tested first) and logged as "Switched … to v2". An edit builds on
+  the version in use and saves the next free number, which becomes the one in use. Who saved a version isn't shown: it
+  isn't in the contract yet.
+- **Deleting a version (Zuhair, 2026-11-27; replaces Q15 for versions):** any version **but the one in use**, used or
+  not. The versions after it move down a number (delete v13 of 14 and v14 becomes v13), and so do the call-log records
+  of their runs, so cost history stays matched to the setup that ran. The deleted version's calls keep their cost and
+  lose their version (Usage counts them in every total, under no version). Refused while a tailoring runs, for the
+  tailoring preset (a running tailoring would record its old number after the move). Logged as a delete.
 - **Limits:** résumé tailoring 40 and the parser 10 at once **per backend process**, editable on the panel, applied
   without a restart; extra runs wait. Each existing candidate takes **5 saved résumé uploads per firm work day**; the
   next is refused with "Upload limit reached. Next upload at <the firm's next shift start>." The résumé a candidate was

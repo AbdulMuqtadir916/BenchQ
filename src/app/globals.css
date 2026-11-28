@@ -78,6 +78,8 @@
   --shadow-control: inset 0 1px 0 rgb(255 255 255 / 90%), 0 1px 2px rgb(25 30 46 / 7%);
   --shadow-primary: inset 0 1px 0 rgb(255 255 255 / 30%), inset 0 -1px 1px rgb(17 39 118 / 24%), 0 1px 2px rgb(26 48 132 / 18%), 0 3px 6px -3px rgb(26 48 132 / 28%);
   --sidebar-width: 208px;
+  /* The admin Ask AI panel, docked at the right of the frame beside the page (docs/04 §14.9c). */
+  --ask-ai-width: 420px;
   --sidebar-collapsed: 60px;
   --topbar-height: 52px;
   --control-height: 32px;
@@ -364,6 +366,26 @@ button:disabled { cursor: not-allowed; }
 .bq-dialog::backdrop { background: var(--color-overlay); backdrop-filter: blur(12px); animation: bq-backdrop-enter var(--duration-popover) var(--ease-out); }
 @keyframes bq-dialog-enter { from { opacity: 0; transform: translateY(8px) scale(.985); filter: blur(4px); } to { opacity: 1; transform: none; filter: none; } }
 @keyframes bq-backdrop-enter { from { opacity: 0; } to { opacity: 1; } }
+/* The admin Ask AI panel (docs/04 §14.9c): a card docked at the right of the frame, so the page narrows beside it
+   instead of being covered. On a phone (below) it covers the screen. It slides in; none for reduced motion. */
+.bq-side-panel { flex: 0 0 var(--ask-ai-width); min-height: 0; margin-left: 8px; display: flex; flex-direction: column; overflow: hidden; border: 1px solid var(--color-border); border-radius: var(--radius-xl); box-shadow: var(--shadow-sm); }
+.bq-side-panel[hidden] { display: none; }
+.bq-side-panel:not([hidden]) { animation: bq-panel-enter var(--duration-panel) var(--ease-out); }
+@keyframes bq-panel-enter { from { opacity: 0; transform: translateX(16px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .bq-side-panel:not([hidden]) { animation: none; } }
+/* Its soft glow (docs/04 §14.9c): the primary and violet tones, faint over the surface, in both themes. */
+.bq-ask-ai {
+  background:
+    radial-gradient(60% 45% at 50% 62%, color-mix(in srgb, var(--color-violet-fg) 12%, transparent), transparent 70%),
+    radial-gradient(70% 40% at 80% 100%, color-mix(in srgb, var(--color-primary) 10%, transparent), transparent 70%),
+    var(--color-surface);
+}
+/* A suggestion: a soft card that lifts on hover. */
+.bq-suggestion { background: color-mix(in srgb, var(--color-surface) 72%, transparent); border: 1px solid var(--color-border); color: var(--color-text-2); }
+.bq-suggestion:hover:not(:disabled) { background: var(--color-surface); border-color: var(--color-border-strong); color: var(--color-text); box-shadow: var(--shadow-control); }
+@media (max-width: 639px) {
+  .bq-side-panel { position: fixed; inset: 0; z-index: 40; margin: 0; border: 0; border-radius: 0; }
+}
 @media (max-width: 767px) {
   .bq-shell { padding: 4px; }
   .bq-frame { height: calc(100dvh - 8px); padding: 4px 4px 4px 0; border-radius: var(--radius-xl); }

@@ -104,6 +104,11 @@ NOT_REACHED["GET /api/scheduler/jobs"] = "410: Scheduled jobs run in the worker 
 NOT_REACHED["PATCH /api/cover-letters/{cl_id}"] = "404: Job not found"
 # Only the candidate's BDE adds a job for them (backend/auth/policy.py can_add_job), and the sweep signs in as the OWNER.
 NOT_REACHED["POST /api/applications"] = "403: only the candidate's BDE adds a job"
+# A chat message's role is "user" or "assistant"; the sweep's `role` is a firm role. Reached, it would call the AI model:
+# its log is checked with a fake model in test_admin_assistant.py instead.
+NOT_REACHED["POST /api/admin/assistant"] = "422: a message's role is user or assistant"
+# The seeded preset's only version is the one in use, which can't be deleted; test_ai_presets.py deletes one that isn't.
+NOT_REACHED["DELETE /api/admin/ai/presets/{preset_id}/versions/{version}"] = "409: This version is in use"
 
 # "METHOD path" -> the state a seeded row needs for the route to do its work, set just before its request.
 ROUTE_STATE = {
