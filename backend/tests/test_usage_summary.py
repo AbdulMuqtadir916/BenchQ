@@ -9,7 +9,7 @@ from backend.models.candidates import Candidate
 from backend.models.db import JobRun, LlmCallLog
 from backend.models.job_search import ScrapeJob
 from backend.tests.auth_support import make_firm, make_plan, make_user
-from backend.usage.summary import IST, Period, usage_summary
+from backend.usage.summary import IST, Period, ai_spend, usage_summary
 
 DAY = date(2026, 11, 21)
 PERIOD = Period(DAY, DAY)
@@ -59,23 +59,34 @@ def world(db, accounts):
     return a, b
 
 
-def test_every_firm_and_the_platform_together(test_db, accounts):
+def test_all_firms_is_the_client_firms_only_with_each_firms_cost_by_step(test_db, accounts):
     a, b = world(test_db, accounts)
     s = usage_summary(test_db, PERIOD)
-    assert s["firm_id"] is None and s["period"] == {"from": "2026-11-21", "to": "2026-11-21"}
+    assert s["scope"] == "firms" and s["firm_id"] is None and s["period"] == {"from": "2026-11-21", "to": "2026-11-21"}
     total = s["ai"]["total"]
-    assert total["calls"] == 6 and total["failed_calls"] == 1
-    assert total["cost_micro_usd"] == 4000 + 6000 + 1000 + 200 + 10000 + 500       # rounded per row, then summed
-    assert total["input_tokens"] == 600 and total["output_tokens"] == 300
+    assert total["calls"] == 5 and total["failed_calls"] == 1                    # the platform's call left out
+    assert total["cost_micro_usd"] == 4000 + 6000 + 1000 + 200 + 10000           # rounded per row, then summed
     use_cases = {row["use_case"]: row for row in s["ai"]["by_use_case"]}
     assert use_cases["RESUME_TAILOR"]["calls"] == 3 and use_cases["RESUME_TAILOR"]["cost_micro_usd"] == 20000
-    assert use_cases["PRESET_TEST"]["cost_micro_usd"] == 500 and use_cases["SEARCH_TITLES"]["calls"] == 1
-    firms = {row["firm_id"]: row for row in s["ai"]["by_firm"]}
-    assert firms[str(a)]["cost_micro_usd"] == 11200 and firms[str(b)]["cost_micro_usd"] == 10000
-    assert firms[None]["cost_micro_usd"] == 500 and firms[None]["firm_name"] is None      # the platform's own row
-    assert {row["model_id"] for row in s["ai"]["by_model"]} == {"openai/gpt-6-luna", "openai/gpt-6-luna-mini"}
+    assert "PRESET_TEST" not in use_cases and use_cases["SEARCH_TITLES"]["tested"] is None
     assert [row["date"] for row in s["ai"]["by_day"]] == ["2026-11-21"]
     assert s["tailorings"] == {"completed": 2, "failed": 1, "cost_per_completed_micro_usd": 10000}
+    costs = {row["firm_id"]: row for row in s["firm_costs"]}
+    assert costs[str(a)] | {} == {"firm_id": str(a), "firm_name": costs[str(a)]["firm_name"], "resume_parse": 1000,
+                                 "resume_tailor": 10000, "email_classify": 0, "search_titles": 200, "other": 0,
+                                 "total": 11200}
+    assert costs[str(b)]["resume_tailor"] == 10000 and costs[str(b)]["total"] == 10000
+    assert sum(row["total"] for row in s["firm_costs"]) == total["cost_micro_usd"]   # the rows add up to all firms
+    assert [row["firm_id"] for row in s["firm_costs"]][:2] == [str(a), str(b)]     # dearest first
+
+
+def test_the_platform_on_its_own_has_its_cost_and_no_tailorings_or_searches(test_db, accounts):
+    world(test_db, accounts)
+    s = usage_summary(test_db, PERIOD, platform=True)
+    assert s["scope"] == "platform" and s["ai"]["total"]["cost_micro_usd"] == 500
+    assert s["ai"]["by_use_case"] == [{"use_case": "PRESET_TEST", "tested": "resume_tailor", **{
+        k: v for k, v in s["ai"]["total"].items()}}]
+    assert s["tailorings"] is None and s["search"] is None and s["firm_costs"] is None
 
 
 def test_one_firm_sees_only_its_own_calls_runs_and_searches(test_db, accounts):
@@ -95,6 +106,7 @@ def test_a_period_with_nothing_in_it_is_all_zero(test_db, accounts):
     world(test_db, accounts)
     s = usage_summary(test_db, Period(date(2026, 10, 1), date(2026, 10, 2)))
     assert s["ai"]["total"]["calls"] == 0 and s["ai"]["by_use_case"] == [] and s["ai"]["by_day"] == []
+    assert {row["total"] for row in s["firm_costs"]} == {0}                         # every firm, at zero
     assert s["tailorings"]["cost_per_completed_micro_usd"] is None and s["search"]["searches"] == 0
 
 
@@ -103,7 +115,11 @@ def test_the_route_checks_its_period_and_firm_and_is_super_admin_only(api_client
     test_db.commit()                       # the route reads through its own session
     r = api_client.get("/api/admin/usage", params={"from": "2026-11-21", "to": "2026-11-21"})
     assert r.status_code == 200, r.text
-    assert r.json()["ai"]["total"]["calls"] == 6
+    assert r.json()["ai"]["total"]["calls"] == 5 and r.json()["scope"] == "firms"
+    r = api_client.get("/api/admin/usage", params={"from": "2026-11-21", "to": "2026-11-21", "scope": "platform"})
+    assert r.status_code == 200 and r.json()["ai"]["total"]["calls"] == 1
+    assert api_client.get("/api/admin/usage", params={"from": "2026-11-21", "to": "2026-11-21", "scope": "platform",
+                                                      "firm": str(accounts.firm_id)}).status_code == 422
     assert api_client.get("/api/admin/usage", params={"from": "2026-11-22", "to": "2026-11-21"}).status_code == 422
     assert api_client.get("/api/admin/usage", params={"from": "2025-01-01", "to": "2026-11-21"}).status_code == 422
     assert api_client.get("/api/admin/usage", params={"from": "2026-11-21", "to": "2026-11-21",
@@ -123,7 +139,7 @@ def test_a_preset_version_used_for_real_and_in_a_test_is_two_rows(test_db, accou
         test_db.add(LlmCallLog(purpose=purpose, provider="openrouter", model="openai/gpt-6-luna", cost_usd=0.001,
                                firm_id=firm, preset_id=preset.id, preset_version=version.version, created_at=at(20)))
     test_db.flush()
-    rows = usage_summary(test_db, PERIOD)["ai"]["by_preset"]
+    rows = ai_spend(test_db, PERIOD)["by_preset"]                     # every call: real and platform
     assert sorted(r["use_case"] for r in rows) == ["PRESET_TEST", "RESUME_TAILOR"]
     assert {r["preset_id"] for r in rows} == {str(preset.id)} and {r["version"] for r in rows} == {version.version}
 

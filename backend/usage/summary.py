@@ -65,14 +65,20 @@ def _totals(row) -> dict:
     return {key: int(row[key] or 0) for key in TOTAL_KEYS}
 
 
-def _ai_where(firm_id) -> str:
-    return "l.created_at >= :since AND l.created_at < :until" + (" AND l.firm_id = :firm" if firm_id else "")
+SCOPES = {"all": "", "firms": " AND l.firm_id IS NOT NULL", "platform": " AND l.firm_id IS NULL"}
 
 
-def ai_spend(db, period: Period, firm_id=None) -> dict:
-    """The period's AI calls: the total, and the same totals by use case, firm, model, preset version and IST day."""
-    where = _ai_where(firm_id)
-    args = {"since": period.since, "until": period.until, "firm": firm_id}
+def _ai_where(firm_id, scope: str = "all", use_case: str | None = None) -> str:
+    return ("l.created_at >= :since AND l.created_at < :until" + (" AND l.firm_id = :firm" if firm_id else "")
+            + SCOPES[scope] + (f" AND ({_USE_CASE_SQL}) = :use_case" if use_case else ""))
+
+
+def ai_spend(db, period: Period, firm_id=None, scope: str = "all", use_case: str | None = None) -> dict:
+    """The period's AI calls: the total, and the same totals by use case, firm, model, preset version and IST day.
+    `scope`: "all", "firms" (cost charged to a firm) or "platform" (charged to no firm: preset tests, the admin
+    assistant). `use_case`: one use case only (RESUME_PARSE, …), so its cost can be split by firm, model or day."""
+    where = _ai_where(firm_id, scope, use_case)
+    args = {"since": period.since, "until": period.until, "firm": firm_id, "use_case": use_case}
 
     def grouped(select: str, group: str, order: str, join: str = "") -> list:
         rows = db.execute(text(f"SELECT {select}, {_TOTALS_SQL} FROM llm_call_log l {join} WHERE {where} "
@@ -153,14 +159,65 @@ def search_usage(db, period: Period, firm_id=None, titles_cost_micro_usd: int = 
             "titles_cost_micro_usd": titles_cost_micro_usd}
 
 
-def usage_summary(db, period: Period, firm_id=None) -> dict:
-    """The whole UsageSummary for /admin/usage."""
-    ai = ai_spend(db, period, firm_id)
+# The firms' AI steps, in the order the per-firm table shows them (docs/02 §3.2 FirmCosts).
+FIRM_STEPS = ("RESUME_PARSE", "RESUME_TAILOR", "EMAIL_CLASSIFY", "SEARCH_TITLES")
+
+
+def firm_costs(db, period: Period) -> list:
+    """Every client firm's AI cost by step, and its total, for the period; a firm with no AI use shows zeros. Platform
+    cost is not a firm's, so it isn't here."""
+    rows = db.execute(text(
+        f"SELECT l.firm_id, {_USE_CASE_SQL} AS use_case, coalesce(sum(round(l.cost_usd * 1000000)), 0)::bigint AS cost "
+        "FROM llm_call_log l WHERE l.firm_id IS NOT NULL AND l.created_at >= :since AND l.created_at < :until "
+        "GROUP BY l.firm_id, use_case"), {"since": period.since, "until": period.until}).mappings().all()
+    cost = {}
+    for row in rows:
+        cost.setdefault(row["firm_id"], {})[row["use_case"]] = int(row["cost"])
+    out = []
+    for firm in db.execute(text("SELECT id, name FROM firms ORDER BY name")).mappings():
+        steps = cost.get(firm["id"], {})
+        by_step = {step.lower(): steps.get(step, 0) for step in FIRM_STEPS}
+        out.append({"firm_id": str(firm["id"]), "firm_name": firm["name"], **by_step,
+                    "other": sum(v for k, v in steps.items() if k not in FIRM_STEPS),
+                    "total": sum(steps.values())})
+    return sorted(out, key=lambda r: (-r["total"], r["firm_name"]))
+
+
+def platform_use_cases(db, period: Period) -> list:
+    """Platform cost by use case, a preset test naming what it tested (`tested`: resume_parse, …)."""
+    rows = db.execute(text(
+        f"SELECT l.purpose, {_TOTALS_SQL} FROM llm_call_log l WHERE l.firm_id IS NULL AND l.created_at >= :since "
+        "AND l.created_at < :until GROUP BY l.purpose ORDER BY cost_micro_usd DESC"),
+        {"since": period.since, "until": period.until}).mappings().all()
+    out = []
+    for row in rows:
+        purpose = row["purpose"]
+        tested = purpose[len(PRESET_TEST_PREFIX):] if purpose.startswith(PRESET_TEST_PREFIX) else None
+        use_case = "PRESET_TEST" if tested else USE_CASES.get(purpose, "OTHER")
+        out.append({"use_case": use_case, "tested": tested, **_totals(row)})
+    return out
+
+
+SCOPE_FIRMS, SCOPE_FIRM, SCOPE_PLATFORM = "firms", "firm", "platform"
+
+
+def usage_summary(db, period: Period, firm_id=None, platform: bool = False) -> dict:
+    """The whole UsageSummary for /admin/usage: every client firm (the default; platform cost left out), one firm, or
+    the platform's own cost (preset tests, the admin assistant) on its own."""
+    scope = SCOPE_PLATFORM if platform else SCOPE_FIRM if firm_id else SCOPE_FIRMS
+    ai = ai_spend(db, period, firm_id, scope="platform" if platform else "firms")
+    if platform:
+        ai["by_use_case"] = platform_use_cases(db, period)
+    else:
+        ai["by_use_case"] = [{**row, "tested": None} for row in ai["by_use_case"]]
     cost_of = {row["use_case"]: row["cost_micro_usd"] for row in ai["by_use_case"]}
     return {
         "period": {"from": period.start.isoformat(), "to": period.end.isoformat()},
+        "scope": scope,
         "firm_id": str(firm_id) if firm_id else None,
         "ai": ai,
-        "tailorings": tailorings(db, period, firm_id, cost_of.get("RESUME_TAILOR", 0)),
-        "search": search_usage(db, period, firm_id, cost_of.get("SEARCH_TITLES", 0)),
+        "firm_costs": firm_costs(db, period) if scope == SCOPE_FIRMS else None,
+        # A tailoring and a search are a firm's: the platform has none.
+        "tailorings": None if platform else tailorings(db, period, firm_id, cost_of.get("RESUME_TAILOR", 0)),
+        "search": None if platform else search_usage(db, period, firm_id, cost_of.get("SEARCH_TITLES", 0)),
     }
