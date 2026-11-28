@@ -49,6 +49,9 @@ class AiPreset(Base):
     name = Column(String(120), nullable=False)
     notes = Column(Text, nullable=False, default="", server_default="")
     is_active = Column(Boolean, nullable=False, default=False, server_default=text("false"))
+    # The version this preset runs (0033): an edit moves it to the version it saves; choosing an older version moves it
+    # back without saving a new one (08, Zuhair 2026-11-27).
+    current_version = Column(Integer, nullable=False, default=1, server_default=text("1"))
     archived_at = Column(DateTime(timezone=True), nullable=True)
     created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow, server_default=text("now()"))
 

@@ -38,6 +38,8 @@ export const useAddAiModel = () => useSetupMutation(aiPresetsApi.addModel);
 export const useHideAiModel = () => useSetupMutation(aiPresetsApi.hideModel);
 export const useCreateAiPreset = () => useSetupMutation((input: PresetInput) => aiPresetsApi.createPreset(input));
 export const useEditAiPreset = (id: string) => useSetupMutation((input: PresetEdit) => aiPresetsApi.editPreset(id, input));
+export const useChooseAiPresetVersion = (id: string) => useSetupMutation(({ version, force }: { version: number; force?: boolean }) => aiPresetsApi.useVersion(id, version, force));
+export const useDeleteAiPresetVersion = (id: string) => useSetupMutation((version: number) => aiPresetsApi.deleteVersion(id, version));
 export const useActivateAiPreset = () => useSetupMutation(({ id, force }: { id: string; force?: boolean }) => aiPresetsApi.activate(id, force));
 export const useArchiveAiPreset = () => useSetupMutation((id: string) => aiPresetsApi.archive(id));
 export const useRestoreAiPreset = () => useSetupMutation((id: string) => aiPresetsApi.restore(id));

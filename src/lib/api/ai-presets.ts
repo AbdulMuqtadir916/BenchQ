@@ -1,5 +1,5 @@
-import type { AiPresetVersion, AiSetup } from "@/lib/schemas/ai-presets";
-import { AiPresetVersionsDto, AiSetupDto, AvailableModelsDto, TestRunDto, toAiPresetVersion, toAiSetup } from "./dto/ai-presets";
+import type { AiPresetHistoryEntry, AiSetup } from "@/lib/schemas/ai-presets";
+import { AiPresetVersionsDto, AiSetupDto, AvailableModelsDto, TestRunDto, toAiPresetHistoryEntry, toAiSetup } from "./dto/ai-presets";
 import { http } from "./http";
 
 const BASE = "/api/admin/ai";
@@ -26,8 +26,11 @@ const setup = (dto: Parameters<typeof toAiSetup>[0]): AiSetup => toAiSetup(dto);
 export const aiPresetsApi = {
   get: async () => setup(await http.get(BASE, AiSetupDto)),
   /** A preset's history, newest first. Going back to a version is `editPreset` with its setup (a new version). */
-  versions: async (id: string): Promise<AiPresetVersion[]> =>
-    (await http.get(`${BASE}/presets/${encodeURIComponent(id)}/versions`, AiPresetVersionsDto)).versions.map(toAiPresetVersion),
+  versions: async (id: string): Promise<AiPresetHistoryEntry[]> =>
+    (await http.get(`${BASE}/presets/${encodeURIComponent(id)}/versions`, AiPresetVersionsDto)).versions.map(toAiPresetHistoryEntry),
+  /** Delete a version no run used; the versions after it move down a number (Zuhair 2026-11-27). */
+  deleteVersion: async (id: string, version: number) =>
+    setup(await http.delete(`${BASE}/presets/${encodeURIComponent(id)}/versions/${version}`, AiSetupDto)),
   availableModels: () => http.get(`${BASE}/available-models`, AvailableModelsDto),
   saveProvider: async (input: { provider: string; apiKey?: string; force?: boolean }) =>
     setup(await http.put(`${BASE}/provider`, AiSetupDto, {
@@ -41,6 +44,9 @@ export const aiPresetsApi = {
   editPreset: async (id: string, input: PresetEdit) => setup(await http.patch(`${BASE}/presets/${encodeURIComponent(id)}`, AiSetupDto, {
     body: { name: input.name, notes: input.notes, model_id: input.modelId, effort: input.effort, prompts: input.prompts, force: input.force ?? false },
   })),
+  /** Make one of a preset's versions the one in use: no new version is saved (Zuhair 2026-11-27). */
+  useVersion: async (id: string, version: number, force = false) =>
+    setup(await http.post(`${BASE}/presets/${encodeURIComponent(id)}/use-version`, AiSetupDto, { body: { version, force } })),
   activate: async (id: string, force = false) => setup(await http.post(`${BASE}/presets/${encodeURIComponent(id)}/activate`, AiSetupDto, { body: { force } })),
   archive: async (id: string) => setup(await http.post(`${BASE}/presets/${encodeURIComponent(id)}/archive`, AiSetupDto)),
   restore: async (id: string) => setup(await http.post(`${BASE}/presets/${encodeURIComponent(id)}/restore`, AiSetupDto)),

@@ -77,7 +77,7 @@ def test_the_key_is_encrypted_and_never_comes_back(api_client, test_db, ai):
     test_db.expire_all()
     row = test_db.get(AiProvider, 1)
     assert b"sk-real-secret" not in bytes(row.api_key_encrypted) and store.shared_key(test_db) == "sk-real-secret-9876"
-    assert len(ai["models"]) == 4
+    assert len(ai["models"]) == len(PRESET_MODULES)
     entry = test_db.query(LedgerEntry).filter(LedgerEntry.entity_type == "ai_provider").one()
     assert entry.firm_id is None and "sk-real" not in entry.summary
 
@@ -173,7 +173,7 @@ def test_one_active_preset_and_a_switch_reaches_new_runs(api_client, test_db, ai
 
 def test_an_edit_saved_while_activation_tests_is_never_made_active(api_client, test_db, ai, monkeypatch):
     """Abdul's review on #150: only the version that was tested goes live."""
-    from backend.models.ai_presets import AiPresetVersion
+    from backend.models.ai_presets import AiPreset, AiPresetVersion
     setup = api_client.post("/api/admin/ai/presets", json=_body(_setup(api_client))).json()
     second = next(p for p in _module(setup, "search_titles")["presets"] if p["name"] == "Second")
     passing = connection.check_model
@@ -182,6 +182,8 @@ def test_an_edit_saved_while_activation_tests_is_never_made_active(api_client, t
         latest = store.latest_version(test_db, uuid.UUID(second["id"]))
         test_db.add(AiPresetVersion(preset_id=latest.preset_id, version=latest.version + 1, model_id=latest.model_id,
                                     effort=latest.effort, prompts={"prompt": "Untested {target_role}"}))
+        # As an edit does (0033): the version it saves becomes the one in use.
+        test_db.query(AiPreset).filter(AiPreset.id == latest.preset_id).update({"current_version": latest.version + 1})
         test_db.commit()
         return await passing(key, module, model, effort, prompts)
 
@@ -448,20 +450,58 @@ def test_a_presets_history_lists_every_version_newest_first(api_client, ai):
     assert [v["version"] for v in versions] == [2, 1]
     assert versions[0]["prompts"]["prompt"] == "New wording for {target_role}"
     assert versions[1]["prompts"]["prompt"] == first_prompt
-    assert set(versions[0]) == {"version", "model_id", "effort", "prompts", "created_at"}   # the shape `current` has
+    assert set(versions[0]) == {"version", "model_id", "effort", "prompts", "created_at", "used"}   # `current`'s, and used
 
 
-def test_going_back_to_a_version_saves_it_as_the_newest_and_keeps_the_rest(api_client, ai):
-    """History is never rewritten (08 Q5): restoring v1 is an edit with v1's setup, saved as v3."""
-    created = api_client.post("/api/admin/ai/presets", json=_body(_setup(api_client))).json()
-    preset = next(p for p in _module(created, "search_titles")["presets"] if p["name"] == "Second")
-    url = f"/api/admin/ai/presets/{preset['id']}"
+def test_choosing_an_older_version_runs_it_and_saves_no_new_version(api_client, test_db, ai):
+    """Choosing v1 runs v1: no v3 is made, and runs record v1 (Zuhair 2026-11-27)."""
+    active = next(p for p in _module(_setup(api_client), "search_titles")["presets"] if p["is_active"])
+    url = f"/api/admin/ai/presets/{active['id']}"
+    first_prompt = active["current"]["prompts"]["prompt"]
     api_client.patch(url, json={"prompts": {"prompt": "New wording for {target_role}"}})
-    first = api_client.get(f"{url}/versions").json()["versions"][-1]
-    api_client.patch(url, json={"model_id": first["model_id"], "effort": first["effort"], "prompts": first["prompts"]})
-    versions = api_client.get(f"{url}/versions").json()["versions"]
-    assert [v["version"] for v in versions] == [3, 2, 1]
-    assert versions[0]["prompts"] == first["prompts"] and versions[1]["prompts"]["prompt"] == "New wording for {target_role}"
+    r = api_client.post(f"{url}/use-version", json={"version": 1})
+    assert r.status_code == 200, r.text
+    shown = next(p for p in _module(r.json(), "search_titles")["presets"] if p["id"] == active["id"])
+    assert shown["current"]["version"] == 1 and shown["current"]["prompts"]["prompt"] == first_prompt
+    assert [v["version"] for v in api_client.get(f"{url}/versions").json()["versions"]] == [2, 1]   # nothing new
+    test_db.expire_all()
+    cfg = ai_config("search_titles", db=test_db)
+    assert cfg.preset_version == 1 and cfg.prompts["prompt"] == first_prompt                         # runs use v1
+    entry = test_db.query(LedgerEntry).filter(LedgerEntry.summary.like("Switched%")).one()
+    assert entry.summary.endswith("to v1")
+
+
+def test_an_edit_after_choosing_builds_on_it_and_saves_the_next_number(api_client, ai):
+    active = next(p for p in _module(_setup(api_client), "search_titles")["presets"] if p["is_active"])
+    url = f"/api/admin/ai/presets/{active['id']}"
+    api_client.patch(url, json={"prompts": {"prompt": "Second wording for {target_role}"}})
+    api_client.post(f"{url}/use-version", json={"version": 1})
+    r = api_client.patch(url, json={"effort": "low"})
+    shown = next(p for p in _module(r.json(), "search_titles")["presets"] if p["id"] == active["id"])
+    assert shown["current"]["version"] == 3 and shown["current"]["effort"] == "low"
+    assert shown["current"]["prompts"] == active["current"]["prompts"]          # v1's prompts, not v2's
+
+
+def test_choosing_the_version_in_use_changes_nothing_and_an_unknown_one_is_not_found(api_client, test_db, ai):
+    active = next(p for p in _module(_setup(api_client), "search_titles")["presets"] if p["is_active"])
+    url = f"/api/admin/ai/presets/{active['id']}"
+    assert api_client.post(f"{url}/use-version", json={"version": 1}).status_code == 200
+    assert test_db.query(LedgerEntry).filter(LedgerEntry.summary.like("Switched%")).count() == 0
+    assert api_client.post(f"{url}/use-version", json={"version": 9}).status_code == 404
+    assert api_client.post(f"{url}/use-version", json={"version": 0}).status_code == 422
+
+
+def test_choosing_an_active_presets_version_on_another_model_tests_that_model_first(api_client, ai):
+    api_client.post("/api/admin/ai/models", json={"model_id": "anthropic/claude-sonnet-5"})
+    active = next(p for p in _module(_setup(api_client), "search_titles")["presets"] if p["is_active"])
+    url = f"/api/admin/ai/presets/{active['id']}"
+    api_client.patch(url, json={"model_id": "anthropic/claude-sonnet-5"})
+    checked = len(ai["models"])
+    ai["model"] = Check(False, True, "OpenRouter refused openai/gpt-6-luna.")
+    r = api_client.post(f"{url}/use-version", json={"version": 1})
+    assert r.status_code == 422 and len(ai["models"]) == checked + 1                 # tested, refused, not switched
+    shown = next(p for p in _module(_setup(api_client), "search_titles")["presets"] if p["id"] == active["id"])
+    assert shown["current"]["version"] == 2
 
 
 def test_an_unknown_presets_history_is_not_found_and_a_firm_user_cant_read_one(api_client, anonymous_client, accounts, ai):
@@ -470,3 +510,50 @@ def test_an_unknown_presets_history_is_not_found_and_a_firm_user_cant_read_one(a
     r = anonymous_client.get(f"/api/admin/ai/presets/{preset['id']}/versions",
                              headers={"cookie": f"bq_session={accounts.firm_token}"})
     assert r.status_code == 403
+
+
+def _three_versions(api_client):
+    active = next(p for p in _module(_setup(api_client), "search_titles")["presets"] if p["is_active"])
+    url = f"/api/admin/ai/presets/{active['id']}"
+    for wording in ("Second wording for {target_role}", "Third wording for {target_role}"):
+        api_client.patch(url, json={"prompts": {"prompt": wording}})
+    return active, url
+
+
+def _log_call(db, preset_id, version, purpose="search_titles"):
+    db.add(LlmCallLog(purpose=purpose, provider="openrouter", model="openai/gpt-6-luna", cost_usd=0.001,
+                      preset_id=uuid.UUID(preset_id), preset_version=version))
+    db.commit()
+
+
+def test_deleting_an_unused_version_moves_the_later_ones_and_their_runs_down(api_client, test_db, ai):
+    """Zuhair 2026-11-27: delete v2 of 3 and v3 becomes v2, with the calls recorded under it."""
+    active, url = _three_versions(api_client)
+    _log_call(test_db, active["id"], 3)                                         # a real run of v3
+    _log_call(test_db, active["id"], 2, purpose="preset_test:search_titles")    # v2 only tested
+    assert api_client.get(f"{url}/versions").json()["versions"][1]["used"] is False
+    r = api_client.delete(f"{url}/versions/2")
+    assert r.status_code == 200, r.text
+    versions = api_client.get(f"{url}/versions").json()["versions"]
+    assert [v["version"] for v in versions] == [2, 1] and versions[0]["prompts"]["prompt"] == "Third wording for {target_role}"
+    shown = next(p for p in _module(r.json(), "search_titles")["presets"] if p["id"] == active["id"])
+    assert shown["current"]["version"] == 2                                     # the version in use moved down with it
+    test_db.expire_all()
+    rows = {(row.purpose, row.preset_version) for row in test_db.query(LlmCallLog).filter(
+        LlmCallLog.preset_id == uuid.UUID(active["id"]))}
+    assert rows == {("search_titles", 2), ("preset_test:search_titles", None)}
+    assert test_db.query(LedgerEntry).filter(LedgerEntry.summary.like("Deleted v2%")).count() == 1
+
+
+def test_only_the_version_in_use_is_kept_and_a_used_ones_runs_keep_their_cost(api_client, test_db, ai):
+    """Zuhair 2026-11-27: a version a run used can be deleted too; only the one in use can't."""
+    active, url = _three_versions(api_client)
+    assert api_client.delete(f"{url}/versions/3").status_code == 409            # in use
+    _log_call(test_db, active["id"], 1)
+    assert api_client.get(f"{url}/versions").json()["versions"][2]["used"] is True
+    assert api_client.delete(f"{url}/versions/1").status_code == 200
+    assert [v["version"] for v in api_client.get(f"{url}/versions").json()["versions"]] == [2, 1]
+    test_db.expire_all()
+    row = test_db.query(LlmCallLog).filter(LlmCallLog.preset_id == uuid.UUID(active["id"])).one()
+    assert row.preset_version is None and row.cost_usd == 0.001                 # the run's cost stays; its version goes
+    assert api_client.delete(f"{url}/versions/9").status_code == 404
