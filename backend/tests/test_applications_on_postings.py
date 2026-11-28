@@ -202,6 +202,32 @@ def test_an_added_job_keeps_its_logo_and_gives_back_what_its_page_stated(anonymo
         assert refused.status_code == 422, (wrong, refused.text)
 
 
+def test_the_applications_list_gives_each_jobs_type_mode_and_posted_date(anonymous_client, test_db, world):
+    """The extension's job cards (2026-11-29) say what each job states besides its title: read from its posting, and
+    null when the source doesn't say."""
+    candidate = _candidate(anonymous_client, world)
+    stated = {"employment_type": "Full-time", "work_mode": "hybrid", "posted_at": "2026-11-10"}
+    assert _add(anonymous_client, world, candidate, {**JOB, **stated}).status_code == 201
+    assert _add(anonymous_client, world, candidate, {**JOB, "title": "Other"}).status_code == 201
+    listed = anonymous_client.get(f"/api/applications?status=saved&tracked_only=true&candidate_id={candidate['id']}",
+                                  headers=world["as"]["adnan"])
+    assert listed.status_code == 200, listed.text
+    rows = {row["title"]: row for row in listed.json()["applications"]}
+    assert {key: rows["Senior QA Engineer"][key] for key in stated} == stated
+    assert [rows["Other"][key] for key in stated] == [None, None, None]
+
+
+def test_a_search_jobs_stated_work_mode_reads_like_an_added_jobs():
+    """A job search source's own word for how the job is done (freehire's `work_mode`, Indeed's labels), else its
+    remote mark: stated, never guessed from the rest of the posting."""
+    content = {"title": "QA Engineer", "company": "Acme", "description": "Test the API.", "location": "Austin, TX",
+               "url": "https://jobs.example.test/1", "work_mode": "hybrid", "enrichment": {"employment_type": "full_time"}}
+    job = read_content("freehire", content)
+    assert (job.work_mode, job.employment_type) == ("hybrid", "full_time")
+    assert read_content("freehire", {**content, "work_mode": None, "location": "Remote - US"}).work_mode == "remote"
+    assert read_content("freehire", {**content, "work_mode": None}).work_mode is None
+
+
 def test_adding_a_job_already_applied_to_keeps_its_application(anonymous_client, test_db, world):
     candidate = _candidate(anonymous_client, world)
     first = _add(anonymous_client, world, candidate).json()

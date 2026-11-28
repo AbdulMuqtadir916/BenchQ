@@ -10,7 +10,7 @@ installDialog();
 
 const job = {
   id: "app-1", candidate_id: "cand-1", status: "saved", title: "Java Developer", company: "Acme",
-  url: "https://jobs.acme.test/1", location: "Dallas",
+  url: "https://jobs.acme.test/1", location: "Dallas", employment_type: "full_time", work_mode: "remote", salary_min: 60, salary_max: 70,
 };
 
 const summary = { title: job.title, company: job.company, url: job.url };
@@ -89,6 +89,12 @@ it("keeps the session visible and reports a failed sign out", async () => {
   await act(async () => { document.querySelector<HTMLElement>("[data-slot='sign-out']")!.click(); });
   expect(document.querySelector("[data-slot='error']")?.textContent).toBe("Could not sign out. Try again.");
   expect(document.querySelector("[data-slot='settings-open']")).not.toBeNull();
+});
+
+it("says on each job card what the job states: its type, how it's done and its pay", async () => {
+  await mount();
+  expect(jobCards().map((card) => [...card.querySelectorAll("[data-slot='job-badges'] li")].map(({ textContent }) => textContent)))
+    .toEqual([["Full-time", "Remote", "$60–$70/hr"]]);
 });
 
 it("opens and connects a job from Open job", async () => {

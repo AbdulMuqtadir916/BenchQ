@@ -44,6 +44,9 @@ export function employmentWords(value: string | null | undefined): string | null
   if (!text) return null;
   if (!/^(?:[A-Z]+(?:_[A-Z]+)*|[a-z]+(?:_[a-z]+)*)$/.test(text)) return text;
   const words = text.toLowerCase().split("_");
+  // Indeed's "fulltime" and "parttime", with no break between the words.
+  if (words.join("") === "fulltime") return "Full-time";
+  if (words.join("") === "parttime") return "Part-time";
   const phrase = words.length === 2 && (words[0] === "full" || words[0] === "part") && words[1] === "time" ? words.join("-") : words.join(" ");
   return phrase.charAt(0).toUpperCase() + phrase.slice(1);
 }
@@ -92,9 +95,6 @@ export function factsOf(job: Pick<JobFacts, "title" | "company" | "location" | "
     pay: named.get("Pay") ?? pay, posted: named.get("Posted") ?? null, requisitionId: named.get("Job ID") ?? null };
 }
 
-const listedMode = (details: Application | null): PageJob["workMode"] => (details?.arr_remote || details?.remote ? "remote"
-  : details?.arr_hybrid ? "hybrid" : details?.arr_onsite ? "onsite" : undefined);
-
 /** A saved job as its details page shows it, as Add job showed it: each detail from what Add job read and BenchQ saved
  * (`stored`), else from the job's page as the tab shows it now (`live`), else from the jobs list (`details`). Pay stated
  * with its currency or period reads as Add job reads it ("USD 164,200–229,990 a year"); bounds alone, as the job list
@@ -103,8 +103,8 @@ export function savedJobFacts(job: JobSummary, details: Application | null, stor
   const bounds = [stored, live].find((source) => typeof source?.salaryMin === "number" || typeof source?.salaryMax === "number");
   const isWorded = Boolean(bounds?.salaryCurrency || bounds?.salaryPeriod);
   const stated: StatedDetails = {
-    workMode: stored?.workMode ?? live?.workMode ?? listedMode(details),
-    employmentType: employmentWords(stored?.employmentType ?? live?.employmentType ?? details?.employment_type ?? details?.job_type) ?? undefined,
+    workMode: stored?.workMode ?? live?.workMode ?? details?.work_mode ?? undefined,
+    employmentType: employmentWords(stored?.employmentType ?? live?.employmentType ?? details?.employment_type) ?? undefined,
     postedAt: stored?.postedAt ?? live?.postedAt ?? details?.posted_at ?? undefined,
     requisitionId: stored?.requisitionId ?? live?.requisitionId ?? undefined,
     ...(isWorded ? { salaryMin: bounds?.salaryMin ?? undefined, salaryMax: bounds?.salaryMax ?? undefined,
@@ -115,7 +115,7 @@ export function savedJobFacts(job: JobSummary, details: Application | null, stor
     company: job.company || details?.company || stored?.company || live?.company || "",
     location: details?.location ?? stored?.location ?? live?.location ?? null,
     logoUrl: details?.logoUrl ?? stored?.logoUrl ?? live?.logoUrl,
-    description: stored?.descriptionHtml || live?.description || stored?.description || details?.description || null,
+    description: stored?.descriptionHtml || live?.description || stored?.description || null,
   }, stated, isWorded ? null : payText(bounds?.salaryMin ?? details?.salary_min, bounds?.salaryMax ?? details?.salary_max));
 }
 

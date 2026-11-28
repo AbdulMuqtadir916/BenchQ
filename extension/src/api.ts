@@ -17,24 +17,13 @@ export type Application = {
   location: string | null;
   status_revision?: number;
   status_transitions?: StatusTransition[];
-  description?: string | null;
-  work_type?: string | null;
+  /** What the job states besides, as BenchQ sends it (`_app_to_dict`): each null when its source doesn't say. */
   employment_type?: string | null;
-  job_type?: string | null;
-  arr_remote?: boolean | null;
-  arr_hybrid?: boolean | null;
-  arr_onsite?: boolean | null;
-  remote?: boolean | null;
+  work_mode?: "remote" | "hybrid" | "onsite" | null;
+  posted_at?: string | null;
   salary_min?: number | null;
   salary_max?: number | null;
-  posted_at?: string | null;
-  discovered_at?: string | null;
-  match_score?: number | null;
-  best_score?: number | null;
-  best_cv_score?: number | null;
   job_id?: string;
-  /** The employer's logo its page showed, when the job was added from it (backend/api/routes_applications.py). */
-  logo_url?: string | null;
   /** Where BenchQ found the job (`jobs.source`): `jobspy_linkedin`, `linkedin_extension`, `direct`, `manual`… */
   source?: string | null;
   /** The résumé the application was sent with, else the newest one tailored for its job (routes_applications.py). */
@@ -211,6 +200,12 @@ export const getRunningTailorings = (firmId: string, candidateId: string) =>
 export const saveResumeAnswers = (firmId: string, candidateId: string, resumeId: string, change: object) =>
   request<unknown>(`${candidatePath(firmId, candidateId)}/resumes/${encodeURIComponent(resumeId)}/autofill`, { method: "PATCH", body: JSON.stringify(change) });
 
+/** What BenchQ sends for a job's logo is `logo_url`, a link its page showed. The screens read `logoUrl`, which can also
+ * hold the logo this browser kept for a job saved before BenchQ stored logos (`getSavedApplications`). */
+type WireApplication = Application & { logo_url?: string | null };
+const logoFrom = ({ logo_url: logo, ...application }: WireApplication): Application =>
+  (isLogoLink(logo) ? { ...application, logoUrl: logo } : application);
+
 const PAGE = 2000;
 
 /** Every page of a list of applications: the backend pages by `offset`. */
@@ -218,9 +213,9 @@ async function allApplications(query: string): Promise<Application[]> {
   // By application id: a save between two pages can move a row onto the next page as well.
   const found = new Map<string, Application>();
   for (let offset = 0; ; offset += PAGE) {
-    const { applications } = await request<{ applications: Application[] }>(
+    const { applications } = await request<{ applications: WireApplication[] }>(
       `/api/applications?${query}&limit=${PAGE}${offset ? `&offset=${offset}` : ""}`);
-    for (const application of applications) found.set(application.id, application);
+    for (const application of applications) found.set(application.id, logoFrom(application));
     if (applications.length < PAGE) return [...found.values()];
   }
 }
@@ -238,8 +233,8 @@ export const getSavedApplications = async (candidateId?: string) => {
       (transition) => transition.from === "saved" && transition.to === "applied",
     ),
   );
-  // The logo BenchQ saved with the job, else the one this browser kept for it (jobs added before BenchQ kept logos).
-  const jobs = [...saved, ...appliedFromSaved].map((job) => (isLogoLink(job.logo_url) ? { ...job, logoUrl: job.logo_url } : job));
+  // The logo BenchQ saved with the job (`logoFrom`), else the one this browser kept for it (jobs added before BenchQ kept logos).
+  const jobs = [...saved, ...appliedFromSaved];
   const keys = jobs.filter((job) => !job.logoUrl).map(job => logoKey(job.id));
   if (!keys.length || typeof chrome === "undefined" || !chrome.storage?.local) return jobs;
   const logos = await chrome.storage.local.get(keys).catch(() => ({} as Record<string, unknown>));
@@ -301,6 +296,8 @@ const logoKey = (applicationId: string) => `job-logo:${BENCHQ_URL}:${application
 /** Saves a job for the candidate: a job BenchQ already has by its id, any other from what its page stated. */
 export const addJob = async (candidateId: string, job: PageJob, known?: BenchqJob): Promise<AddedApplication> => {
   const application = await saveApplication(candidateId, job, known);
+  // A logo BenchQ saved with the job is the one the list shows.
+  if (application.logoUrl) return application;
   // The page's logo, for the company BenchQ saved: BenchQ may tidy its name, never make it another company's.
   if (!job.logoUrl || (job.company !== application.company && !sameCompany(job.company, application.company))) return application;
   // BenchQ's job records have no logo field: the page's public image goes with this saved application, in this browser,
@@ -316,7 +313,7 @@ const saveApplication = async (candidateId: string, job: PageJob, known?: Benchq
     });
     return { ...saved, title: known.title, company: known.company, location: known.location, url: known.url, job_created: false, application_created: true } as AddedApplication;
   }
-  return request<AddedApplication>("/api/applications", {
+  const added = await request<WireApplication & { job_created: boolean; application_created: boolean }>("/api/applications", {
     method: "POST",
     body: JSON.stringify({
       candidate_id: candidateId,
@@ -330,6 +327,7 @@ const saveApplication = async (candidateId: string, job: PageJob, known?: Benchq
       },
     }),
   });
+  return { ...logoFrom(added), job_created: added.job_created, application_created: added.application_created };
 };
 
 export const markApplied = (application: Application, form: AppliedForm, resumeId: string | null = null) => request<Application>(`/api/applications/${encodeURIComponent(application.id)}/candidate-status`, {

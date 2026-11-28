@@ -15,7 +15,7 @@ import {
   signOut,
 } from "./api";
 import { CHECK, PIN_ICON, USER_ICON } from "./autofill/icons";
-import { payText } from "./autofill/job-details";
+import { employmentWords, payText, WORK_MODE } from "./autofill/job-details";
 import SettingsDrawer, { initialsOf } from "./SettingsDrawer";
 import AutofillPanel from "./autofill/AutofillPanel";
 import AppliedPage from "./autofill/AppliedPage";
@@ -83,8 +83,8 @@ const FIELD_LABEL = "text-caption font-[700] uppercase tracking-widest text-[var
 
 /** What a job card says besides its title, company and place: its type, how it's done, and its pay. */
 function badgesOf(job: Application): string[] {
-  const mode = job.arr_remote || job.remote ? "Remote" : job.arr_hybrid ? "Hybrid" : job.arr_onsite ? "On-site" : job.work_type ?? "";
-  return [job.employment_type ?? job.job_type ?? "", mode, payText(job.salary_min, job.salary_max) ?? ""].filter(Boolean);
+  const mode = job.work_mode ? WORK_MODE[job.work_mode] : "";
+  return [employmentWords(job.employment_type) ?? "", mode, payText(job.salary_min, job.salary_max) ?? ""].filter(Boolean);
 }
 /** The panel opened as a tab of its own: the background answers only Chrome's side panel, so say how to get there. */
 const PANEL_IN_A_TAB = "BenchQ runs in Chrome's side panel. Go to the job's tab and click the BenchQ icon in the toolbar.";

@@ -1351,6 +1351,11 @@ def _app_to_dict(a: Application, lookup=None, tailored=None, has_cover_letter=Fa
         # posting details the detail pane shows, so it never has to re-fetch the job
         "location": job.location,
         "logo_url": job.logo_url,
+        # What the posting states besides (2026-11-29), for the extension's job cards: its employment type, how it is
+        # done and when it was posted. Each is null when the source doesn't say.
+        "employment_type": job.employment_type,
+        "work_mode": job.work_mode,
+        "posted_at": job.posted_at,
         "salary_min": job.salary_min,
         "salary_max": job.salary_max,
         "source": posting.source if posting else None,

@@ -1391,7 +1391,9 @@ export const JobMarkSchema = z.object({
     "Per diem", "Volunteer", "Seasonal"; several joined with ", "), `salary_min`, `salary_max` (numbers),
     `salary_currency` (ISO 4217, only when named), `salary_period` (`hour` | `day` | `week` | `month` | `year`, only
     when said), `posted_at` (YYYY-MM-DD) and `requisition_id`; and `logo_url`, the employer's logo its page shows (an
-    http(s) link, 2026-11-28), which the application's JSON gives back. Older rows without them read as before. Captures aren't search attempts and don't use the 100-new cap.
+    http(s) link, 2026-11-28), which the application's JSON gives back with the posting's `employment_type`, `work_mode`
+    (`remote` | `hybrid` | `onsite`, as the source states it: a job search source's own word, else its remote mark) and
+    `posted_at` (2026-11-29), each null when the source doesn't say. Older rows without them read as before. Captures aren't search attempts and don't use the 100-new cap.
     A search that finds a captured job merges into that row (`source` and `content` become the provider's), and it
     still stays out of the 100: the cap counts `first_source`, which never changes (Abdul's comment on PR 2).
   - **A repeated search continues (job search PR 2):** a provider returns `next_cursor`; the same role (case and

@@ -32,7 +32,8 @@ describe("a posting's description in the details page's sections", () => {
   });
 
   it("words an employment type BenchQ holds as a code, and keeps a source's own words", () => {
-    expect(["FULL_TIME", "full_time", "PART_TIME", "CONTRACT", "PER_DIEM"].map(employmentWords)).toEqual(["Full-time", "Full-time", "Part-time", "Contract", "Per diem"]);
+    expect(["FULL_TIME", "full_time", "fulltime", "PART_TIME", "parttime", "CONTRACT", "PER_DIEM"].map(employmentWords))
+      .toEqual(["Full-time", "Full-time", "Full-time", "Part-time", "Part-time", "Contract", "Per diem"]);
     expect(employmentWords("Contract to hire")).toBe("Contract to hire");
     expect(employmentWords("Full-time, Contract")).toBe("Full-time, Contract");
     expect(employmentWords(" ")).toBeNull();
@@ -64,6 +65,11 @@ describe("a saved job as its details page shows it", () => {
     expect(savedJobFacts(job, listed, stored, null)).toMatchObject({ title: "Analytics Engineer", company: "Reddit",
       location: "Remote - United States", workMode: "Remote", employmentType: "Full-time", pay: "USD 164,200–229,990",
       requisitionId: "7012345", description: stored.descriptionHtml });
+  });
+
+  it("takes the type, mode and posted date from the jobs list while BenchQ's posting isn't read yet", () => {
+    const withStated = { ...listed, employment_type: "full_time", work_mode: "hybrid", posted_at: "2026-11-10" } as Application;
+    expect(savedJobFacts(job, withStated, null, null)).toMatchObject({ employmentType: "Full-time", workMode: "Hybrid", posted: "10 Nov 2026" });
   });
 
   it("takes the page's own reading for what BenchQ holds as text, and its pay bounds as the job list words them", () => {

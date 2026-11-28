@@ -72,10 +72,15 @@ it("saves the page's logo with the job, and shows the logo BenchQ saved with it"
     .mockResolvedValueOnce(Response.json({ applications: [saved, { ...saved, id: "a2", logo_url: "javascript:alert(1)" }] }))
     .mockResolvedValueOnce(Response.json({ applications: [] }));
   vi.stubGlobal("fetch", send);
-  await addJob("c1", { title: "Engineer", company: "Acme", url: "https://jobs.example/42", isJobPage: true, description: "Build things.",
+  const added = await addJob("c1", { title: "Engineer", company: "Acme", url: "https://jobs.example/42", isJobPage: true, description: "Build things.",
     location: null, logoUrl: "https://acme.example/logo.svg" });
   expect(JSON.parse(send.mock.calls[0]![1].body).job.logo_url).toBe("https://acme.example/logo.svg");
-  expect((await getSavedApplications("c1")).map((app) => app.logoUrl)).toEqual(["https://acme.example/logo.svg", undefined]);
+  // One name for the logo on screen: BenchQ's `logo_url` is read as `logoUrl`, never kept beside it.
+  expect(added.logoUrl).toBe("https://acme.example/logo.svg");
+  expect(added).not.toHaveProperty("logo_url");
+  const listed = await getSavedApplications("c1");
+  expect(listed.map((app) => app.logoUrl)).toEqual(["https://acme.example/logo.svg", undefined]);
+  expect(listed[0]).not.toHaveProperty("logo_url");
 });
 
 it("reads a saved job's posting with what its page stated, for its details page", async () => {
