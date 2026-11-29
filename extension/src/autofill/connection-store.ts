@@ -11,7 +11,11 @@ export const connectionWrites = (tabId: number) => writes.get(tabId) ?? 0;
 export const countConnectionWrite = (tabId: number) => { writes.set(tabId, connectionWrites(tabId) + 1); };
 
 /** The BenchQ job a tab was opened for by the website's Open source (assistant.ts): Add job saves that job itself. */
-export const sourceJobKey = (tabId: number) => `source-job:${tabId}`;
+export const SOURCE_JOB_PREFIX = "source-job:";
+export const SOURCE_CANDIDATE_PREFIX = "source-candidate:";
+export const sourceJobKey = (tabId: number) => `${SOURCE_JOB_PREFIX}${tabId}`;
+export const sourceCandidateKey = (tabId: number) => `${SOURCE_CANDIDATE_PREFIX}${tabId}`;
+export type SourceCandidate = { candidateId: string; url: string };
 export async function readSourceJob(tabId: number): Promise<string | null> {
   const value = (await chrome.storage.session.get(sourceJobKey(tabId)))[sourceJobKey(tabId)];
   return typeof value === "string" ? value : null;

@@ -66,14 +66,17 @@ export function jobKeyOf(url: string) {
   try {
     const link = new URL(url);
     const site = siteOf(link.hostname);
-    const path = link.pathname.toLowerCase().replace(/\/+$/, "");
+    let path = link.pathname.toLowerCase().replace(/\/+$/, "");
+    const linkedinId = site === "linkedin.com" && /^\/jobs\/view\/(?:[^/]*-)?(\d+)$/.exec(path)?.[1];
+    if (linkedinId) path = `/jobs/view/${linkedinId}`;
     return {
       site,
-      board: link.hostname.replace(/^www\./, "").replace(/^(?:job-boards|boards)\.greenhouse\.io$/, "boards.greenhouse.io"),
+      board: linkedinId ? site : link.hostname.replace(/^www\./, "").replace(/^(?:job-boards|boards)\.greenhouse\.io$/, "boards.greenhouse.io"),
       route: /^#!?\/|[?&=]/.test(link.hash) ? link.hash : "",
       // Adzuna's tracked link (/land/ad/<id>) opens the listing (/details/<id>): one job at two addresses.
       path: site === "adzuna.com" ? path.replace(/^\/land\/ad\/(\d+)$/, "/details/$1") : path,
-      ids: new Map([...link.searchParams].filter(([key]) => JOB_KEYS.test(key)).map(([key, value]) => [key.toLowerCase(), value])),
+      ids: new Map([...link.searchParams].filter(([key]) => JOB_KEYS.test(key)
+        && !(linkedinId && key.toLowerCase() === "currentjobid")).map(([key, value]) => [key.toLowerCase(), value])),
     };
   } catch {
     return null;

@@ -79,6 +79,14 @@ export function detailsOf(job: StatedDetails | PageJob): Array<[string, string]>
   return facts.filter(([, value]) => value);
 }
 
+export function applicationPay(job: Application | null): string | null {
+  if (!job) return null;
+  if (!job.salary_currency && !job.salary_period) return payText(job.salary_min, job.salary_max);
+  const { salary_min, salary_max, salary_currency, salary_period } = job;
+  return detailsOf({ salaryMin: salary_min ?? undefined, salaryMax: salary_max ?? undefined,
+    salaryCurrency: salary_currency ?? undefined, salaryPeriod: salary_period ?? undefined }).find(([label]) => label === "Pay")?.[1] ?? null;
+}
+
 /** HTML's text as the page reads it, without what its scripts and styles hold. */
 export function textOfHtml(html: string): string {
   const body = new DOMParser().parseFromString(html, "text/html").body;
@@ -116,7 +124,7 @@ export function savedJobFacts(job: JobSummary, details: Application | null, stor
     location: details?.location ?? stored?.location ?? live?.location ?? null,
     logoUrl: details?.logoUrl ?? stored?.logoUrl ?? live?.logoUrl,
     description: stored?.descriptionHtml || live?.description || stored?.description || null,
-  }, stated, isWorded ? null : payText(bounds?.salaryMin ?? details?.salary_min, bounds?.salaryMax ?? details?.salary_max));
+  }, stated, isWorded ? null : applicationPay(details) ?? payText(bounds?.salaryMin, bounds?.salaryMax));
 }
 
 /** The first letter of a name, for the job's tile: by whole characters, so an emoji isn't cut in half. */

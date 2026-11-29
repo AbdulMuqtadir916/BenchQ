@@ -46,6 +46,22 @@ it("writes nothing when the scan was replaced while the fill waited for ADP's fo
   expect(input.value).toBe("");
 });
 
+it("does not type on ADP after the active application disconnected during the focus wait", async () => {
+  const { registry, fieldId, input } = form();
+  const mayWrite = vi.fn(async () => false);
+  const filler = createFiller(() => registry, mayWrite);
+  const exec = typingEditor();
+  const focused = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+  const context = { applicationId: "app-1", userId: "user-1" };
+  const pending = filler.fill({ scanId: 1, fieldId, current: "", write: { type: "text", value: "Manoj" }, context });
+  focused.mockReturnValue(true);
+  window.dispatchEvent(new Event("focus"));
+  expect((await pending).status).toBe("stale");
+  expect(mayWrite).toHaveBeenCalledWith(context);
+  expect(exec).not.toHaveBeenCalled();
+  expect(input.value).toBe("");
+});
+
 it("types the old value back on Undo once ADP's page has the focus, and counts it restored", async () => {
   const { registry, fieldId, input } = form("Old");
   const filler = createFiller(() => registry);

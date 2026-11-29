@@ -30,6 +30,9 @@ if (scope.__benchqAutofill?.version !== __PAGE_BUILD__) {
     readJob: () => readJob(document),
     readJobForSave: () => readJobForSave(document),
     addEntry: (kind) => addEntry(document, kind),
-    ...createFiller(() => registry),
+    ...createFiller(() => registry, async context => {
+      const allowed = await chrome.runtime.sendMessage({ type: "benchq-check-fill", ...context }).catch(() => false);
+      return allowed === true;
+    }),
   };
 }

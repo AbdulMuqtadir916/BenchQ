@@ -1,5 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { optionFor, pickOneReason, polarity, withStateComma } from "./options";
+import { locationOption, optionFor, pickOneReason, polarity, withStateComma } from "./options";
+
+it("matches abbreviated regions and uniquely named cities without choosing between distinct cities", () => {
+  const places = [{ id: "tx", label: "Dallas, Texas, United States" }, { id: "or", label: "Dallas, OR, USA" }];
+  expect(locationOption("Dallas, TX", places).id).toBe("tx");
+  expect(locationOption("Dallas", places).reason).toContain("More than one");
+  expect(locationOption("Dallas", places.slice(0, 1)).id).toBe("tx");
+  expect(locationOption("Dallas, CA", places).id).toBeNull();
+  expect(locationOption("Dallas, TX", [{ id: "city", label: "Dallas" }]).id).toBe("city");
+  expect(locationOption("Toronto ON", [{ id: "on", label: "Toronto, Ontario, Canada" }]).id).toBe("on");
+  expect(optionFor("TS", [{ id: "ts", label: "Telangana" }])).toBe("ts");
+});
 import type { FieldOption } from "./types";
 
 const options = (...labels: string[]): FieldOption[] => labels.map((label, index) => ({ id: `o${index}`, label }));

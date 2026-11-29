@@ -35,6 +35,9 @@ export const filledValue = ({ field, status, proposed }: ReviewRow) =>
 export const needsRequiredAnswer = ({ field }: ReviewRow) => field.required
   && (isDialCodeOnly(field) || !(field.complete ?? field.current.trim()));
 
+export const cannotVerifyForm = (scan: { unreadableFrames: number; unreadableApplicationFrames?: number }, hasReadableFields: boolean) =>
+  (scan.unreadableApplicationFrames ?? 0) > 0 || (scan.unreadableFrames > 0 && !hasReadableFields);
+
 /** A full phone-number box showing only its dial code. A box asking for the code itself ("Country code", a code
  * dropdown) holds a real value in "+1", and so does a "+5000" in a salary box. */
 const isDialCodeOnly = ({ current, kind, label }: TabField) =>

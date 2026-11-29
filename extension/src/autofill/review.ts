@@ -7,7 +7,7 @@ import { asksForCode, derivedAnswer, countryIn, isoDate, phoneWays, shaped, with
 import { asksForSelfRating, fieldTypeFor, matchBank, sameAsk } from "./match";
 import { neverFillReason, staysOutOfSavedForm } from "./never-fill";
 import { authorizedIn, sponsorshipIn, sponsorshipWordsIn, statusAnswer, statusOptionFor } from "./authorization";
-import { numberIn, optionFor, pickOneReason, polarity } from "./options";
+import { locationOption, numberIn, optionFor, pickOneReason, polarity } from "./options";
 import { payUnitClash } from "./pay";
 import { similarity } from "../engine/universal-ai-autofill/signals";
 import { racePartsFor, withHispanic } from "./race";
@@ -75,9 +75,11 @@ function fit(field: TabField, answer: string): Fit {
   switch (field.kind) {
     case "select":
     case "radio": {
-      const optionId = optionFor(value, field.options);
+      const location = isLocationChoice(field) ? locationOption(value, field.options) : null;
+      const optionId = location ? location.id : optionFor(value, field.options);
       const option = field.options.find(({ id }) => id === optionId);
-      return option ? { write: { type: "option", optionId: option.id }, proposed: option.label } : noOption(value, field.options);
+      return option ? { write: { type: "option", optionId: option.id }, proposed: option.label }
+        : location ? { reason: location.reason } : noOption(value, field.options);
     }
     case "checkbox": {
       if (field.options.length === 0) {
@@ -134,14 +136,21 @@ const holdsWholeNumber = (current: string, proposed: string) => current.replace(
 /** A box showing only its dial code, as ADP's Mobile Number starts with "+1": no number is on it yet. */
 const DIAL_CODE_ONLY = /^\+\d{1,4}$/;
 
-function holdsAnswer({ current, kind, label }: TabField, proposed: string): boolean {
-  if (kind === "combobox" && current && dropdownHolds(current, proposed)) return true;
+function holdsAnswer(field: TabField, proposed: string): boolean {
+  const { current, kind, label } = field;
+  if (kind === "combobox" && current && (isLocationChoice(field)
+    ? locationOption(proposed, [{ id: "shown", label: current }]).id !== null : dropdownHolds(current, proposed))) return true;
   if (DIAL_CODE_ONLY.test(current.trim()) && proposed.replace(/\D/g, "").length > current.replace(/\D/g, "").length) return false;
   if (current.trim() === proposed.trim() || (proposed === UNCHECKED && current === "")) return true;
   if (!PHONE_LIKE.test(proposed) || !samePhone(current, proposed)) return false;
   // With or without its "+": a digits-only "919876543210" is the code and the number too (#148's review).
   return !asksForCode(label) || holdsWholeNumber(current, proposed);
 }
+
+export const isLocationChoice = (field: TabField) => {
+  const type = typeOf(field);
+  return type === "city-state" || type === "address-city";
+};
 
 function rowFor(base: Base, answer: string, source?: BankEntry): ReviewRow {
   const fitted = fit(base.field, answer);

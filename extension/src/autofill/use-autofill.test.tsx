@@ -426,7 +426,7 @@ describe("autofill", () => {
     vi.mocked(scanTab).mockResolvedValue(page([field("a", "Location (City)", "combobox")]));
     await mount();
     await run(() => hook.autofill());
-    expect(fillChoice).toHaveBeenCalledWith(7, 0, { scanId: 1, fieldId: "a", current: "", search: "Phoenix" }, "Phoenix, AZ", undefined, expect.any(Function));
+    expect(fillChoice).toHaveBeenCalledWith(7, 0, { scanId: 1, fieldId: "a", current: "", search: "Phoenix", location: true }, "Phoenix, AZ", undefined, expect.any(Function));
     expect(fillField).not.toHaveBeenCalled();
   });
 
@@ -662,7 +662,7 @@ describe("undo", () => {
     vi.mocked(undoFills).mockResolvedValue({ restored: 1, kept: 2, skipped: 1 });
     await mount();
     await run(() => hook.undo());
-    expect(hook.undoNote).toBe("Restored 1 field. Kept 2 fields you changed. 1 dropdown couldn't be cleared, so change that on the page.");
+    expect(hook.undoNote).toBe("Restored 1 field. Kept 2 fields you changed. 1 field couldn't be restored. Check the form on the page.");
   });
 
   it("says when the page has moved on", async () => {
@@ -1064,6 +1064,12 @@ describe("the form for Mark applied", () => {
 
   it("does not mark an unreadable embedded form as complete from the empty outer page", async () => {
     vi.mocked(scanTab).mockResolvedValue({ ...page([]), unreadableFrames: 1 });
+    await mount();
+    await run(async () => { expect((await hook.finalForm()).complete).toBe(false); });
+  });
+
+  it("does not mark an unreadable application frame complete when the outer page has fields", async () => {
+    vi.mocked(scanTab).mockResolvedValue({ ...page([field("outer", "Search")]), unreadableFrames: 1, unreadableApplicationFrames: 1 });
     await mount();
     await run(async () => { expect((await hook.finalForm()).complete).toBe(false); });
   });

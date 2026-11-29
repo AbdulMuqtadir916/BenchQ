@@ -1,4 +1,5 @@
-import { optionFor, pickOneReason } from "./options";
+import { locationOption, LOCATION_NOT_FOUND, optionFor, pickOneReason } from "./options";
+import { isJobLink } from "./job-link";
 import { racePartsFor } from "./race";
 import type {
   ChoiceList, ChoiceRequest, FieldOption, FieldTarget, FillRequest, FillResult, FrameRead, FrameScan, PageApi, PageJob, PageSignals, TabField,
@@ -15,6 +16,7 @@ export type TabScan = {
   scanIds: Map<number, number>;
   signals: PageSignals | null;
   unreadableFrames: number;
+  unreadableApplicationFrames?: number;
   /** The top frame's page load (`FrameScan.loadId`), when it says. */
   loadId?: string | null;
 };
@@ -49,11 +51,17 @@ async function inFrames<T>(target: InjectionTarget, method: PageMethod, args: un
     ? [] : [{ frameId, result: result as T }]));
 }
 
-/** The web frames that gave no answer. */
-async function countUnreadable(tabId: number, answers: { frameId: number }[]) {
+/** Unreadable frames which could contain application fields. Measurement and challenge widgets aren't forms. */
+async function unreadable(tabId: number, answers: { frameId: number }[]) {
   const frames = await chrome.webNavigation.getAllFrames({ tabId });
   const answered = new Set(answers.map(({ frameId }) => frameId));
-  return (frames ?? []).filter(({ frameId, url }) => /^https?:/.test(url) && !answered.has(frameId)).length;
+  const missing = (frames ?? []).filter(({ frameId, url }) => /^https?:/.test(url) && !answered.has(frameId)).map(({ url }) => new URL(url))
+    .filter(({ hostname, pathname }) => !/(?:^|\.)(?:googletagmanager\.com|google-analytics\.com|doubleclick\.net|hcaptcha\.com|recaptcha\.net)$/.test(hostname)
+      && !(hostname === "www.google.com" && pathname.startsWith("/recaptcha/")) && hostname !== "challenges.cloudflare.com");
+  return {
+    unreadableFrames: missing.length,
+    unreadableApplicationFrames: missing.filter(url => isJobLink(url.href) || /(?:^|\/)(?:apply|applications?)(?:[\/_-]|$)/i.test(url.pathname)).length,
+  };
 }
 
 export async function scanTab(tabId: number): Promise<TabScan> {
@@ -63,7 +71,7 @@ export async function scanTab(tabId: number): Promise<TabScan> {
     fields: scans.flatMap(({ frameId, result }) => result.fields.map((field) => ({ ...field, frameId, pageUrl: result.url }))),
     scanIds: new Map(scans.map(({ frameId, result }) => [frameId, result.scanId])),
     signals: scans.find(({ result }) => result.signals)?.result.signals ?? null,
-    unreadableFrames: await countUnreadable(tabId, scans),
+    ...await unreadable(tabId, scans),
     loadId: scans.find(({ frameId }) => frameId === MAIN_FRAME)?.result.loadId ?? null,
   };
 }
@@ -88,13 +96,15 @@ export async function readJobPage(tabId: number): Promise<PageJob | null> {
 }
 
 /** A light look at a scanned tab, between scans. A frame that came, went or scanned again means the form has moved on. */
-export async function readTab(tabId: number, { scanIds, unreadableFrames }: Pick<TabScan, "scanIds" | "unreadableFrames">): Promise<TabRead> {
+export async function readTab(tabId: number, { scanIds, unreadableFrames, unreadableApplicationFrames }: Pick<TabScan, "scanIds" | "unreadableFrames" | "unreadableApplicationFrames">): Promise<TabRead> {
   const reads = await inFrames<FrameRead>({ tabId, allFrames: true }, "read", []);
+  const missing = await unreadable(tabId, reads);
   const isScanned = ({ frameId, result }: { frameId: number; result: FrameRead }) => !result.moved && result.scanId === scanIds.get(frameId);
   return {
     values: new Map(reads.flatMap(({ frameId, result }) => Object.entries(result.values).map(([id, value]) => [`${frameId}:${id}`, value]))),
     required: new Map(reads.flatMap(({ frameId, result }) => Object.entries(result.required ?? {}).map(([id, complete]) => [`${frameId}:${id}`, complete]))),
-    moved: reads.length !== scanIds.size || !reads.every(isScanned) || await countUnreadable(tabId, reads) !== unreadableFrames,
+    moved: reads.length !== scanIds.size || !reads.every(isScanned) || missing.unreadableFrames !== unreadableFrames
+      || missing.unreadableApplicationFrames !== (unreadableApplicationFrames ?? 0),
   };
 }
 
@@ -193,13 +203,20 @@ export const chooseChoice = (tabId: number, frameId: number, request: ChoiceRequ
 export async function fillChoice(tabId: number, frameId: number, request: ChoiceRequest, answer: string, also: string[] = [], shouldStop: ShouldStop = NEVER): Promise<FillResult> {
   const target = { tabId, frameIds: [frameId] };
   const ask = (method: "openChoices" | "searchChoices") => askList(target, method, request);
+  let locationReason = LOCATION_NOT_FOUND;
+  const option = (wording: string, options: FieldOption[]) => {
+    if (!request.location) return optionFor(wording, options);
+    const result = locationOption(wording, options);
+    locationReason = result.reason;
+    return result.id;
+  };
   const fits = (list?: ChoiceList) => (list?.status === "open"
-    ? [answer, ...also].map((wording) => optionFor(wording, list.options)).find(Boolean) ?? null : null);
+    ? [answer, ...also].map((wording) => option(wording, list.options)).find(Boolean) ?? null : null);
   const list = await ask("openChoices");
   if (!list || list.status === "stale") return STALE;
   if (list.status === "changed") return { status: "changed", current: "" };
   if (shouldStop()) return stopIn(target, request);
-  if (list.status === "open" && list.multiple) {
+  if (list.status === "open" && list.multiple && !request.location) {
     const parts = (racePartsFor(answer, list.options) ?? answer.split(PARTS)).map((part) => part.trim()).filter(Boolean);
     if (parts.length > 1) return pickEach(target, request, list.options, parts, shouldStop);
   }
@@ -211,7 +228,7 @@ export async function fillChoice(tabId: number, frameId: number, request: Choice
   }
   if (!optionId) {
     await inFrames<boolean>(target, "closeChoices", [request]);
-    const reason = list.status === "open" ? pickOneReason(answer, list.options) : null;
+    const reason = request.location ? locationReason : list.status === "open" ? pickOneReason(answer, list.options) : null;
     return reason ? { status: "no-match", current: "", reason } : { status: "no-match", current: "" };
   }
   if (shouldStop()) return stopIn(target, request);

@@ -206,7 +206,8 @@ def test_the_applications_list_gives_each_jobs_type_mode_and_posted_date(anonymo
     """The extension's job cards (2026-11-29) say what each job states besides its title: read from its posting, and
     null when the source doesn't say."""
     candidate = _candidate(anonymous_client, world)
-    stated = {"employment_type": "Full-time", "work_mode": "hybrid", "posted_at": "2026-11-10"}
+    stated = {"employment_type": "Full-time", "work_mode": "hybrid", "posted_at": "2026-11-10",
+              "salary_min": 5000, "salary_max": 7000, "salary_currency": "EUR", "salary_period": "month"}
     assert _add(anonymous_client, world, candidate, {**JOB, **stated}).status_code == 201
     assert _add(anonymous_client, world, candidate, {**JOB, "title": "Other"}).status_code == 201
     listed = anonymous_client.get(f"/api/applications?status=saved&tracked_only=true&candidate_id={candidate['id']}",
@@ -214,7 +215,7 @@ def test_the_applications_list_gives_each_jobs_type_mode_and_posted_date(anonymo
     assert listed.status_code == 200, listed.text
     rows = {row["title"]: row for row in listed.json()["applications"]}
     assert {key: rows["Senior QA Engineer"][key] for key in stated} == stated
-    assert [rows["Other"][key] for key in stated] == [None, None, None]
+    assert {key: rows["Other"][key] for key in stated} == dict.fromkeys(stated)
 
 
 def test_a_search_jobs_stated_work_mode_reads_like_an_added_jobs():
@@ -226,6 +227,7 @@ def test_a_search_jobs_stated_work_mode_reads_like_an_added_jobs():
     assert (job.work_mode, job.employment_type) == ("hybrid", "full_time")
     assert read_content("freehire", {**content, "work_mode": None, "location": "Remote - US"}).work_mode == "remote"
     assert read_content("freehire", {**content, "work_mode": None}).work_mode is None
+    assert read_content("freehire", {**content, "work_mode": None, "location": "Austin, TX (Hybrid)"}).work_mode == "hybrid"
 
 
 def test_adding_a_job_already_applied_to_keeps_its_application(anonymous_client, test_db, world):

@@ -61,11 +61,23 @@ export function withStateComma(place: string): string {
 const CITY_WORDS: Record<string, string> = { st: "saint", ste: "sainte", ft: "fort", mt: "mount" };
 const cityOf = (part: string) => canonical(part).split(" ").map((word) => CITY_WORDS[word] ?? word).join(" ");
 
+const dialLabel = (value: string) => {
+  const digits = /\+(\d{1,4})\b/.exec(value)?.[1];
+  const name = digits ? value.replace(/\+\d{1,4}\b/, "").replace(/[()\[\],-]/g, " ").trim() : value;
+  return { code: digits, country: countryNamed(name) };
+};
+
 /** The option that is the US state the answer names, however the list writes it: "TX", "Texas", "TX - Texas",
  * "Texas (TX)", "Texas, US". "Virginia" is never "WV - West Virginia", nor "Washington" "Washington DC". */
 function stateFor(wanted: string, options: FieldOption[]): string | null {
   const code = usStateCode(wanted);
-  if (!code) return null;
+  if (!code) {
+    const variants = [INDIA_REGIONS, CANADA_REGIONS].flatMap(regions => {
+      const name = regions[wanted] ?? wanted;
+      return Object.entries(regions).filter(([, value]) => value === name).flat();
+    });
+    return only(options.filter(({ label }) => variants.includes(canonical(label))));
+  }
   const name = US_STATES[code]!;
   return only(options.filter((option) => {
     const label = ` ${canonical(option.label)} `;
@@ -224,6 +236,15 @@ export function optionFor(saved: string, options: FieldOption[]): string | null 
   const wanted = canonical(answer);
   const exact = options.filter((option) => sameAnswer(canonical(option.label), wanted));
   if (exact.length > 0) return only(exact);
+  const dial = dialLabel(answer);
+  if (dial.code && dial.country) {
+    const sameCountry = options.filter(({ label }) => {
+      const shown = dialLabel(label);
+      return shown.country === dial.country && (!shown.code || shown.code === dial.code);
+    });
+    if (sameCountry.length) return only(sameCountry);
+    return only(options.filter(({ label }) => label.trim() === `+${dial.code}`));
+  }
   const place = stateFor(wanted, options) ?? countryFor(answer, options);
   if (place) return place;
   const race = raceOptionFor(answer, options);
@@ -256,6 +277,41 @@ export function optionFor(saved: string, options: FieldOption[]): string | null 
     if (wanted === "indian" && hasPhrase(label, "american indian")) return false;
     return hasPhrase(wanted, label) || hasPhrase(label, wanted);
   }));
+}
+
+export const LOCATION_NOT_FOUND = "BenchQ couldn't match this location. Choose the city and state from the form's list.";
+export const LOCATION_AMBIGUOUS = "More than one location matches. Choose the correct city and state from the form's list.";
+
+function locationParts(value: string) {
+  const parts = withStateComma(value).split(",").map(part => part.trim()).filter(Boolean);
+  const last = parts.at(-1) ?? "";
+  const country = parts.length > 1 ? countryNamed(last) : null;
+  if (country) parts.pop();
+  if (parts.length === 1 && parts[0]) {
+    const regionHint = /^(.*\S)\s+([A-Z]{2})$/.exec(parts[0]);
+    const code = regionHint?.[2]?.toLowerCase();
+    if (code && (INDIA_REGIONS[code] || CANADA_REGIONS[code])) parts.splice(0, 1, regionHint![1]!, code);
+  }
+  const region = canonical((parts[1] ?? "").replace(/\s+\d{5}(?:-\d{4})?$/, ""));
+  const codes = country === "India" ? INDIA_REGIONS : country === "Canada" ? CANADA_REGIONS : US_STATES;
+  return { city: cityOf(parts[0] ?? ""), country, region: codes[region] ?? (country ? null : INDIA_REGIONS[region] ?? CANADA_REGIONS[region]) ?? region };
+}
+
+/** Match an actual city label. Missing state data can select one city, but cannot break a tie between two. */
+export function locationOption(answer: string, options: FieldOption[]) {
+  const wanted = locationParts(answer);
+  const exact = options.filter(({ label }) => canonical(label) === canonical(answer));
+  if (exact.length) return { id: only(exact), reason: LOCATION_AMBIGUOUS };
+  const country = countryFor(answer, options);
+  if (country) return { id: country, reason: LOCATION_NOT_FOUND };
+  const cities = options.filter(({ label }) => {
+    const found = locationParts(label);
+    return found.city === wanted.city && (!wanted.country || !found.country || wanted.country === found.country);
+  });
+  const sameRegion = wanted.region ? cities.filter(({ label }) => locationParts(label).region === wanted.region) : cities;
+  const cityOnly = cities.filter(({ label }) => !locationParts(label).region);
+  const matching = sameRegion.length ? sameRegion : cityOnly;
+  return { id: only(matching), reason: matching.length > 1 ? LOCATION_AMBIGUOUS : LOCATION_NOT_FOUND };
 }
 
 /** Why an answer that fits several options stays with the BDE: "Asian" on a form listing East Asian and South Asian.

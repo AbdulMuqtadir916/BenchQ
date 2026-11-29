@@ -99,6 +99,8 @@ def read_content(source: str, content) -> PostingJob:
             fields = reader.read(content or {})
             # How the source says the job is done (`JobFields.work_mode`), else its own remote mark: stated, never guessed.
             mode = (fields.work_mode or "").lower() or ("remote" if fields.is_remote else "")
+            if not mode and re.search(r"\bhybrid\b", fields.location or "", re.IGNORECASE):
+                mode = "hybrid"
             return PostingJob(title=fields.title, company=fields.company, description=fields.description,
                               url=fields.apply_url, location=fields.location, posted_at=fields.posted_at,
                               employment_type=fields.employment_type, source=source,

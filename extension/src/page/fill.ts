@@ -1,5 +1,5 @@
 import { accepts } from "./accepts";
-import type { ChoiceList, ChoiceRequest, FieldTarget, FieldWrite, FillRequest, FillResult, PickRequest, UndoResult } from "../autofill/types";
+import type { ChoiceList, ChoiceRequest, FieldTarget, FieldWrite, FillRequest, FillResult, PickRequest, UndoResult, WriteContext } from "../autofill/types";
 import { clearList, closeList, isMultiple, openList, pickOption, searchList } from "./choice";
 import { fireEvents, pause, setText, focusArrives, typesOnlyWithFocus, typeOnAdp } from "./events";
 import { ariaChecked, collapse, isAriaChoice, isOn, isVisible, textOf, uploadBoxes } from "./labels";
@@ -246,7 +246,7 @@ function accepted(entry: Entry, write: FieldWrite): boolean {
   const control = entry.controls[0] as HTMLInputElement;
   // A file the site took, then emptied its upload or swapped it for a chip: still on the form while a chip names it
   // (07 Q53).
-  if (write.type === "file" && (!control.isConnected || control.files?.[0]?.name !== write.name)) return chipsNamed(write.name).length > 0;
+  if (write.type === "file" && (!control.isConnected || control.files?.[0]?.name !== write.name)) return false;
   if (!entry.controls.every(control => control.isConnected) || !currentOptions(entry, write)) return false;
   if (write.type === "choice") {
     if (sameChoice(readCurrent(entry), write.value)) return true;
@@ -369,10 +369,32 @@ function listed(entry: Entry, found: HTMLElement[]): ChoiceList {
 
 /** Writes one field at a time for the panel. Prior values stay here in the page, so undo ends with the page and
  * nothing the BDE typed leaves it. */
-export function createFiller(registry: () => Registry | null) {
+export function createFiller(registry: () => Registry | null, canWrite: (context: WriteContext) => Promise<boolean> = async () => true) {
   let filled: Filled[] = [];
   // A search box may temporarily show our query instead of its saved selection.
   const menus = new WeakMap<Entry, { current: string; shown: string; labels: Map<string, string> }>();
+
+  function fileChip(entry: Entry, name: string) {
+    return ownChip([entry.controls[0] as HTMLInputElement],
+      chipsNamed(name).filter(chip => !UPLOAD_FAILED.test(textOf(chip).split(name).join(" "))));
+  }
+
+  async function removeChip(chip: HTMLElement, name: string): Promise<boolean> {
+    for (let box: HTMLElement | null = chip, depth = 0; box && depth < 4; depth += 1, box = box.parentElement) {
+      if (showsOtherFile(box, name)) break;
+      const controls = Array.from(box.querySelectorAll<HTMLElement>("button, a, [role='button']"))
+        .filter(element => isVisible(element) && !element.matches(":disabled") && REMOVE_CONTROL.test(controlWords(element)));
+      if (controls.length > 1) return false;
+      if (controls.length === 0) continue;
+      controls[0]!.click();
+      for (let waited = 0; waited < FILE_WAIT_MS; waited += FILE_STEP_MS) {
+        if (!chip.isConnected || !isVisible(chip) || !namesFile(textOf(chip), name)) return true;
+        await pause(FILE_STEP_MS);
+      }
+      return false;
+    }
+    return false;
+  }
 
   function liveEntry(scanId: number, fieldId: string): Entry | null {
     const scan = registry();
@@ -405,7 +427,7 @@ export function createFiller(registry: () => Registry | null) {
   }
 
   return {
-    async fill({ scanId, fieldId, write, current, runId }: FillRequest): Promise<FillResult> {
+    async fill({ scanId, fieldId, write, current, runId, context }: FillRequest): Promise<FillResult> {
       const entry = liveEntry(scanId, fieldId);
       if (!entry) return STALE;
       const present = readCurrent(entry);
@@ -413,8 +435,12 @@ export function createFiller(registry: () => Registry | null) {
       // ADP keeps only what is typed while its page has the focus, which a click on BenchQ's panel takes. The fill waits
       // for the BDE's click on the form, inside this fill, so what it types is checked, kept for Undo or taken back here.
       const control = entry.controls[0]!;
-      if (write.type === "text" && typesOnlyWithFocus(control) && !(await focusArrives(control.ownerDocument, FOCUS_WAIT_MS, runId))) {
-        return { status: "failed", current: present, reason: CLICK_THE_FORM };
+      if (write.type === "text" && typesOnlyWithFocus(control)) {
+        const url = control.ownerDocument.URL;
+        if (!(await focusArrives(control.ownerDocument, FOCUS_WAIT_MS, runId))) {
+          return { status: "failed", current: present, reason: CLICK_THE_FORM };
+        }
+        if ((context && !await canWrite(context)) || url !== control.ownerDocument.URL) return STALE;
       }
       // The wait can outlast its scan: a disconnect, another candidate or a rescan replaces it, and nothing is written
       // then (Abdul's review of cf130dea).
@@ -426,6 +452,7 @@ export function createFiller(registry: () => Registry | null) {
         return { status: "failed", current: present, reason: UPLOAD_REFUSES_KIND };
       }
       const before = snapshot(entry);
+      const existingChip = write.type === "file" ? fileChip(entry, write.name) : null;
       apply(entry, write);
       await pause(SETTLE_MS);
       const stillLive = () => liveEntry(scanId, fieldId) === entry;
@@ -436,7 +463,10 @@ export function createFiller(registry: () => Registry | null) {
       if (write.type === "file") {
         const control = entry.controls[0] as HTMLInputElement;
         const held = () => control.files?.[0]?.name ?? "";
-        const isShown = () => held() === write.name || chipsNamed(write.name).some((chip) => !UPLOAD_FAILED.test(textOf(chip)));
+        const isShown = () => {
+          const chip = fileChip(entry, write.name);
+          return held() === write.name || (chip !== null && chip !== existingChip);
+        };
         if (control.isConnected && held() && held() !== write.name && !isShown()) {
           await putBack(entry, before, runId);
           return { status: "failed", current: readCurrent(entry) };
@@ -507,8 +537,8 @@ export function createFiller(registry: () => Registry | null) {
      * fills count: field ids restart with every scan, and an older fill may be one the BDE has since edited. */
     rejected(scanId: number, fieldIds: string[]): string[] {
       const wanted = new Set(fieldIds);
-      const late = filled.filter((item) => item.scanId === scanId && wanted.has(item.entry.field.id)
-        && !accepted(item.entry, item.write));
+      const late = filled.filter(({ scanId: id, entry, write }) => id === scanId && wanted.has(entry.field.id)
+        && (write.type === "file" ? !fileChip(entry, write.name) && !accepted(entry, write) : !accepted(entry, write)));
       filled = filled.filter((item) => !late.includes(item));
       return late.map(({ entry }) => entry.field.id);
     },
@@ -516,7 +546,8 @@ export function createFiller(registry: () => Registry | null) {
     /** Fields the form flagged once the run settled. Their values go back, so nothing it refused stays on the form. */
     async flagged(scanId: number, fieldIds: string[]): Promise<string[]> {
       const wanted = new Set(fieldIds);
-      const found = filled.filter((item) => item.scanId === scanId && wanted.has(item.entry.field.id) && isFlagged(item.entry));
+      const found = filled.filter(({ scanId: id, entry, write }) => id === scanId && wanted.has(entry.field.id)
+        && isFlagged(entry) && !(write.type === "file" && fileChip(entry, write.name)));
       filled = filled.filter((item) => !found.includes(item));
       for (const { entry, before, after } of found) {
         if (liveEntry(scanId, entry.field.id) === entry && sameSnapshot(snapshot(entry), after)) await putBack(entry, before);
@@ -536,38 +567,28 @@ export function createFiller(registry: () => Registry | null) {
       return true;
     },
 
-    /** Takes a file BenchQ attached off the page through the page's own remove control, found beside the chip that
-     * names it (07 Q51): a page such as Greenhouse shows a taken file as a chip and ignores a new one put under it. Only
-     * a file this frame attached is removed, and only its own chip, beside the upload it went to: a file of the same
-     * name the BDE attached elsewhere, here or in another frame, stays. True once its control was clicked. */
     /** Whether the page shows the chip of a file this frame attached as `name`: the site took it and shows it in place of
      * its upload (07 Q53). Its chip, beside the upload it went to (as removeFile finds it), never a message that merely
      * names it ("Could not upload …"). */
     showsFile(name: string): boolean {
-      const uploads = filled.filter(({ write }) => write.type === "file" && write.name === name)
-        .map(({ entry }) => entry.controls[0] as HTMLInputElement);
-      if (uploads.length === 0) return false;
-      const chips = chipsNamed(name).filter((chip) => !UPLOAD_FAILED.test(textOf(chip).split(name).join(" ")));
-      // Beside its upload, else the one chip on the page with the name: BenchQ's file names the candidate and the role,
-      // so a site that shows it away from its upload still shows this one.
-      return ownChip(uploads, chips) !== null || chips.length === 1;
+      return filled.some(({ write, entry }) => write.type === "file" && write.name === name && fileChip(entry, name) !== null);
     },
 
     async removeFile(name: string): Promise<boolean> {
-      const uploads = filled.filter(({ write }) => write.type === "file" && write.name === name)
-        .map(({ entry }) => entry.controls[0] as HTMLInputElement);
-      if (uploads.length === 0) return false;
-      for (let box = ownChip(uploads, chipsNamed(name)), depth = 0; box && depth < 4; depth += 1, box = box.parentElement) {
-        if (showsOtherFile(box, name)) break;
-        const control = Array.from(box.querySelectorAll<HTMLElement>("button, a, [role='button']"))
-          .find((element) => isVisible(element) && !element.matches(":disabled") && REMOVE_CONTROL.test(controlWords(element)));
-        if (control) {
-          control.click();
-          await pause(SETTLE_MS);
-          return true;
-        }
+      const matching = filled.filter(({ write }) => write.type === "file" && write.name === name);
+      const chips = new Set(matching.map(({ entry }) => fileChip(entry, name)).filter((chip): chip is HTMLElement => chip !== null));
+      const [chip] = chips;
+      if (chips.size > 1) return false;
+      if (chip) {
+        if (!await removeChip(chip, name)) return false;
+      } else {
+        const last = matching.at(-1);
+        if (!last || !last.entry.controls[0]!.isConnected || !sameSnapshot(snapshot(last.entry), last.after)
+          || !("files" in last.after) || last.after.files.length === 0) return false;
+        if (!await putBack(last.entry, last.before) || !sameSnapshot(snapshot(last.entry), last.before)) return false;
       }
-      return false;
+      filled = filled.filter(item => !matching.includes(item));
+      return true;
     },
 
     /** Takes back BenchQ's fills of one field, as Undo would, while it still holds what BenchQ last put there: another
@@ -588,8 +609,15 @@ export function createFiller(registry: () => Registry | null) {
       const result: UndoResult = { restored: 0, kept: 0, skipped: 0 };
       // One undo stops waiting for ADP's form once nobody clicks it, as one Autofill run does.
       const run = `undo-${Date.now()}`;
-      for (const { entry, before, after } of [...filled].reverse()) {
+      for (const { entry, write, before, after } of [...filled].reverse()) {
         const untouched = entry.controls.every((control) => control.isConnected) && sameSnapshot(snapshot(entry), after);
+        const chip = write.type === "file" && fileChip(entry, write.name);
+        if (chip && write.type === "file" && (untouched || !entry.controls[0]!.isConnected)) {
+          const removed = await removeChip(chip, write.name);
+          if (removed && "files" in before && before.files.length === 0) result.restored += 1;
+          else result.skipped += 1;
+          continue;
+        }
         if (!untouched) result.kept += 1;
         else if (await putBack(entry, before, run)) result.restored += 1;
         else result.skipped += 1;

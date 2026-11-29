@@ -1,5 +1,5 @@
 import { installAssistant } from "./assistant";
-import { CONNECTION_PREFIX, connectionKey, countConnectionWrite } from "./autofill/connection-store";
+import { CONNECTION_PREFIX, SOURCE_CANDIDATE_PREFIX, SOURCE_JOB_PREFIX, connectionKey, countConnectionWrite, sourceCandidateKey, sourceJobKey } from "./autofill/connection-store";
 import { hostOf, isConfirmedHost } from "./autofill/job-check";
 import { PREVIEW_KEY, setupFrameRules } from "./frame-rules";
 import type { Connection, NewConnection, PanelMessage, PanelReply, ShortcutCommand, ShortcutMessage } from "./autofill/types";
@@ -65,7 +65,8 @@ async function handle(message: PanelMessage): Promise<PanelReply> {
       return { ok: true, tabId: message.tabId };
     }
     case "disconnect-tab":
-      await removeConnection(message.tabId);
+      countConnectionWrite(message.tabId);
+      await chrome.storage.session.remove([connectionKey(message.tabId), sourceCandidateKey(message.tabId), sourceJobKey(message.tabId)]);
       return { ok: true };
     case "disconnect-job": {
       const connected = (await allConnections()).filter(({ applicationId }) => applicationId === message.applicationId);
@@ -79,9 +80,12 @@ async function handle(message: PanelMessage): Promise<PanelReply> {
       }
       return { ok: true };
     }
-    case "clear-connections":
-      await chrome.storage.session.remove((await allConnections()).map(({ tabId }) => connectionKey(tabId)));
+    case "clear-connections": {
+      const keys = Object.keys(await chrome.storage.session.get(READ_ALL));
+      await chrome.storage.session.remove(keys.filter(key =>
+        key.startsWith(CONNECTION_PREFIX) || key.startsWith(SOURCE_CANDIDATE_PREFIX) || key.startsWith(SOURCE_JOB_PREFIX)));
       return { ok: true };
+    }
   }
 }
 
@@ -98,9 +102,16 @@ chrome.storage.onChanged.addListener((changes, area) => {
 });
 void setupFrameRules();
 
-// Only the side panel talks to this worker. A page script never sends anything, so a tab's message is refused.
+// Only the panel changes connections. An injected frame can verify that its pending fill still has a connection.
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  if (sender.id !== chrome.runtime.id || sender.tab) return false;
+  if (sender.id !== chrome.runtime.id) return false;
+  if (sender.tab) {
+    const request = message as { type?: string; applicationId?: string; userId?: string } | null;
+    if (request?.type !== "benchq-check-fill" || sender.tab.id === undefined) return false;
+    void readConnection(sender.tab.id).then(connection => sendResponse(Boolean(connection
+      && connection.applicationId === request.applicationId && connection.userId === request.userId)), () => sendResponse(false));
+    return true;
+  }
   handle(message as PanelMessage).then(sendResponse, () => sendResponse({ ok: false } satisfies PanelReply));
   return true;
 });

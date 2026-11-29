@@ -170,7 +170,7 @@ describe("answers the bank holds inside another", () => {
     expect(number("61912345678")).toBe("61912345678");
     expect(review(field("Phone country code"), [entry("Phone", "61912345678")]).status).toBe("manual");
     expect(number("212 555 0167")).toBe("212 555 0167");
-    expect(review(field("Phone country code"), [entry("Phone", "212 555 0167")]).status).toBe("manual");
+    expect(review(field("Phone country code"), [entry("Phone", "212 555 0167")]).proposed).toBe("United States +1");
   });
 
   it("names +1 for the country the candidate lives in, and leaves it unnamed when that can't be told (#148's review)", () => {
@@ -385,8 +385,9 @@ describe("the phone number", () => {
       expect(review(dropdown(), [entry("Phone number", "2145550167"), location]).proposed).toBe("United States +1");
     });
 
-    it("doesn't guess", () => {
-      expect(review(dropdown(), [entry("Phone number", "2145550167")]).status).toBe("manual");
+    it("defaults to the United States when a code and country are missing", () => {
+      expect(review(dropdown(), [entry("Phone number", "2145550167")]).proposed).toBe("United States +1");
+      expect(review(dropdown(), []).proposed).toBe("United States +1");
     });
 
     it("has nothing to do when it already shows the code", () => {

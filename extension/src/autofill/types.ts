@@ -91,12 +91,13 @@ export type ResumeFile = { name: string; mimeType: string; data: string; source?
 export type ResumeFileSource = "uploaded" | "generated" | "picked";
 
 /** `runId`: the Autofill run the fill belongs to, which scopes a wait for ADP's form that ran out. */
-export type FillRequest = { scanId: number; fieldId: string; write: FieldWrite; current: string; runId?: string };
+export type WriteContext = { applicationId: string; userId: string };
+export type FillRequest = { scanId: number; fieldId: string; write: FieldWrite; current: string; runId?: string; context?: WriteContext };
 export type FillResult = { status: "filled" | "failed" | "stale" | "changed" | "no-match"; current: string; reason?: string };
 export type UndoResult = { restored: number; kept: number; skipped: number };
 
 /** A custom dropdown's options exist only once it's open, so its answer is matched at fill time. */
-export type ChoiceRequest = { scanId: number; fieldId: string; current: string; search: string; searchHint?: string };
+export type ChoiceRequest = { scanId: number; fieldId: string; current: string; search: string; searchHint?: string; location?: boolean };
 export type PickRequest = ChoiceRequest & { optionId: string };
 /** `multiple`: the dropdown keeps several choices, like a "mark all that apply" list. */
 export type ChoiceList = { status: "open"; options: FieldOption[]; multiple?: boolean } | { status: "empty" | "stale" | "changed" };

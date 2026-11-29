@@ -23,6 +23,8 @@ export type Application = {
   posted_at?: string | null;
   salary_min?: number | null;
   salary_max?: number | null;
+  salary_currency?: string | null;
+  salary_period?: PageJob["salaryPeriod"] | null;
   job_id?: string;
   /** Where BenchQ found the job (`jobs.source`): `jobspy_linkedin`, `linkedin_extension`, `direct`, `manual`… */
   source?: string | null;

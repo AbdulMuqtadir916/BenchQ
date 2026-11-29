@@ -325,6 +325,7 @@ describe("taking a file off through the page's own control (07 Q51)", () => {
     const upload = fields.find(({ kind }) => kind === "file")!;
     const write = { type: "file" as const, name, mimeType: "application/pdf", data: btoa("%PDF-1.7") };
     expect((await filler.fill({ scanId, fieldId: upload.id, write, current: upload.current })).status).toBe("filled");
+    document.querySelectorAll("[aria-label='Remove file']").forEach(control => control.addEventListener("click", () => control.parentElement?.remove()));
     return filler;
   }
 
@@ -396,6 +397,25 @@ describe("taking a file off through the page's own control (07 Q51)", () => {
     expect(await filler.removeFile(NAME)).toBe(false);
     expect(await filler.removeFile("Priya - Data Engineer.pdf")).toBe(false);
     expect(clicks).not.toHaveBeenCalled();
+  });
+
+  it("uses the site's Remove button on Undo when the attached file replaced the upload", async () => {
+    vi.stubGlobal("DataTransfer", FakeTransfer);
+    const { filler, rescan } = setup('<div id="slot"><input type="file" id="r" required aria-label="Resume/CV"></div>');
+    const upload = element("#r");
+    Object.defineProperty(upload, "files", { get: () => [], set: () => undefined });
+    upload.addEventListener("change", () => {
+      element("#slot").innerHTML = `<span>${NAME}</span><button id="mine" type="button" aria-label="Remove file">×</button>`;
+      element("#mine").addEventListener("click", () => { element("#slot").replaceChildren(upload); });
+    });
+    const { scanId, fields } = rescan();
+    const fieldId = fields[0]!.id;
+    expect((await filler.fill({ scanId, fieldId, current: "", write: { type: "file", name: NAME, mimeType: "application/pdf", data: btoa("%PDF-1.7") } })).status).toBe("filled");
+    expect(filler.rejected(scanId, [fieldId])).toEqual([]);
+    expect(await filler.flagged(scanId, [fieldId])).toEqual([]);
+    expect(await filler.undo()).toEqual({ restored: 1, kept: 0, skipped: 0 });
+    expect(document.querySelector("#mine")).toBeNull();
+    expect(document.querySelector("#r")).toBe(upload);
   });
 });
 

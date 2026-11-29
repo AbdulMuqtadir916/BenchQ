@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { connectionKey } from "./connection-store";
+import { connectionKey, sourceCandidateKey, type SourceCandidate } from "./connection-store";
+import { isSameJob } from "./job-link";
 import { hasAutofillPermissions } from "./manifest-check";
 import { pageUrlOf } from "./site-access";
 import type { Connection } from "./types";
@@ -11,6 +12,7 @@ type ActiveTab = { id: number; url: string };
 export function useTabConnection(userId: string | null) {
   const [tab, setTab] = useState<ActiveTab | null>(null);
   const [stored, setStored] = useState<Connection | null>(null);
+  const [source, setSource] = useState<{ tabId: number; candidate?: SourceCandidate } | null>(null);
   const tabId = tab?.id ?? null;
 
   useEffect(() => {
@@ -60,12 +62,15 @@ export function useTabConnection(userId: string | null) {
     if (tabId === null || !hasAutofillPermissions()) return;
     let mounted = true;
     const key = connectionKey(tabId);
+    const sourceKey = sourceCandidateKey(tabId);
     const read = async () => {
-      const items = await chrome.storage.session.get(key);
-      if (mounted) setStored((items[key] as Connection | undefined) ?? null);
+      const [items, context] = await Promise.all([chrome.storage.session.get(key), chrome.storage.session.get(sourceKey)]);
+      if (!mounted) return;
+      setStored((items[key] as Connection | undefined) ?? null);
+      setSource({ tabId, candidate: context[sourceKey] as SourceCandidate | undefined });
     };
     const onChanged = (changes: Record<string, unknown>, area: string) => {
-      if (area === "session" && key in changes) void read();
+      if (area === "session" && (key in changes || sourceKey in changes)) void read();
     };
     void read();
     chrome.storage.onChanged.addListener(onChanged);
@@ -76,5 +81,7 @@ export function useTabConnection(userId: string | null) {
   }, [tabId]);
 
   const connection = stored && stored.tabId === tabId && stored.userId === userId ? stored : null;
-  return { tab, connection };
+  const sourceCandidateId = source?.tabId === tabId && source.candidate && tab && isSameJob(tab.url, source.candidate.url)
+    ? source.candidate.candidateId : null;
+  return { tab, connection, sourceCandidateId, checkingSource: hasAutofillPermissions() && tabId !== null && source?.tabId !== tabId };
 }

@@ -305,15 +305,18 @@ export function withHomeCode(answer: string, asked: Asked, saved: Saved): string
 
 /** A phone's calling code: the number's own, in any country's (`splitPhone`), else that of the country a saved location
  * or address is in, for a number saved without one (Q8): "Hyderabad, Telangana, India" is +91. +1 is shared, so it's
- * named for the country the candidate lives in when that's one of them ("Canada +1"), and left unnamed when it can't be
- * told: never taken for the US (#148's review). */
+ * named for the country the candidate lives in when that's one of them ("Canada +1"). When no code or country is
+ * available, default this dial-code control to the United States. */
 function phoneCountry(saved: Saved): Derived | null {
   const phone = saved("phone");
   const home = homeCountry(saved);
   const { dial } = splitPhone(phone && home ? withHomeCode(phone.answer, { label: "", kind: "tel" }, saved) : phone?.answer ?? "");
   if (dial && dial !== "1") return { answer: `+${dial}`, source: phone! };
   if (dial) return { answer: home?.code === "1" ? `${home.country} +1` : "+1", source: phone! };
-  if (!home) return null;
+  if (!home) {
+    const digits = phone?.answer.replace(/\D/g, "") ?? "";
+    return !digits || /^\d{10}$|^1\d{10}$/.test(digits) ? { answer: "United States +1", source: phone } : null;
+  }
   return { answer: home.code === "1" ? `${home.country} +1` : `+${home.code}`, source: home.source };
 }
 

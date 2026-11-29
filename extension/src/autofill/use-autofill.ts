@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getCoverLetterFile, getResumeAnswers, getResumeFile, isSessionExpired, saveResumeAnswers } from "../api";
 import { documentOf, DOCX_MIME, fileKey, fitsUpload, formatFor, PDF_MIME, resumeUploadOf, withCoverLetterFile, withResumeFile } from "./documents";
-import { appliedForm, fieldLabel, forgetForms, formOf, needsRequiredAnswer, rememberRows } from "./form-memory";
+import { appliedForm, cannotVerifyForm, fieldLabel, forgetForms, formOf, needsRequiredAnswer, rememberRows } from "./form-memory";
 import { forgetOwnFiles } from "./own-files";
 import { ownOptions, writeFor } from "./choices";
 import { checkJob, confirmationKey, hostOf } from "./job-check";
 import { withJobSite } from "./job-site";
 import { answersFromResume, historyOf, type HistoryRecords } from "./resume-answers";
-import { buildReview, suggestedRow, typeOf, withHistory } from "./review";
+import { buildReview, isLocationChoice, suggestedRow, typeOf, withHistory } from "./review";
 import { builtAnswers, saveOffer, shownAnswers } from "./save-answer";
 import { missingAccess, requestAccess, type SiteAccess } from "./site-access";
 import {
@@ -223,6 +223,11 @@ function goneUpload(memory: TabMemory, name: string): { field: TabField; index: 
   return { field: { ...field, current: name, complete: true, isGone: true }, index };
 }
 
+const uploadedResume = (memory: TabMemory) => [...memory.attached].reverse().find(([key]) => {
+  const field = memory.uploads.get(key)?.field;
+  return !field || documentOf(field) !== "cover-letter";
+})?.[1] ?? null;
+
 /** A row for an upload the site took away (`goneUpload`): BenchQ's fill while it holds the file asked for, else the
  * BDE's to change on the form. */
 const goneRow = (row: ReviewRow): ReviewRow => (!row.field.isGone || row.status === "same" ? row
@@ -347,6 +352,7 @@ export function useAutofill({ connection, firmId, resumeId, fileName = null, pic
   const asking = useRef(false);
   const [bankEmpty, setBankEmpty] = useState(false);
   const [unreadableFrames, setUnreadableFrames] = useState(0);
+  const [unreadableApplicationFrames, setUnreadableApplicationFrames] = useState(0);
   const [signals, setSignals] = useState<PageSignals | null>(null);
   const memory = useRef(memoryOf(connection));
   // Whether this panel took up the memory the session kept for the page (`restoreMemory`), and the page load the
@@ -370,7 +376,7 @@ export function useAutofill({ connection, firmId, resumeId, fileName = null, pic
   const latestScan = useRef(0);
   const isScanRunning = useRef(false);
   const busy = useRef(false);
-  const frames = useRef<Pick<TabScan, "scanIds" | "unreadableFrames">>({ scanIds: new Map(), unreadableFrames: 0 });
+  const frames = useRef<Pick<TabScan, "scanIds" | "unreadableFrames" | "unreadableApplicationFrames">>({ scanIds: new Map(), unreadableFrames: 0 });
   // The fields of the last look, in the form's order: where an upload was, for when the site takes it away.
   const readFields = useRef<TabField[]>([]);
   const shownRows = useRef<ReviewRow[] | null>(null);
@@ -455,7 +461,7 @@ export function useAutofill({ connection, firmId, resumeId, fileName = null, pic
       if (found === undefined) return null;
       letters.current.set(key, found);
     }
-    return found && { ...found, name: "Cover Letter.pdf", id: `cover:${coverLetterId}` };
+    return found && { ...found, name: `Cover Letter - ${coverLetterId}.pdf`, id: `cover:${coverLetterId}` };
   }, [applicationId, coverLetterId]);
 
   const readPage = useCallback(async (isCurrent: () => boolean) => {
@@ -541,7 +547,7 @@ export function useAutofill({ connection, firmId, resumeId, fileName = null, pic
     if (page && !restoreTried.current && memory.current.lastScan === 0) {
       restoreTried.current = true;
       if (await restoreMemory({ tabId, applicationId }, memory.current, page.loadId) && isCurrent()) {
-        setAttachedFile([...memory.current.attached.values()].at(-1) ?? null);
+        setAttachedFile(uploadedResume(memory.current));
         setIsFollowingSteps(memory.current.autoSteps);
         setResumeQueued(memory.current.resumeRun);
       }
@@ -549,7 +555,7 @@ export function useAutofill({ connection, firmId, resumeId, fileName = null, pic
     // The site swapped the upload out: does it still show the file BenchQ attached (07 Q53)? Without a chip naming it,
     // the file isn't taken as on the form. Asked before this look counts as the current one, so a newer look started
     // meanwhile wins and this one shows nothing (#148).
-    const lastAttached = [...memory.current.attached.values()].at(-1) ?? null;
+    const lastAttached = uploadedResume(memory.current);
     const resumeUpload = page ? resumeUploadOf(page.fields) : undefined;
     const isShown = page !== null && lastAttached !== null && resumeUpload === undefined
       && await fileShownOnPage(tabId, lastAttached).catch(() => false);
@@ -588,6 +594,7 @@ export function useAutofill({ connection, firmId, resumeId, fileName = null, pic
         setReviewedFor({ applicationId, candidateId, resumeId, fileId: pickedFile ? fileKey(pickedFile) : null });
         setAttachedShown(isShown);
         setUnreadableFrames(page.unreadableFrames);
+        setUnreadableApplicationFrames(page.unreadableApplicationFrames ?? 0);
         setUndoable(page.pending);
         setError("");
       } catch (e) {
@@ -683,7 +690,7 @@ export function useAutofill({ connection, firmId, resumeId, fileName = null, pic
       return false;
     }
     const shown = shownRows.current!;
-    const lastAttached = [...memory.current.attached.values()].at(-1);
+    const lastAttached = uploadedResume(memory.current);
     const upload = lastAttached ? shown.find(({ field }) => field.kind === "file"
       && documentOf(field) === "resume" && (field.isGone || field.current === lastAttached)) : undefined;
     const uploadKey = upload ? `${upload.field.frameId}:${upload.field.id}` : null;
@@ -797,11 +804,13 @@ export function useAutofill({ connection, firmId, resumeId, fileName = null, pic
       const request = { scanId: scanId ?? 0, fieldId: field.id, current: field.current };
       const fill = write.type === "choice"
         ? fillChoice(tabId, field.frameId, { ...request, search: write.value.split(",")[0]!.trim(),
+            ...(isLocationChoice(field) ? { location: true } : {}),
             ...(/^(?:school|discipline)(?:\s*[*✱])?$/i.test(field.label.trim()) ? {
               searchHint: write.value.split(/[^\p{L}\p{N}]+/u).filter(word => word.length > 2 && !/^(?:university|college|the|and|institute)$/i.test(word))
                 .sort((a, b) => b.length - a.length)[0],
             } : {}) }, write.value, write.also, shouldStop)
-        : fillField(tabId, field.frameId, { ...request, write, runId: String(runCount.current) });
+        : fillField(tabId, field.frameId, { ...request, write, runId: String(runCount.current),
+            ...(/(?:^|\.)adp\.com$/i.test(hostOf(field.pageUrl)) ? { context: { applicationId, userId: connection.userId } } : {}) });
       const result = scanId === undefined ? STALE : await fill.catch(() => STALE);
       if (result.status === "stale") {
         stopped = true;
@@ -812,12 +821,12 @@ export function useAutofill({ connection, firmId, resumeId, fileName = null, pic
         filled.push(row);
         memory.current.filledFrom.set(memoKeyOf(row), resumeSource);
         memory.current.wrote.set(memoKeyOf(row), write.type === "file" ? fileKey(write) : row.proposed ?? "");
-        if (write.type === "file" && documentOf(row.field) !== "cover-letter") {
+        if (write.type === "file") {
           memory.current.attached.set(memoKeyOf(row), write.name);
           memory.current.attachedId.set(memoKeyOf(row), fileKey(write));
           const index = readFields.current.findIndex((field) => field.frameId === row.field.frameId && field.id === row.field.id);
           memory.current.uploads.set(memoKeyOf(row), { field: row.field, index: Math.max(0, index) });
-          setAttachedFile(write.name);
+          if (documentOf(row.field) !== "cover-letter") setAttachedFile(write.name);
         }
         track({ key, label, status: "filled", value: result.current || row.proposed });
         showResult(key, (item) => ({ ...item, status: "same", field: { ...item.field, current: result.current } }));
@@ -844,9 +853,9 @@ export function useAutofill({ connection, firmId, resumeId, fileName = null, pic
         isFileCleared = true;
       }
     }
-    if (isFileCleared) setAttachedFile([...memory.current.attached.values()].at(-1) ?? null);
+    if (isFileCleared) setAttachedFile(uploadedResume(memory.current));
     return { filled, failed, late, stopped };
-  }, [lateFailures, resumeSource, shouldStop, showResult, tabId, track]);
+  }, [applicationId, connection.userId, lateFailures, resumeSource, shouldStop, showResult, tabId, track]);
 
   /** Waits for the form to go still once the résumé is on it: a site that reads the file fills fields of its own, and
    * the answers go on after that, never under it (07 Q50). */
@@ -971,7 +980,7 @@ export function useAutofill({ connection, firmId, resumeId, fileName = null, pic
       memory.current.attachedId.delete(key);
       memory.current.uploads.delete(key);
     }
-    setAttachedFile([...memory.current.attached.values()].at(-1) ?? null);
+    setAttachedFile(uploadedResume(memory.current));
     busy.current = false;
     // What changed is BenchQ's doing, so none of it counts as the BDE's edit.
     await scan(new Set());
@@ -981,15 +990,18 @@ export function useAutofill({ connection, firmId, resumeId, fileName = null, pic
    * picked résumé's file replaces them instead of being ignored beside them (Greenhouse shows a taken file as a chip and
    * ignores a new one put under it). Once one came off, the page gets to go still and is looked at again. `keep`: the
    * picked résumé's file, left where it is. A page with no remove control keeps its file, and the new one goes over it. */
-  const removeOldFiles = useCallback(async (keep: string | null) => {
+  const removeOldFiles = useCallback(async (keep: string | null, kind: "resume" | "cover-letter" = "resume") => {
     // By identity: the BDE's own file and BenchQ's can share a name, and the new one must replace the old (#148).
-    const old = [...memory.current.attached.entries()].filter(([key, name]) => (memory.current.attachedId.get(key) ?? name) !== keep);
+    const old = [...memory.current.attached.entries()].filter(([key, name]) => {
+      const field = memory.current.uploads.get(key)?.field;
+      return (field ? documentOf(field) : "resume") === kind && (memory.current.attachedId.get(key) ?? name) !== keep;
+    });
     if (old.length === 0) return;
     busy.current = true;
     setStep(STEP_REMOVING);
     let isRemoved = false;
     for (const [key, name] of old) {
-      if (held.current) break;
+      if (shouldStop()) break;
       if (!await removeFileOnPage(tabId, name).catch(() => false)) continue;
       memory.current.attached.delete(key);
       memory.current.attachedId.delete(key);
@@ -1000,13 +1012,23 @@ export function useAutofill({ connection, firmId, resumeId, fileName = null, pic
       isRemoved = true;
     }
     if (isRemoved) {
-      setAttachedFile([...memory.current.attached.values()].at(-1) ?? null);
+      setAttachedFile(uploadedResume(memory.current));
       await settle(SETTLE_AFTER_REMOVE);
     }
     busy.current = false;
     // What changed is BenchQ's doing, so none of it counts as the BDE's edit.
     if (isRemoved) await scan(new Set());
-  }, [scan, settle, tabId]);
+  }, [scan, settle, shouldStop, tabId]);
+
+  const removeCoverLetter = useCallback(async () => {
+    if (busy.current || shouldStop()) return;
+    try {
+      await removeOldFiles(null, "cover-letter");
+    } finally {
+      setStep(null);
+      drainMissedLook();
+    }
+  }, [drainMissedLook, removeOldFiles, shouldStop]);
 
   /** Fills the form from the picked résumé. After a change of résumé, the file BenchQ attached for the old one comes off
    * first, then the old one's fills the new one doesn't answer go back, then the new one's answers and file go on. */
@@ -1041,6 +1063,7 @@ export function useAutofill({ connection, firmId, resumeId, fileName = null, pic
     try {
       // A file the upload won't take replaces nothing: what's attached stays rather than leave the upload empty.
       if (!bank.current?.isRefused) await removeOldFiles(bank.current?.file ? fileKey(bank.current.file) : null);
+      if (!shouldStop()) await removeOldFiles(bank.current?.letter ? fileKey(bank.current.letter) : null, "cover-letter");
       // Each step checks the hold again: the tab can move on to another job while one runs (PR #140's review).
       if (shouldStop()) return;
       // A file the upload won't take replaces nothing, here too: the attached one isn't taken back (#148).
@@ -1061,10 +1084,16 @@ export function useAutofill({ connection, firmId, resumeId, fileName = null, pic
    * Autofill on this application, that step fills on its own as soon as the page goes still (07 Q4). The BDE still
    * clicks Next and Submit. */
   const followPage = useCallback(async (reuseBank: boolean) => {
-    const before = new Set((shownRows.current ?? []).map(memoKeyOf));
+    const previousRows = shownRows.current ?? [];
+    const before = new Set(previousRows.map(memoKeyOf));
+    const priorLoad = loadOf.current;
     await scan(undefined, reuseBank);
     if (!memory.current.autoSteps || busy.current) return;
     const now = shownRows.current ?? [];
+    // Removing the résumé on the page brings its upload back in place. Leave that upload empty until the BDE asks.
+    if (priorLoad === loadOf.current && previousRows.some(({ field }) => field.isGone && documentOf(field) === "resume")
+      && now.some(({ field }) => !field.isGone && documentOf(field) === "resume")
+      && now.every(row => before.has(memoKeyOf(row)) || row.field.kind === "file")) return;
     const fresh = now.filter((row) => !before.has(memoKeyOf(row))).length;
     if (fresh === 0 || fresh * 2 < now.length || !now.some(isFillable)) return;
     const picked = resume.current;
@@ -1160,7 +1189,7 @@ export function useAutofill({ connection, firmId, resumeId, fileName = null, pic
       const { restored, kept, skipped } = await undoFills(tabId);
       const notes = [`Restored ${plural(restored, "field")}.`];
       if (kept > 0) notes.push(`Kept ${plural(kept, "field")} you changed.`);
-      if (skipped > 0) notes.push(`${plural(skipped, "dropdown")} couldn't be cleared, so change that on the page.`);
+      if (skipped > 0) notes.push(`${plural(skipped, "field")} couldn't be restored. Check the form on the page.`);
       setUndoNote(notes.join(" "));
     } catch {
       setUndoNote("Could not undo: this page has changed.");
@@ -1220,7 +1249,7 @@ export function useAutofill({ connection, firmId, resumeId, fileName = null, pic
     try {
       const read = await Promise.race([watchForm(), new Promise<false>(resolve => { timer = window.setTimeout(() => resolve(false), LAST_LOOK_MS); })]);
       const complete = read && frames.current.scanIds.has(TOP_FRAME) && !heldLook.current && !shouldStop()
-        && !(frames.current.unreadableFrames > 0 && !(shownRows.current ?? []).some(({ field }) => !field.isGone))
+        && !cannotVerifyForm(frames.current, (shownRows.current ?? []).some(({ field }) => !field.isGone))
         && !(shownRows.current ?? []).some(needsRequiredAnswer);
       return { form: appliedForm(formOf(applicationId)), complete };
     } finally {
@@ -1236,6 +1265,6 @@ export function useAutofill({ connection, firmId, resumeId, fileName = null, pic
   return {
     rows, scanning, error, needsAccess: access, isAccessDenied, isAsking, allowAccess, bankEmpty, unreadableFrames, filling, run, outcome, undoable, undoNote, check, host, answeredFrom, reviewedFor, attachment, attachmentSource, attachedFile, attachedShown, fileProblem, refusedAccept, step, isFollowingSteps,
     needsConfirmation, confirmKey, fillCount: targets.length, staleCount: (rows ?? []).filter((row) => row.isStale).length, rescan: scan, autofill, replace, fillWith, listOptions, choose, undo, goToField, finalForm,
-    saveAnswer, holdsFile, resumeQueued,
+    saveAnswer, holdsFile, resumeQueued, removeCoverLetter, unreadableApplicationFrames,
   };
 }

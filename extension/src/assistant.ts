@@ -1,6 +1,6 @@
 import { BENCHQ_URL, getSavedApplications, getSession } from "./api";
 import { isJobLink, isSameJob } from "./autofill/job-link";
-import { connectionFor, connectionKey, connectionWrites, countConnectionWrite, sourceJobKey } from "./autofill/connection-store";
+import { connectionFor, connectionKey, connectionWrites, countConnectionWrite, sourceCandidateKey, sourceJobKey } from "./autofill/connection-store";
 
 /** Connects the opened tab to the saved job: the link's candidate's, or, from a page without one, the one candidate who
  * has it saved. With no such job the tab stays unconnected and the panel offers Add job. */
@@ -68,7 +68,7 @@ export function installAssistant() {
     }).catch(() => undefined);
   };
   chrome.tabs.onActivated.addListener(checkTab);
-  chrome.tabs.onRemoved.addListener((tabId) => { void chrome.storage.session.remove(sourceJobKey(tabId)).catch(() => undefined); });
+  chrome.tabs.onRemoved.addListener((tabId) => { void chrome.storage.session.remove([sourceJobKey(tabId), sourceCandidateKey(tabId)]).catch(() => undefined); });
   chrome.permissions.onAdded.addListener(() => {
     void chrome.tabs.query({ active: true }).then(tabs => {
       for (const tab of tabs) if (tab.id !== undefined) checkTab({ tabId: tab.id });
@@ -92,8 +92,12 @@ export function installAssistant() {
         .then(() => chrome.tabs.create({ windowId, url: source.href, active: false })).then(async tab => {
         const jobId = typeof message.jobId === "string" ? message.jobId : undefined;
         const candidateId = typeof message.candidateId === "string" ? message.candidateId : undefined;
-        if (tab.id !== undefined && jobId) await chrome.storage.session.set({ [sourceJobKey(tab.id)]: jobId }).catch(() => undefined);
         if (tab.id !== undefined) {
+          const context = {
+            ...(jobId ? { [sourceJobKey(tab.id)]: jobId } : {}),
+            ...(candidateId ? { [sourceCandidateKey(tab.id)]: { candidateId, url: source.href } } : {}),
+          };
+          if (jobId || candidateId) await chrome.storage.session.set(context).catch(() => undefined);
           await chrome.tabs.update(tab.id, { active: true });
           if (jobId || candidateId) await connectSource(tab.id, source, jobId, candidateId).catch(() => undefined);
         }

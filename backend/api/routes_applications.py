@@ -1358,6 +1358,8 @@ def _app_to_dict(a: Application, lookup=None, tailored=None, has_cover_letter=Fa
         "posted_at": job.posted_at,
         "salary_min": job.salary_min,
         "salary_max": job.salary_max,
+        "salary_currency": job.salary_currency,
+        "salary_period": job.salary_period,
         "source": posting.source if posting else None,
         "has_cached_page": False,
         "discovered_at": posting.discovered_at.isoformat() if (posting and posting.discovered_at) else None,
