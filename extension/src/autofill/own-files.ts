@@ -24,6 +24,11 @@ function put(candidateId: string, next: Held) {
   listeners.forEach((listener) => listener());
 }
 
+/** The store's key for the cover letter the BDE picked from their computer for one job's form: by job, as a letter is
+ * written for one. BenchQ is removing its cover letters (decided 2026-11-12), so none comes from it. The rest is as for
+ * a résumé's file: never saved or sent, gone when the side panel closes or the session ends. */
+export const letterKey = (applicationId: string) => `cover-letter:${applicationId}`;
+
 /** A pick starts being read: nothing fills meanwhile. `swap`: BenchQ's file is on the form, and this one replaces it
  * once read. Each pick and each Remove counts, so the last one wins. */
 export function startOwnFile(candidateId: string, swap = false): number {

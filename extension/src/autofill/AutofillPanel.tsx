@@ -24,7 +24,7 @@ import { isOtherJobOnSite } from "./AddJobCard";
 import AppliedPage from "./AppliedPage";
 import AutofillDone from "./AutofillDone";
 import DocumentSections from "./DocumentSections";
-import { documentOf, fileKey, readOwnFile, resumeFileName } from "./documents";
+import { accepts, documentOf, fileKey, readOwnFile, resumeFileName } from "./documents";
 import { cannotVerifyForm, needsRequiredAnswer } from "./form-memory";
 import FormProgress from "./FormProgress";
 import {
@@ -35,8 +35,7 @@ import {
   SPARKLES_ICON,
   SPINNER_ICON,
 } from "./icons";
-import CoverLetterPicker from "./CoverLetterPicker";
-import { useCoverLetters } from "./use-cover-letters";
+import CoverLetterUpload from "./CoverLetterUpload";
 import JobCard from "./JobCard";
 import JobDetails from "./JobDetails";
 import { savedJobFacts } from "./job-details";
@@ -58,6 +57,7 @@ import { SiteAccessNotice } from "./SiteAccessNotice";
 import { useAutofill, type Outcome } from "./use-autofill";
 import {
   finishOwnFile,
+  letterKey,
   removeOwnFile as forgetOwnFile,
   settleSwap,
   startOwnFile,
@@ -253,10 +253,6 @@ export default function AutofillPanel({
       : null,
     onSessionExpired,
   );
-  // The cover letter the BDE picked for this form; until they pick, the job's newest in BenchQ.
-  const [coverLetterPick, setCoverLetterPick] = useState<
-    string | null | undefined
-  >(undefined);
   // Once the form is filled the fields list can fold to its heading.
   const [isFieldsFolded, setIsFieldsFolded] = useState(false);
   // The tab moved on to another job's page on the job's own site, and the BDE hasn't said to keep it connected there:
@@ -323,30 +319,23 @@ export default function AutofillPanel({
   const pickedFile = own.file;
   const isReadingOwnFile = own.isReading;
   const [ownFileError, setOwnFileError] = useState<string | null>(null);
-  // The job's cover letters in BenchQ, once the job is confirmed: the picked one goes on the form's cover-letter upload.
-  const { letters: coverLetters, retry: retryLetters } = useCoverLetters(
-    applicationStatus === "ready" && details?.job_id
-      ? connection.applicationId
-      : null,
-    onSessionExpired,
-  );
-  const coverLetterId =
-    coverLetters.status !== "ready"
-      ? null
-      : coverLetterPick === undefined
-        ? (coverLetters.letters[0]?.id ?? null)
-        : (coverLetters.letters.find(({ id }) => id === coverLetterPick)?.id ??
-          null);
+  // The cover letter the BDE picked from their computer for this job: BenchQ is removing its cover letters (decided
+  // 2026-11-12), so none is read from it. Kept outside the panel while the side panel is open (`own-files.ts`, by job, as
+  // a letter is written for one), never saved or sent to BenchQ; Autofill attaches it to the form's cover-letter upload.
+  // While it's being read nothing fills, as for the résumé's file.
+  const letter = useOwnFile(letterKey(connection.applicationId));
+  const isReadingLetter = letter.isReading;
+  const [letterError, setLetterError] = useState<string | null>(null);
   const state = useAutofill({
     connection: reviewConnection,
     firmId,
     resumeId,
     fileName,
     pickedFile,
-    coverLetterId,
+    coverLetterFile: letter.file,
     onSessionExpired,
     onAccessLost,
-    isHeld: movedAway || isReadingOwnFile,
+    isHeld: movedAway || isReadingOwnFile || isReadingLetter,
   });
   const {
     rows,
@@ -513,6 +502,7 @@ export default function AutofillPanel({
       !wanted ||
       movedAway ||
       isReadingOwnFile ||
+      isReadingLetter ||
       startedFill.current === wanted ||
       wanted.context !== context ||
       wanted.resumeId !== resumeId ||
@@ -537,6 +527,7 @@ export default function AutofillPanel({
     pendingFill,
     movedAway,
     isReadingOwnFile,
+    isReadingLetter,
     context,
     resumeId,
     reviewMatches,
@@ -666,9 +657,31 @@ export default function AutofillPanel({
   // Open fields take the room under the job. Closing them brings the résumé and cover letter back above the heading.
   const isSheet = isOpen && stage !== "before";
   const isSheetUp = isSheet && (stage === "during" || !isFieldsFolded);
-  const hasLetterField = (currentRows ?? []).some(
-    ({ field }) => documentOf(field) === "cover-letter",
-  );
+  // The form's cover-letter fields on show: an upload takes the BDE's file, a text box only the letter's text.
+  const letterFields = (currentRows ?? []).filter(({ field }) => documentOf(field) === "cover-letter");
+  const letterUpload = letterFields.find(({ field }) => field.kind === "file") ?? null;
+  const letterField = letterUpload
+    ? { kind: "upload" as const, required: letterUpload.field.required }
+    : letterFields[0]
+      ? { kind: "text" as const, required: letterFields[0].field.required }
+      : null;
+  // A letter picked on a form Autofill already filled goes on now, in place of one on the form; before a run, it goes
+  // on with Autofill. One that can't be read leaves the one before.
+  const takeLetter = async (chosen: File) => {
+    const key = letterKey(connection.applicationId);
+    const pick = startOwnFile(key);
+    const read = await readOwnFile(chosen).catch(() => "That file couldn't be read. Pick it again.");
+    if (!finishOwnFile(key, pick, typeof read === "string" ? null : read)) return;
+    setLetterError(typeof read === "string" ? read : null);
+    if (typeof read !== "string" && letterUpload && stage === "after" && resumeId !== undefined)
+      setPendingFill({ context, resumeId });
+  };
+  // Remove stops using it for this job, and takes the one Autofill attached off the form.
+  const removeLetter = () => {
+    forgetOwnFile(letterKey(connection.applicationId));
+    setLetterError(null);
+    void state.removeCoverLetter?.();
+  };
   // What the résumé's file needs the BDE for, on the résumé card (its own file, a file that couldn't be made, another file).
   const fileLine =
     isOpen && hasForm ? (
@@ -901,16 +914,18 @@ export default function AutofillPanel({
                 onTailor={tailorView ? () => setView("tailoring") : undefined}
                 fileLine={fileLine}
               />
-              <CoverLetterPicker
-                letters={coverLetters}
-                pickedId={coverLetterId}
-                hasField={hasLetterField}
+              <CoverLetterUpload
+                field={letterField}
+                file={letter.file ? {
+                  name: letter.file.name,
+                  isOnForm: letterUpload?.status === "same",
+                  isRefused: Boolean(letterUpload && !accepts(letterUpload.field.accept, letter.file.mimeType, letter.file.name)),
+                } : null}
+                isReading={isReadingLetter}
+                error={letterError}
                 isBusy={isWorking}
-                onPick={(id) => {
-                  setCoverLetterPick(id);
-                  void state.removeCoverLetter?.();
-                }}
-                onRetry={retryLetters}
+                onPick={(chosen) => void takeLetter(chosen)}
+                onRemove={removeLetter}
               />
             </div>
           )}

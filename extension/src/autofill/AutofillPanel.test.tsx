@@ -11,14 +11,12 @@ import type { AppliedForm, Connection, ReviewRow, TabField } from "./types";
 import { useAutofill } from "./use-autofill";
 import { useResumes, type ApplicationContextStatus, type Resumes } from "./use-resumes";
 import { useTailoring, type Tailoring } from "./use-tailoring";
-import { useCoverLetters } from "./use-cover-letters";
 import { usePageJob } from "./use-page-job";
 import { usePosting } from "./use-posting";
 
 vi.mock("./use-autofill", () => ({ useAutofill: vi.fn() }));
 vi.mock("./use-resumes", () => ({ useResumes: vi.fn() }));
 vi.mock("./use-tailoring", async (actual) => ({ ...await actual<typeof import("./use-tailoring")>(), useTailoring: vi.fn() }));
-vi.mock("./use-cover-letters", () => ({ useCoverLetters: vi.fn(() => ({ letters: { status: "none" }, retry: vi.fn() })) }));
 vi.mock("./use-posting", () => ({ usePosting: vi.fn(() => ({ posting: { status: "none" }, retry: vi.fn() })) }));
 vi.mock("./use-page-job", async (actual) => ({ ...await actual<typeof import("./use-page-job")>(), usePageJob: vi.fn(() => null) }));
 
@@ -80,7 +78,7 @@ type State = {
   step?: string | null; error?: string;
   needsAccess?: { origins: string[]; host: string } | null; isAccessDenied?: boolean;
   reviewedFor?: { applicationId: string; candidateId: string; resumeId: string | null; fileId?: string | null } | null;
-  resumeQueued?: boolean;
+  resumeQueued?: boolean; removeCoverLetter?: () => void;
 };
 
 function show(state: State, panel: { onApply?: (form: AppliedForm, resumeId: string | null) => void; isApplied?: boolean; applying?: boolean; details?: Application | null; applicationStatus?: ApplicationContextStatus; resumesUrl?: string | null; tabUrl?: string | null } = {}, resumes: Resumes = oneResume) {
@@ -564,32 +562,64 @@ describe("the résumé the answers come from", () => {
     expect(pick).toHaveBeenCalledWith(tailored.id);
   });
 
-  it("lists the job's cover letters, picks the newest for the form's upload, and hands the pick to Autofill", async () => {
-    vi.mocked(useCoverLetters).mockReturnValue({ letters: { status: "ready", letters: [
-      { id: "cl-2", name: "Discord letter", job_id: "posting-1", updated_at: "2026-11-27T10:00:00Z", created_at: null },
-      { id: "cl-1", name: "First draft", job_id: "posting-1", updated_at: "2026-11-20T10:00:00Z", created_at: null },
-    ] }, retry: vi.fn() });
-    const letter = { key: "cl", status: "manual", field: { label: "Cover Letter", kind: "file", hints: "", required: false, current: "" } } as unknown as ReviewRow;
-    show({ fillCount: 1, rows: [row("Email", true), letter] });
-    const card = host.querySelector("[data-slot='cover-letter-picker']")!;
-    expect(card.querySelector("[data-slot='cover-letter-select']")!.textContent).toBe("Discord letter");
-    expect(card.querySelector("[data-slot='cover-letter-no-field']")).toBeNull();
-    expect(vi.mocked(useAutofill).mock.lastCall![0].coverLetterId).toBe("cl-2");
-    await act(async () => { card.querySelector<HTMLButtonElement>("[data-slot='cover-letter-select']")!.click(); });
-    const letters = [...card.querySelectorAll<HTMLButtonElement>("[data-slot='cover-letter-option']")];
-    expect(letters.map(({ textContent }) => textContent)).toEqual(["No cover letter", expect.stringContaining("Discord letter"), expect.stringContaining("First draft")]);
-    await act(async () => { letters[0]!.click(); });
-    expect(vi.mocked(useAutofill).mock.lastCall![0].coverLetterId).toBeNull();
-    vi.mocked(useCoverLetters).mockReturnValue({ letters: { status: "none" }, retry: vi.fn() });
+  const letterUpload = (accept?: string) => ({ key: "cl", status: "manual",
+    field: { label: "Cover Letter", kind: "file", hints: "", required: false, current: "", ...(accept ? { accept } : {}) } } as unknown as ReviewRow);
+  /** The BDE picks `file` in the Cover letter section. */
+  const pickLetter = async (file: File) => {
+    const input = host.querySelector<HTMLInputElement>("[data-slot='cover-letter-input']")!;
+    Object.defineProperty(input, "files", { value: [file], configurable: true });
+    await act(async () => {
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+  };
+
+  it("takes the job's cover letter from the computer, never from BenchQ, and hands it to Autofill", async () => {
+    show({ fillCount: 1, rows: [row("Email", true), letterUpload()] });
+    const card = host.querySelector("[data-slot='cover-letter']")!;
+    expect(card.querySelector("[data-slot='cover-letter-status']")!.textContent).toBe("Optional");
+    expect(card.querySelector<HTMLInputElement>("[data-slot='cover-letter-input']")!.accept).toBe(".pdf,.doc,.docx");
+    expect(card.querySelector("[data-slot='cover-letter-pick']")!.textContent).toBe("Upload a cover letter");
+    expect(vi.mocked(useAutofill).mock.lastCall![0].coverLetterFile).toBeNull();
+    await pickLetter(new File(["x"], "photo.png"));
+    expect(host.querySelector("[data-slot='cover-letter-error']")!.textContent).toBe("Pick a PDF or Word file.");
+    await pickLetter(new File(["%PDF-1.4"], "Acme letter.pdf"));
+    expect(vi.mocked(useAutofill).mock.lastCall![0].coverLetterFile)
+      .toEqual({ name: "Acme letter.pdf", mimeType: "application/pdf", data: "JVBERi0xLjQ=", source: "picked", id: expect.stringMatching(/^own:/) });
+    // Nothing filled while it was being read.
+    expect(vi.mocked(useAutofill).mock.calls.some(([options]) => options.isHeld === true)).toBe(true);
+    expect(vi.mocked(useAutofill).mock.lastCall![0].isHeld).toBe(false);
+    expect(host.querySelector("[data-slot='cover-letter-file']")!.textContent).toContain("Acme letter.pdf");
+    expect(host.querySelector("[data-slot='cover-letter-next']")!.textContent).toBe("Autofill attaches it.");
+    expect(host.querySelector("[data-slot='cover-letter-error']")).toBeNull();
   });
 
-  it("says when the form has no cover letter field, and when the job has no cover letter in BenchQ", () => {
-    vi.mocked(useCoverLetters).mockReturnValue({ letters: { status: "ready", letters: [] }, retry: vi.fn() });
+  it("stops using the letter on Remove, and takes the one Autofill attached off the form", async () => {
+    const removeCoverLetter = vi.fn();
+    show({ fillCount: 1, rows: [letterUpload()], removeCoverLetter });
+    await pickLetter(new File(["%PDF-1.4"], "Acme letter.pdf"));
+    await click("Remove");
+    expect(removeCoverLetter).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(useAutofill).mock.lastCall![0].coverLetterFile).toBeNull();
+    expect(host.querySelector("[data-slot='cover-letter-file']")).toBeNull();
+  });
+
+  it("says when the form's upload won't take the letter's kind of file", async () => {
+    show({ fillCount: 1, rows: [letterUpload(".pdf")] });
+    await pickLetter(new File(["PK"], "Acme letter.docx"));
+    expect(host.querySelector("[data-slot='cover-letter-refused']")!.textContent).toContain("doesn't take this kind of file");
+    expect(host.querySelector("[data-slot='cover-letter-next']")).toBeNull();
+  });
+
+  it("shows nothing for a form that asks for no cover letter, and says when one takes it as text", () => {
     show({ fillCount: 1, rows: [row("Email", true)] });
-    const card = host.querySelector("[data-slot='cover-letter-picker']")!;
-    expect(card.querySelector("[data-slot='cover-letter-no-field']")!.textContent).toBe("No field found");
-    expect(card.querySelector("[data-slot='cover-letter-none']")!.textContent).toBe("No cover letter for this job in BenchQ yet.");
-    vi.mocked(useCoverLetters).mockReturnValue({ letters: { status: "none" }, retry: vi.fn() });
+    expect(host.querySelector("[data-slot='cover-letter']")).toBeNull();
+    const box = { key: "clt", status: "manual", field: { label: "Cover letter", kind: "textarea", hints: "", required: true, current: "" } } as unknown as ReviewRow;
+    update({ fillCount: 1, rows: [row("Email", true), box] }, oneResume);
+    const card = host.querySelector("[data-slot='cover-letter']")!;
+    expect(card.querySelector("[data-slot='cover-letter-status']")!.textContent).toBe("Required");
+    expect(card.querySelector("[data-slot='cover-letter-text']")!.textContent).toBe("This form takes the letter as text. Paste it into the form.");
+    expect(card.querySelector("[data-slot='cover-letter-input']")).toBeNull();
   });
 
   it("says Autofill attaches its file when BenchQ has one (07 Q49)", () => {

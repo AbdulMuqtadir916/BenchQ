@@ -26,6 +26,8 @@ export const FITTED_BUTTONS = "grid grid-cols-[repeat(auto-fit,minmax(var(--acti
 /** One hairline and a contact shadow. */
 export const CARD = "rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-surface)] shadow-[var(--shadow-xs)]";
 
+/** Use a file from the computer: a dashed box across the card (the résumé's own file, the cover letter). */
+export const FILE_PICK = "inline-flex w-full items-center justify-center gap-1.5 rounded-[var(--radius-lg)] border border-dashed border-[var(--color-border-strong)] px-3 py-2.5 text-caption font-[600] text-[var(--color-text-3)] transition-[background,color] hover:bg-[var(--color-surface-2)] hover:text-[var(--color-text)] disabled:cursor-not-allowed disabled:opacity-50 [&_svg]:size-[var(--icon-sm)] [&_svg]:flex-none";
 /** A line of text still loading. */
 export const SKELETON_LINE = "h-3 rounded-[var(--radius-sm)] bg-[var(--color-surface-3)] motion-safe:animate-pulse";
 export const ALERT = "rounded-[var(--radius-md)] border border-[color-mix(in_srgb,var(--color-danger-fg)_24%,transparent)] bg-[var(--color-danger-bg)] px-2.5 py-2 text-sm text-[var(--color-danger-fg)]";

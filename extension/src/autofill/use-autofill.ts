@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { getCoverLetterFile, getResumeAnswers, getResumeFile, isSessionExpired, saveResumeAnswers } from "../api";
+import { getResumeAnswers, getResumeFile, isSessionExpired, saveResumeAnswers } from "../api";
 import { documentOf, DOCX_MIME, fileKey, fitsUpload, formatFor, PDF_MIME, resumeUploadOf, withCoverLetterFile, withResumeFile } from "./documents";
 import { appliedForm, cannotVerifyForm, fieldLabel, forgetForms, formOf, needsRequiredAnswer, rememberRows } from "./form-memory";
 import { forgetOwnFiles } from "./own-files";
@@ -88,8 +88,9 @@ type Options = {
   /** A file the BDE picked from their computer for this candidate (the résumé card's upload button): it goes on the form
    * in place of the résumé's own, named the same way. Kept in the panel's memory only, never saved or sent to BenchQ. */
   pickedFile?: ResumeFile | null;
-  /** The cover letter picked for the form's cover-letter upload (the cover letter card); null for none. */
-  coverLetterId?: string | null;
+  /** The cover letter the BDE picked from their computer for this job (the Cover letter section): it goes on the form's
+   * cover-letter upload as it is, by its own name. Kept in the panel's memory only, never saved or sent to BenchQ. */
+  coverLetterFile?: ResumeFile | null;
   onSessionExpired: () => void;
   onAccessLost: () => void;
   /** The tab shows another job's page the BDE hasn't kept (the panel asks whether to disconnect): nothing fills, on its
@@ -322,7 +323,7 @@ function withSaveOfferIn(memory: TabMemory, built: ReadonlyMap<string, unknown>,
 /** One connected tab's review, held in memory: scan the page, match it against the picked résumé's answers, fill what
  * has an answer, verify it stuck, follow what happens on the form, and undo. Unmounting (another tab, sign-out) drops
  * the answers. */
-export function useAutofill({ connection, firmId, resumeId, fileName = null, pickedFile = null, coverLetterId = null, onSessionExpired, onAccessLost, isHeld = false }: Options) {
+export function useAutofill({ connection, firmId, resumeId, fileName = null, pickedFile = null, coverLetterFile = null, onSessionExpired, onAccessLost, isHeld = false }: Options) {
   // Read when a fill is about to start, which can be well after the render that started its run (a next page settles).
   const held = useRef(isHeld);
   // Each Autofill run's id: a wait for ADP's form that ran out isn't repeated within the run (page/events.ts).
@@ -386,8 +387,6 @@ export function useAutofill({ connection, firmId, resumeId, fileName = null, pic
   // The picked résumé's files, by version and kind: a version's file never changes, so each is fetched once, and a form
   // that takes only Word doesn't have the PDF made again on every look. Null: not found.
   const files = useRef(new Map<string, Omit<ResumeFile, "name"> | null>());
-  // The picked cover letters' PDFs, by letter: each is made once. Null: not found.
-  const letters = useRef(new Map<string, Omit<ResumeFile, "name"> | null>());
   // The name of the file Autofill attaches to the résumé upload, while the picked résumé has one, and where it came from.
   const [attachment, setAttachment] = useState<string | null>(null);
   const [attachmentSource, setAttachmentSource] = useState<ResumeFileSource | null>(null);
@@ -448,19 +447,9 @@ export function useAutofill({ connection, firmId, resumeId, fileName = null, pic
     return found && named({ ...found, id: `benchq:${key}` }, found.mimeType === DOCX_MIME ? "docx" : "pdf");
   }, [firmId, candidateId, resumeId, fileName, pickedFile]);
 
-  /** The picked cover letter's PDF for the form's cover-letter upload; none picked, none. One that won't load leaves the
-   * upload to the BDE. */
-  const loadCoverLetter = useCallback(async (): Promise<ResumeFile | null> => {
-    if (!coverLetterId) return null;
-    const key = `${applicationId}:${coverLetterId}`;
-    let found = letters.current.get(key);
-    if (found === undefined) {
-      found = await getCoverLetterFile(coverLetterId, applicationId).then((file) => file && { ...file, source: "generated" as const }, () => undefined);
-      if (found === undefined) return null;
-      letters.current.set(key, found);
-    }
-    return found && { ...found, name: `Cover Letter - ${coverLetterId}.pdf`, id: `cover:${coverLetterId}` };
-  }, [applicationId, coverLetterId]);
+  /** The cover letter for the form's cover-letter upload: the one the BDE picked in the panel for this job; none picked,
+   * none. BenchQ is removing its cover letters (decided 2026-11-12), so none is read from it. */
+  const loadCoverLetter = useCallback(async (): Promise<ResumeFile | null> => coverLetterFile, [coverLetterFile]);
 
   const readPage = useCallback(async (isCurrent: () => boolean) => {
     try {
@@ -526,7 +515,7 @@ export function useAutofill({ connection, firmId, resumeId, fileName = null, pic
     isScanRunning.current = true;
     setScanning(true);
     const reused = reuseBank && bank.current?.resumeId === resumeId ? bank.current : null;
-    // The cover letter's PDF loads alongside the answers: BenchQ makes it the first time, which takes a moment.
+    // The BDE's cover letter for this job, when they picked one.
     const letterLoad = loadCoverLetter();
     // A next page of the form keeps the answers; its file is looked at again (kept by version, so nothing is fetched).
     const [answers, loaded] = reused ? [reused, await loadFile()] : await Promise.all([loadAnswers(), loadFile()]);

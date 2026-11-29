@@ -1,6 +1,6 @@
 import { useRef } from "react";
 import type { Application } from "../api";
-import { button, FITTED_BUTTONS, WARNING } from "../ui";
+import { button, FILE_PICK, FITTED_BUTTONS, WARNING } from "../ui";
 import { documentOf, OWN_FILE_TYPES, type DocumentKind } from "./documents";
 import { filledValue } from "./form-memory";
 import { CHECK, CHEVRON_DOWN_ICON, EXTERNAL_ICON, UPLOAD_ICON } from "./icons";
@@ -35,8 +35,6 @@ type DocumentSectionsProps = {
   benchQFile?: string | null;
 };
 
-/** Use a file from the computer, as a small link on the résumé card. */
-const PICK = "inline-flex w-full items-center justify-center gap-1.5 rounded-[var(--radius-lg)] border border-dashed border-[var(--color-border-strong)] px-3 py-2.5 text-caption font-[600] text-[var(--color-text-3)] transition-[background,color] hover:bg-[var(--color-surface-2)] hover:text-[var(--color-text)] disabled:cursor-not-allowed disabled:opacity-50 [&_svg]:size-[var(--icon-sm)] [&_svg]:flex-none";
 /** A small icon button on the file's line: Use a different file. */
 const ICON_ACTION = "grid size-[var(--control-sm)] flex-none place-items-center rounded-[var(--radius-md)] text-[var(--color-text-2)] hover:bg-[var(--color-surface-2)] hover:text-[var(--color-primary)] disabled:cursor-not-allowed disabled:opacity-50 [&_svg]:size-[var(--icon-sm)]";
 /** Go to field, small, on the field's own line. */
@@ -112,7 +110,7 @@ function ResumeFile({ picked, isFilling, isOnForm = false, isPickOnCard = false,
         event.currentTarget.value = "";
         if (chosen) onOwnFile(chosen);
       }} />
-    <button type="button" data-slot="own-file-pick" className={PICK} disabled={isFilling} onClick={() => input.current?.click()}>
+    <button type="button" data-slot="own-file-pick" className={FILE_PICK} disabled={isFilling} onClick={() => input.current?.click()}>
       {UPLOAD_ICON}{label}
     </button>
   </>;
