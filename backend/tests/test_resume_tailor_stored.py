@@ -70,7 +70,7 @@ def test_the_copy_becomes_a_version_with_the_versions_facts(monkeypatch):
         {k: CONTENT[k] for k in ("full_name", "city", "state", "email", "phone", "work_authorization")}
     assert content["summary"].startswith("Backend developer with 7+ years building")
     assert [(s["category"], s["name"]) for s in content["skills"]] == [
-        ("Python APIs", "REST APIs in Python and FastAPI on AWS."),
+        ("Python APIs", "REST APIs in Python on AWS."),
         ("Infrastructure", "CloudFormation"), ("Infrastructure", "conceptually aligned with Terraform.")]
     assert content["educations"] == CONTENT["educations"]
 
@@ -139,7 +139,7 @@ def test_the_report_is_kept_as_counts_only(monkeypatch):
     counts = _tailored(monkeypatch).counts
     assert counts == {
         "gaps": 1, "fact_gate_changes": 0, "bullets_added": 1, "review_edits_applied": 1, "review_edits_missed": 1,
-        "verify_edits_applied": 1, "verify_edits_missed": 0,
+        "verify_edits_applied": 1, "verify_edits_missed": 0, "competency_changes": 0, "repeated_bullets_dropped": 0,
         "keywords": {"covered": 1, "synonym_only": 0, "missing_have_it": 0, "missing_gap": 0},
         "seconds": counts["seconds"],
         "tokens": {step: {"input": 10, "output": 5} for step in run.STEPS}}

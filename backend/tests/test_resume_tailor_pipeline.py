@@ -10,7 +10,7 @@ import pytest
 
 from backend.resume_tailor import pipeline, schemas
 from backend.resume_tailor.settings import default_setup
-from backend.tests.resume_tailor_samples import ANALYSIS, BASE, DRAFT, POSTING, REVIEW, VERIFY
+from backend.tests.resume_tailor_samples import ANALYSIS, BASE, DRAFT, POSTING, REVIEW, REVISE, VERIFY
 
 SETUP = default_setup(api_key="test-key")
 
@@ -38,7 +38,7 @@ def _replies_from(monkeypatch, replies: list, seen: list | None = None):
 
 
 def _fake_model(monkeypatch, seen: list, revised: dict | None = None):
-    _replies_from(monkeypatch, [ANALYSIS, DRAFT, REVIEW, revised if revised is not None else DRAFT, VERIFY], seen)
+    _replies_from(monkeypatch, [ANALYSIS, DRAFT, REVIEW, revised if revised is not None else REVISE, VERIFY], seen)
 
 
 def _run(base=BASE):
@@ -77,11 +77,12 @@ def test_the_prompts_carry_his_rules_and_the_resume_not_a_profile(monkeypatch):
     _fake_model(monkeypatch, seen)
     _run()
     draft_prompt = seen[1]["prompt"]
-    for rule in ("Exactly 8 bullets for every role", "matched or honestly gapped", "interview backtrack test",
-                 "NO em-dashes", "elevator pitch", "Cut by signal, not by section"):
+    for rule in ("8 bullets for every role", "each is shown where the resume supports it, or listed in gaps",
+                 "could the candidate explain the line in an interview without backtracking",
+                 "Where you would use an em dash, write a spaced hyphen", "elevator pitch", "Cut by signal"):
         assert rule in draft_prompt
-    assert "ROLE 1" in draft_prompt and "JOB POSTING" in draft_prompt
-    assert "hiring manager proxy" in seen[2]["system"]
+    assert "ROLE 1" in draft_prompt and "JOB POSTING" in draft_prompt and "<<<RESUME>>>" in draft_prompt
+    assert "hiring manager's proxy" in seen[2]["system"]
     assert "Part A" in seen[2]["prompt"] and "Backend Developer specializing in Python" in seen[2]["prompt"]
 
 
@@ -111,22 +112,25 @@ def test_the_copy_is_our_resume_with_the_resumes_facts(monkeypatch):
     assert [role["company"] for role in copy["experience"]] == ["Acme", "Beta"]
     assert " - " in copy["experience"][1]["date"]
     report = copy["_focused_report"]
-    assert report["gaps"] == ["Code reviews"] and report["stretch_flags"][0]["why"] == "adjacent"
+    assert report["gaps"] == ["Code reviews"] and "stretch_flags" not in report
     assert [r["kind"] for r in report["requirements"]] == ["must", "must", "duty"]
 
 
 def test_a_revision_that_leaves_a_part_empty_keeps_the_draft_part(monkeypatch):
-    _fake_model(monkeypatch, [], revised={**DRAFT, "core_competencies": [], "profile_statement": ""})
+    """Revise rewrites the whole CV (2026-11-29): as edits it could not move a bullet, and reordering left repeats."""
+    seen = []
+    _fake_model(monkeypatch, seen, revised={**DRAFT, "core_competencies": [], "profile_statement": ""})
     copy = _run()
+    assert '"role_number"' in seen[3]["prompt"] and _name(seen[3]) == "mads_revise"
     assert copy["summary"].startswith("Backend developer with 7+ years")
     assert "Python APIs" in copy["skills"]
 
 
 def test_with_the_edits_skips_text_found_twice():
     draft = {"headline": "Python", "profile_statement": "Python and Python", "core_competencies": [], "experience": []}
-    edited, applied, missed = pipeline.with_the_edits(draft, [{"old_string": "Python", "new_string": "Go"}])
+    edited, applied, missed = pipeline.with_the_edits(draft, [{"old": "Python", "new": "Go"}])
     assert applied == 0 and edited == draft
-    assert missed == [{"old_string": "Python", "why": "found more than once in the CV"}]
+    assert missed == [{"old": "Python", "why": "found more than once in the CV"}]
 
 
 def test_markdown_bold_in_a_label_is_not_printed(monkeypatch):
@@ -138,16 +142,18 @@ def test_markdown_bold_in_a_label_is_not_printed(monkeypatch):
 def test_an_edit_with_an_empty_replacement_drops_the_bullet():
     draft = {"headline": "", "profile_statement": "", "core_competencies": [],
              "experience": [{"role_number": 1, "bullets": ["Built A.", "Built B."]}]}
-    edited, applied, missed = pipeline.with_the_edits(draft, [{"old_string": "  - Built B.", "new_string": ""}])
+    edited, applied, missed = pipeline.with_the_edits(draft, [{"old": "  - Built B.", "new": ""}])
     assert applied == 1 and missed == [] and edited["experience"][0]["bullets"] == ["Built A.", ""]
 
 
-def test_the_verify_step_checks_counts_repetition_and_verbs(monkeypatch):
+def test_the_verify_step_checks_repetition_and_verbs_and_leaves_counts_to_the_code(monkeypatch):
+    """v15 (2026-11-28): bullet_counts.py counts after this step, so the model no longer does (it miscounted)."""
     seen = []
     _fake_model(monkeypatch, seen)
     _run()
     verify = seen[4]["prompt"]
-    assert "Bullet counts: exactly 8" in verify and "No repetition" in verify and "Participated in code reviews" in verify
+    assert "Repetition: no two bullets" in verify and "Participated in code reviews" in verify
+    assert "Bullet counts and dashes are fixed in code after this step" in verify and "exactly 8" not in verify
     assert "(2 bullets)" in verify
 
 
@@ -162,11 +168,11 @@ def _marked(text):
 
 def test_each_step_reads_the_latest_cv_and_the_copy_carries_the_last_edit(monkeypatch):
     seen = []
-    review = {**REVIEW, "edits": [{"old_string": "DRAFT-MARK bullet.", "new_string": "REVIEWED-MARK bullet.",
+    review = {**REVIEW, "edits": [{"old": "DRAFT-MARK bullet.", "new": "REVIEWED-MARK bullet.",
                                    "reason": "keyword"}]}
     # The last edit is a sentence role 1 states, so the code gate after verify keeps it as written.
     verified = "Built event-driven workers with RabbitMQ in Python."
-    verify = {**VERIFY, "edits": [{"old_string": "REVISED-MARK bullet.", "new_string": verified, "reason": "keyword"}]}
+    verify = {**VERIFY, "edits": [{"old": "REVISED-MARK bullet.", "new": verified, "reason": "keyword"}]}
     _replies_from(monkeypatch, [ANALYSIS, _marked("DRAFT-MARK bullet."), review, _marked("REVISED-MARK bullet."),
                                 verify], seen)
     copy = _run()
@@ -182,11 +188,11 @@ def test_each_step_reads_the_latest_cv_and_the_copy_carries_the_last_edit(monkey
 
 
 def test_an_edit_quoting_the_original_resume_is_reported_not_lost(monkeypatch):
-    verify = {**VERIFY, "edits": [{"old_string": "Organised the team's yearly offsite.", "new_string": "x"},
-                                  {"old_string": "Built REST APIs with Python and FastAPI for 40 internal teams.",
-                                   "new_string": "x"},
-                                  {"old_string": "A sentence nobody wrote.", "new_string": "x"}]}
-    _replies_from(monkeypatch, [ANALYSIS, DRAFT, REVIEW, DRAFT, verify])
+    verify = {**VERIFY, "edits": [{"old": "Organised the team's yearly offsite.", "new": "x"},
+                                  {"old": "Built REST APIs with Python and FastAPI for 40 internal teams.",
+                                   "new": "x"},
+                                  {"old": "A sentence nobody wrote.", "new": "x"}]}
+    _replies_from(monkeypatch, [ANALYSIS, DRAFT, REVIEW, REVISE, verify])
     base = {**BASE, "experience": [{**BASE["experience"][0], "bullets": BASE["experience"][0]["bullets"]
                                     + ["Organised the team's yearly offsite."]}] + BASE["experience"][1:]}
     missed = _run(base)["_focused_report"]["verify_edits_missed"]
@@ -194,15 +200,30 @@ def test_an_edit_quoting_the_original_resume_is_reported_not_lost(monkeypatch):
                                                   "not in the CV"]
 
 
-def test_the_verify_prompt_puts_the_cv_last_and_names_it_as_the_only_source_of_edits(monkeypatch):
+def test_the_verify_prompt_puts_the_cv_after_the_data_and_names_it_as_the_only_source_of_edits(monkeypatch):
+    """The data first and the task last (v15): the résumé, the posting, then the CV under its own heading."""
     seen = []
     _fake_model(monkeypatch, seen)
     _run()
     verify = seen[4]["prompt"]
     heading = verify.index("THE TAILORED CV (the document you are verifying")
-    assert heading > verify.index("RESUME (the sole source of truth")
-    assert heading > verify.index("JOB POSTING") and "Maintained a SQL reporting database." in verify[heading:]
-    assert "never from the RESUME" in verify
+    assert heading > verify.index("<<<RESUME>>>") and heading > verify.index("JOB POSTING")
+    assert "Maintained a SQL reporting database." in verify[heading:]
+    assert verify.index("Verify the tailored CV above") > heading
+    assert "never from the resume" in verify
+
+
+def test_verify_adds_a_missing_skill_only_with_the_resumes_evidence(monkeypatch):
+    """v16 (2026-11-28): with a note saying only where a skill would go, verify moved the draft's gaps (OpenID Connect,
+    RAG) into the competencies. The note now names where the resume states it; a skill it can't point to is a gap."""
+    seen = []
+    _fake_model(monkeypatch, seen)
+    _run()
+    verify = seen[4]["prompt"]
+    assert "The note names where the resume states it" in verify
+    assert "A keyword you can't point to in the resume is a gap" in verify
+    coverage = seen[4]["response_format"]["json_schema"]["schema"]["properties"]["keyword_coverage"]["items"]
+    assert "where the resume states it" in coverage["properties"]["note"]["description"]
 
 
 def test_a_quoted_run_of_a_roles_bullets_under_its_role_line_is_trimmed():
@@ -211,7 +232,7 @@ def test_a_quoted_run_of_a_roles_bullets_under_its_role_line_is_trimmed():
         {"role_number": 2, "bullets": ["Built D."]}]}
     old = "Developer | Acme | Jan 2021 - Present (3 bullets)\n  - Built A.\n  - Built B.\n  - Built C."
     new = "Developer | Acme | Jan 2021 - Present (2 bullets)\n  - Built A and B.\n  - Built C."
-    edited, applied, missed = pipeline.with_the_edits(draft, [{"old_string": old, "new_string": new}])
+    edited, applied, missed = pipeline.with_the_edits(draft, [{"old": old, "new": new}])
     assert applied == 1 and missed == []
     assert edited["experience"][0]["bullets"] == ["Built A and B.", "Built C."]
     assert edited["experience"][1]["bullets"] == ["Built D."]
@@ -219,7 +240,7 @@ def test_a_quoted_run_of_a_roles_bullets_under_its_role_line_is_trimmed():
 
 def test_a_competency_quoted_as_the_reader_saw_it_is_edited():
     draft = {"core_competencies": [{"label": "**CI/CD**", "text": "Jenkins pipelines."}], "experience": []}
-    edit = {"old_string": "**CI/CD**: Jenkins pipelines.", "new_string": "CI/CD Automation: Jenkins and Git pipelines."}
+    edit = {"old": "**CI/CD**: Jenkins pipelines.", "new": "CI/CD Automation: Jenkins and Git pipelines."}
     edited, applied, missed = pipeline.with_the_edits(draft, [edit])
     assert applied == 1 and missed == []
     assert edited["core_competencies"][0] == {"label": "CI/CD Automation", "text": "Jenkins and Git pipelines."}
@@ -238,10 +259,11 @@ def test_the_cv_is_written_without_pronouns_and_with_a_short_dateless_profile(mo
     _fake_model(monkeypatch, seen)
     _run()
     draft, verify = seen[1]["prompt"], seen[4]["prompt"]
-    assert "no personal pronouns anywhere in the CV" in draft
-    assert "3-4 lines (at most about 80 words)" in draft and "no role-by-role timeline, no dates" in draft
+    assert 'with no "I", "my", "me" or "we"' in draft
+    assert "3-4 lines, at most about 80 words" in draft
+    assert "Total years of experience only; dates and the role-by-role timeline belong in the experience section" in draft
     assert "I bring" not in draft and "my daily toolkit" not in draft
-    assert "No personal pronouns" in verify and "no dates or role-by-role timeline" in verify
+    assert "no personal pronouns" in verify and "total years only, with no dates or timeline" in verify
 
 
 def test_only_the_verify_step_sees_the_bullet_counts(monkeypatch):
@@ -254,8 +276,8 @@ def test_only_the_verify_step_sees_the_bullet_counts(monkeypatch):
 
 def test_a_replacement_holding_an_editors_note_is_refused_and_reported():
     draft = {"core_competencies": [], "experience": [{"role_number": 1, "bullets": ["Built A.", "Built B."]}]}
-    edit = {"old_string": "  - Built B.",
-            "new_string": "  - Built B.\n\n  [Reduce this role from 10 bullets to no more than 6, keeping React.]"}
+    edit = {"old": "  - Built B.",
+            "new": "  - Built B.\n\n  [Reduce this role from 10 bullets to no more than 6, keeping React.]"}
     edited, applied, missed = pipeline.with_the_edits(draft, [edit])
     assert applied == 0 and edited["experience"][0]["bullets"] == ["Built A.", "Built B."]
     assert missed[0]["why"] == "the replacement is not CV text (an editor's note)"
@@ -263,14 +285,14 @@ def test_a_replacement_holding_an_editors_note_is_refused_and_reported():
 
 def test_one_bullet_replaced_by_several_lines_is_refused():
     draft = {"core_competencies": [], "experience": [{"role_number": 1, "bullets": ["Built A.", "Built B."]}]}
-    edit = {"old_string": "Built B.", "new_string": "Built B.\nAlso built C."}
+    edit = {"old": "Built B.", "new": "Built B.\nAlso built C."}
     edited, applied, missed = pipeline.with_the_edits(draft, [edit])
     assert applied == 0 and missed[0]["why"] == "the replacement is not CV text (one line replaced by several)"
 
 
 def test_the_list_marker_comes_off_the_replacement_too():
     draft = {"core_competencies": [], "experience": [{"role_number": 1, "bullets": ["Built A."]}]}
-    edited, applied, _ = pipeline.with_the_edits(draft, [{"old_string": "  - Built A.", "new_string": "  - Built A in Python."}])
+    edited, applied, _ = pipeline.with_the_edits(draft, [{"old": "  - Built A.", "new": "  - Built A in Python."}])
     assert applied == 1 and edited["experience"][0]["bullets"] == ["Built A in Python."]
 
 
@@ -279,7 +301,7 @@ def test_the_verify_prompt_forbids_notes_in_replacements(monkeypatch):
     _fake_model(monkeypatch, seen)
     _run()
     edits = seen[4]["response_format"]["json_schema"]["schema"]["properties"]["edits"]["items"]["properties"]
-    assert "never a note, an instruction or a bracketed comment" in edits["new_string"]["description"]
+    assert "never a note, an instruction or a bracketed comment" in edits["new"]["description"]
 
 
 # ── Strict response formats ─────────────────────────────────────────────────────
@@ -329,8 +351,8 @@ def test_the_cv_never_comments_on_the_resume(monkeypatch):
     seen = []
     _fake_model(monkeypatch, seen)
     _run()
-    assert "The CV presents the candidate, never the resume" in seen[1]["prompt"]
-    assert "No commentary about the resume" in seen[4]["prompt"]
+    assert "The CV talks about the candidate's work, not about the resume" in seen[1]["prompt"]
+    assert "no line says what the resume lists or doesn't state" in seen[4]["prompt"]
     competency = schemas.DRAFT_SCHEMA["properties"]["core_competencies"]["items"]["properties"]["text"]
     assert "never commentary about the resume" in competency["description"]
 
@@ -352,7 +374,7 @@ def test_a_model_that_fails_every_attempt_fails_the_run_naming_the_step(monkeypa
 
 def test_a_reply_that_is_not_json_is_asked_for_once_more(monkeypatch):
     seen = []
-    _replies_from(monkeypatch, ["Sure! Here is the analysis.", ANALYSIS, DRAFT, REVIEW, DRAFT, VERIFY], seen)
+    _replies_from(monkeypatch, ["Sure! Here is the analysis.", ANALYSIS, DRAFT, REVIEW, REVISE, VERIFY], seen)
     copy = _run()
     assert len(seen) == 6 and copy["experience"]
     assert seen[1]["prompt"].endswith("Reply with the JSON object only, nothing before or after it.")

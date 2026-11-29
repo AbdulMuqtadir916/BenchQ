@@ -47,15 +47,21 @@ def test_a_resume_bullet_the_draft_already_rewrote_is_not_added_again():
     assert added == 1 and "Developer task 3: tuned Kafka streams for alerts." not in bullets
 
 
-def test_the_prompts_ask_for_the_counts():
-    assert "Exactly 8 bullets for every role (fewer only when the role's resume lines hold fewer)" in prompts.CV_RULES
-    assert "4-6" not in prompts.CV_RULES and "2-3 a role" not in prompts.REVISE_PROMPT
-    assert "exactly 8 a role" in prompts.REVISE_PROMPT
-    assert "Bullet counts: exactly 8 for every role, fewer only when" in prompts.VERIFY_PROMPT
+def test_every_step_that_touches_bullets_asks_for_8_a_role_and_counting_is_left_to_the_code():
+    """v15 (2026-11-28): the prompts and bullet_counts.PER_ROLE agree, so the code never undoes what the model wrote."""
+    assert bullet_counts.PER_ROLE == 8
+    assert "8 bullets for every role, fewer only when the role's resume lines hold fewer" in prompts.CV_RULES
+    assert "Every role keeps 8 bullets" in prompts.SYSTEM_PROMPT
+    assert "8 bullets" in prompts.DRAFT_PROMPT and "keeps 8 bullets" in prompts.REVIEW_PROMPT
+    assert "Keep 8 bullets a role" in prompts.REVISE_PROMPT
+    assert "Bullet counts and dashes are fixed in code after this step" in prompts.VERIFY_PROMPT
+    for text in (prompts.CV_RULES, prompts.REVISE_PROMPT, prompts.VERIFY_PROMPT):
+        assert "4-6" not in text and "7, 5" not in text and "2-3 a role" not in text
 
 
-def test_the_page_limit_is_4():
-    assert "Length: at most 4 pages" in prompts.CV_RULES and "the 4-page limit" in prompts.REVISE_PROMPT
+def test_the_page_limit_is_4_and_8_bullets_come_first():
+    assert "At most 4 pages, kept by tightening rather than by dropping bullets" in prompts.CV_RULES
+    assert prompts.SYSTEM_PROMPT.index("Every role keeps 8 bullets") < prompts.SYSTEM_PROMPT.index("The 4-page limit")
     assert "2-page" not in prompts.CV_RULES + prompts.REVISE_PROMPT
 
 

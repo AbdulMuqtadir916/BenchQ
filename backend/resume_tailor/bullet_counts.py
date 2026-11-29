@@ -33,6 +33,30 @@ def _already_said(candidate: str, kept: list) -> bool:
     return bool(words) and any(len(words & _words(bullet)) / len(words) >= SAME_CLAIM for bullet in kept)
 
 
+# A bullet repeats an earlier one in its role when this share of its content words is in that one (2026-11-29: a
+# revise that reordered a role through edits printed three bullets twice).
+REPEAT = 0.9
+
+
+def without_repeats(draft: dict) -> tuple:
+    """(the draft with each bullet that repeats an earlier bullet of its role dropped, how many were dropped). Runs
+    before `to_count`, which refills the role from its unused résumé bullets."""
+    dropped = 0
+    for section in ("experience", "projects"):
+        for entry in draft.get(section) or []:
+            if not isinstance(entry, dict) or not isinstance(entry.get("bullets"), list):
+                continue
+            kept = []
+            for bullet in entry["bullets"]:
+                words = _words(rs._text(bullet))
+                if words and any(len(words & _words(rs._text(earlier))) / len(words) >= REPEAT for earlier in kept):
+                    dropped += 1
+                    continue
+                kept.append(bullet)
+            entry["bullets"] = kept
+    return draft, dropped
+
+
 def to_count(draft: dict, base: dict, keywords=()) -> tuple:
     """(the draft with each role at its count where the résumé allows, how many bullets were added). `keywords` are the
     posting's (the analysis step's), to pick the most relevant of a role's unused bullets."""

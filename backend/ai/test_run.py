@@ -53,7 +53,8 @@ async def _tailor(cfg: AiConfig, sample: dict) -> dict:
     from backend.resume_tailor.pipeline import MAX_TOKENS, _filled
     from backend.resume_tailor.settings import response_format
     resume, posting = _need(sample, "resume", "posting")
-    prompt = _filled(cfg.prompts["analyse"], {"{resume}": resume, "{posting}": fence(posting, "JOB POSTING")})
+    prompt = _filled(cfg.prompts["analyse"], {"{resume}": fence(resume, "RESUME", note=False),
+                                              "{posting}": fence(posting, "JOB POSTING")})
     return await _strict(cfg, prompt, cfg.prompts["system"], response_format("analyse"), MAX_TOKENS)
 
 

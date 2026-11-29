@@ -13,7 +13,8 @@ from dataclasses import dataclass
 from backend.resume_tailor import prompts, schemas
 
 PROVIDER, DEFAULT_MODEL = "openrouter", "openai/gpt-6-luna"
-# The four strict formats (revise answers in the draft's).
+# The four strict formats: revise answers in the draft's, since it rewrites the whole CV. As edits (2026-11-28) it
+# could not move a bullet and overwrote one with another to reorder a role, leaving repeats (2026-11-29).
 FORMAT_STEPS = ("analyse", "draft", "review", "verify")
 # The placeholders each step's template must keep: without one, part of what the model needs never reaches it.
 PLACEHOLDERS = {
@@ -27,12 +28,11 @@ PLACEHOLDERS = {
 READ_FIELDS = {
     "analyse": ("title", "requirements"),
     "draft": ("header", "headline", "profile_statement", "core_competencies", "experience", "projects",
-              "certifications", "awards", "gaps", "stretch_flags"),
+              "certifications", "awards", "gaps"),
     "review": ("edits", "missed_requirements", "reframing", "tone_and_style"),
     "verify": ("keyword_coverage", "checklist", "edits"),
 }
-_SCHEMAS = {"analyse": schemas.ANALYSIS_SCHEMA, "draft": schemas.DRAFT_SCHEMA, "review": schemas.REVIEW_SCHEMA,
-            "verify": schemas.VERIFY_SCHEMA}
+_SCHEMAS = {"analyse": schemas.ANALYSIS_SCHEMA, "draft": schemas.DRAFT_SCHEMA, "review": schemas.REVIEW_SCHEMA, "verify": schemas.VERIFY_SCHEMA}
 DEFAULT_PROMPTS = {
     "system": prompts.SYSTEM_PROMPT, "review_system": prompts.REVIEW_SYSTEM_PROMPT,
     "writing_style": prompts.WRITING_STYLE, "cv_rules": prompts.CV_RULES, "analyse": prompts.ANALYSE_PROMPT,

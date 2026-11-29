@@ -27,6 +27,7 @@ from backend.analyzer.llm_logger import track_llm_call
 from backend.analyzer.model_json import parse_model_json
 from backend.analyzer.prompt_fence import fence
 from backend.resume_tailor import bullet_counts
+from backend.resume_tailor import competency_gate
 from backend.resume_tailor import copy_builder as cb
 from backend.resume_tailor import dashes
 from backend.resume_tailor import fact_gate
@@ -48,7 +49,8 @@ async def tailor(base: dict, jd_text: str, title_of_the_job: str = "", *, setup:
     markers, cut to its first 20,000 characters (`stored.prepared_posting`). `on_step(name)`, if given, is awaited as
     each step starts (BenchQ: the run records the step the screens show, decided 2026-11-12, part 3 R2-Q1)."""
     base = base or {}
-    resume = with_the_skills_list_labelled(cb._resume_as_numbered_text(base))
+    # Both are data: the résumé between <<<RESUME>>> markers as the posting is between its own (the system prompt says so).
+    resume = fence(with_the_skills_list_labelled(cb._resume_as_numbered_text(base)), "RESUME", note=False)
     posting = fence(jd_text, "JOB POSTING")
     steps, seconds, usage = {}, {}, {}
 
@@ -73,6 +75,7 @@ async def tailor(base: dict, jd_text: str, title_of_the_job: str = "", *, setup:
                         "review_system")
     draft, applied, review_missed = with_the_edits(draft, review.get("edits"), resume)
     part_b = {key: review.get(key) for key in ("missed_requirements", "reframing", "tone_and_style")}
+    # Revise rewrites the whole CV (back from edits 2026-11-29: edits can't move a bullet, so reordering left repeats).
     revised = await step("revise", _filled(text["revise"], {**fill, "{draft}": json.dumps(draft, ensure_ascii=False),
                                                             "{part_b}": json.dumps(part_b, ensure_ascii=False)}))
     draft = _kept_where_missing(revised, draft)
@@ -88,6 +91,14 @@ async def tailor(base: dict, jd_text: str, title_of_the_job: str = "", *, setup:
     if gated:
         logger.warning(f"Mads tailor: {len(gated)} bullet(s) named what their role does not state: "
                        + "; ".join(sorted({entry['action'] for entry in gated})))
+    # Competency skills the résumé never names come out, as the fact gate does for bullets (Zuhair 2026-11-29).
+    draft, competency_changes = competency_gate.checked_competencies(draft, resume)
+    if competency_changes:
+        logger.warning(f"Mads tailor: {len(competency_changes)} competency item(s) named what the resume does not")
+    # A bullet repeating an earlier one in its role goes; the count step refills the role (2026-11-29).
+    draft, repeats = bullet_counts.without_repeats(draft)
+    if repeats:
+        logger.warning(f"Mads tailor: {repeats} repeated bullet(s) dropped")
     # 8 bullets a role (Zuhair 2026-11-26): a short role gets its own unused résumé bullets.
     draft, topped_up = bullet_counts.to_count(
         draft, base, [row.get("keyword") for row in analysis.get("keywords") or [] if isinstance(row, dict)])
@@ -101,10 +112,11 @@ async def tailor(base: dict, jd_text: str, title_of_the_job: str = "", *, setup:
         "checked_by": "reviewer",
         "workflow": "mads",
         "gaps": draft.get("gaps") or [],
-        "stretch_flags": draft.get("stretch_flags") or [],
         "review_edits_applied": applied, "verify_edits_applied": verified,
         "review_edits_missed": review_missed, "verify_edits_missed": verify_missed,
         "fact_gate_changes": gated,
+        "competency_changes": competency_changes,
+        "repeated_bullets_dropped": repeats,
         "bullets_added": topped_up,
         "keyword_coverage": verification.get("keyword_coverage") or [],
         "checklist": verification.get("checklist") or [],
@@ -212,14 +224,14 @@ def with_the_edits(draft: dict, edits, resume_text: str = "") -> tuple:
     for edit in edits or []:
         if not isinstance(edit, dict):
             continue
-        old, new = rs._text(edit.get("old_string")), rs._text(edit.get("new_string"))
+        old, new = rs._text(edit.get("old")), rs._text(edit.get("new"))
         if not old or old == new:
             continue
         # Quoted with the list marker or indent the reader saw in front of the bullet.
         old = _without_the_marker(old.strip())
         note = _note_in(new, old)
         if note:
-            missed.append({"old_string": old[:200], "why": f"the replacement is not CV text ({note})"})
+            missed.append({"old": old[:200], "why": f"the replacement is not CV text ({note})"})
             continue
         if "\n" not in old:
             new = _without_the_marker(new)
@@ -233,7 +245,7 @@ def with_the_edits(draft: dict, edits, resume_text: str = "") -> tuple:
         if len(places) != 1 or places[0][0][places[0][1]].count(old) != 1:
             why = ("found more than once in the CV" if places else
                    "quotes the original résumé, not the CV" if old in resume_text else "not in the CV")
-            missed.append({"old_string": old[:200], "why": why})
+            missed.append({"old": old[:200], "why": why})
             continue
         holder, key = places[0]
         holder[key] = holder[key].replace(old, new)

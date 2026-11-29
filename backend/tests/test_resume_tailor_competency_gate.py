@@ -1,0 +1,77 @@
+"""The competency check and the repeated-bullet check (Zuhair 2026-11-29). Each case is a failure seen in a tailored
+copy of Adnan's résumé: "Azure SQL" and "OAuth 2.0" it never states, and three Sallie Mae bullets printed twice."""
+import asyncio
+
+from backend.resume_tailor import bullet_counts, competency_gate, pipeline
+from backend.resume_tailor.settings import default_setup
+from backend.tests.resume_tailor_samples import ANALYSIS, BASE, DRAFT, POSTING, REVIEW, VERIFY
+from backend.tests.test_resume_tailor_pipeline import _replies_from
+
+RESUME = ("SKILLS LIST: C#, .NET 8/7/6, SQL Server 2022/2019, OAuth, JWT, HTML5, CSS3, Web API, Kafka\n"
+          "ROLE 1: Integrated Azure App Services, Azure Functions and Azure Key Vault; built REST APIs.")
+
+
+def _checked(*lines):
+    draft = {"core_competencies": [{"label": f"L{n}", "text": text} for n, text in enumerate(lines)]}
+    return competency_gate.checked_competencies(draft, RESUME)
+
+
+def test_a_skill_the_resume_never_names_comes_out():
+    draft, changes = _checked("SQL Server, Azure SQL, LLM APIs, Kendo UI")
+    assert draft["core_competencies"][0]["text"] == "SQL Server"
+    assert {c["item"] for c in changes} == {"Azure SQL", "LLM APIs", "Kendo UI"} and all(c["now"] == "" for c in changes)
+
+
+def test_a_version_the_resume_doesnt_state_is_cut_back_to_the_name_it_does():
+    draft, changes = _checked("JWT, OAuth 2.0")
+    assert draft["core_competencies"][0]["text"] == "JWT, OAuth"
+    assert changes == [{"item": "OAuth 2.0", "now": "OAuth"}]
+
+
+def test_plurals_versions_and_plain_words_are_the_same_skill():
+    line = "HTML, CSS, Azure App Service, Web APIs, SQL Server 2022, .NET 8/7/6, payment processing, REST APIs"
+    draft, changes = _checked(line)
+    assert draft["core_competencies"][0]["text"] == line and changes == []
+
+
+def test_a_line_ending_in_a_full_stop_keeps_its_last_skill():
+    draft, changes = _checked("REST APIs on Kafka.")
+    assert changes == [] and draft["core_competencies"][0]["text"] == "REST APIs on Kafka."
+
+
+def test_each_skill_once_and_an_emptied_line_goes():
+    draft, _ = _checked("C#, Kafka", "Kafka, c#", "Azure SQL")
+    assert [c["text"] for c in draft["core_competencies"]] == ["C#, Kafka"]
+
+
+def test_honest_adjacency_keeps_the_named_tool():
+    """The CV rules allow "conceptually aligned with <named tool>" for a near match the résumé shows."""
+    draft, changes = _checked("Kafka, conceptually aligned with Azure Event Hubs")
+    assert changes == [] and "Azure Event Hubs" in draft["core_competencies"][0]["text"]
+
+
+def test_a_repeated_bullet_is_dropped_and_the_role_refilled_from_the_resume():
+    draft = {"experience": [{"role_number": 1, "bullets": [
+        "Built REST APIs with Python on AWS for 40 internal teams.",
+        "Provisioned AWS environments with CloudFormation templates.",
+        "Built REST APIs with Python on AWS for 40 internal teams.",          # a repeat, word for word
+        "Provisioned AWS environments with CloudFormation templates"]}]}       # and without its full stop
+    draft, dropped = bullet_counts.without_repeats(draft)
+    assert dropped == 2 and len(draft["experience"][0]["bullets"]) == 2
+    draft, added = bullet_counts.to_count(draft, BASE)
+    bullets = draft["experience"][0]["bullets"]
+    assert added >= 1 and len(bullets) == len({b.lower() for b in bullets})
+
+
+def test_the_copy_never_prints_a_bullet_twice_or_a_skill_the_resume_lacks(monkeypatch):
+    repeated = {**DRAFT, "experience": [{"role_number": 1, "bullets": [
+                    "Built REST APIs with Python on AWS for 40 internal teams.",
+                    "Built REST APIs with Python on AWS for 40 internal teams."]}, DRAFT["experience"][1]],
+                "core_competencies": DRAFT["core_competencies"] + [{"label": "Data", "text": "Python, Azure SQL"}]}
+    _replies_from(monkeypatch, [ANALYSIS, DRAFT, REVIEW, repeated, VERIFY])
+    copy = asyncio.run(pipeline.tailor(BASE, POSTING, setup=default_setup(api_key="test-key")))
+    first = [b.lower() for b in copy["experience"][0]["bullets"]]
+    assert len(first) == len(set(first))
+    assert copy["skills"]["Data"] == "Python"
+    report = copy["_focused_report"]
+    assert report["repeated_bullets_dropped"] == 1 and {"item": "Azure SQL", "now": ""} in report["competency_changes"]

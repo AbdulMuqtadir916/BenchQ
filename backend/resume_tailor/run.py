@@ -37,13 +37,15 @@ async def tailor_version(content: dict, posting: str, job_title: str = "", *, se
 
 def report_counts(report: dict) -> dict:
     """What is kept of a tailoring's report (decided 2026-11-12, Q3c): counts only, never résumé or model text. The
-    gaps and stretch flags themselves, the edits and the checklist go no further than the run (Q4b: the BDE sees
+    gaps themselves, the edits and the checklist go no further than the run (Q4b: the BDE sees
     only the tailored résumé)."""
     coverage = Counter(row.get("status") for row in report.get("keyword_coverage") or [] if isinstance(row, dict))
     usage = report.get("usage") or {}
     return {
         "gaps": len(report.get("gaps") or []),
         "fact_gate_changes": len(report.get("fact_gate_changes") or []),
+        "competency_changes": len(report.get("competency_changes") or []),
+        "repeated_bullets_dropped": int(report.get("repeated_bullets_dropped") or 0),
         "bullets_added": int(report.get("bullets_added") or 0),
         "review_edits_applied": int(report.get("review_edits_applied") or 0),
         "review_edits_missed": len(report.get("review_edits_missed") or []),

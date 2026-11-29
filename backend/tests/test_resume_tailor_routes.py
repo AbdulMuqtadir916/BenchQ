@@ -12,7 +12,7 @@ from backend.models.db import JobRun, Resume, Setting, utcnow
 from backend.resume_tailor import runs
 from backend.resume_tailor import settings as tailor_settings
 from backend.tests.resume_support import make_posting
-from backend.tests.resume_tailor_samples import ANALYSIS, DRAFT, REVIEW, VERIFY
+from backend.tests.resume_tailor_samples import ANALYSIS, DRAFT, REVIEW, REVISE, VERIFY
 from backend.tests.test_candidates_api import _assign, world  # noqa: F401  (the fixture)
 from backend.tests.test_resume_tailor_pipeline import _replies_from
 from backend.tests.test_resume_versions import _candidate, _listing, _save, _v
@@ -58,7 +58,7 @@ def _drive(test_db, launched, replies=None, monkeypatch=None):
     return call["run_id"]
 
 
-REPLIES = [ANALYSIS, DRAFT, REVIEW, DRAFT, VERIFY]
+REPLIES = [ANALYSIS, DRAFT, REVIEW, REVISE, VERIFY]
 
 
 @pytest.fixture
@@ -369,7 +369,7 @@ def test_tailorings_is_never_read_as_a_resume_id(anonymous_client, world, launch
 
 def test_a_run_logs_no_resume_or_posting_text(anonymous_client, test_db, world, launched, setup, monkeypatch, log):
     run_id = _start(anonymous_client, world, setup).json()["run_id"]
-    _drive(test_db, launched, [ANALYSIS, DRAFT, REVIEW, DRAFT, VERIFY], monkeypatch)
+    _drive(test_db, launched, [ANALYSIS, DRAFT, REVIEW, REVISE, VERIFY], monkeypatch)
     written = log.getvalue()
     assert "could not be applied" in written                    # the run did log (a missed review edit), by count
     for text in ("Built the payments API", "Made-up job 0", "Capital Payments", "Backend Developer specializing",
