@@ -47,7 +47,8 @@ const actionLabels = () => buttons().map(({ textContent }) => textContent);
 const press = (name: string) => act(async () => {
   [...document.querySelectorAll<HTMLElement>("button")].find(({ textContent }) => textContent === name)!.click();
 });
-const picker = () => document.querySelector<HTMLSelectElement>("#candidate-select")!;
+const picker = () => document.querySelector<HTMLButtonElement>("#candidate-select")!;
+const candidateOptions = () => [...document.querySelectorAll<HTMLButtonElement>("#candidate-options [role='option']")];
 const jobCards = () => [...document.querySelectorAll("[data-slot='job']")];
 
 beforeEach(() => {
@@ -187,6 +188,26 @@ it("shows the list and tabs when no job is linked", async () => {
   expect(jobCards()).toHaveLength(1);
 });
 
+it("shows a badge for every candidate and lets the BDE switch candidates from the keyboard", async () => {
+  await mount();
+  const key = (target: HTMLElement, key: string) => act(async () => {
+    target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+  });
+  await key(picker(), "ArrowDown");
+  const [first, second] = candidateOptions();
+  expect([first, second].map((option) => option!.querySelector("[data-slot='candidate-badge']")?.textContent)).toEqual(["A", "P"]);
+  expect(document.activeElement).toBe(first);
+  await key(first!, "ArrowDown");
+  expect(document.activeElement).toBe(second);
+  await key(second!, "Escape");
+  expect(candidateOptions()).toHaveLength(0);
+  expect(document.activeElement).toBe(picker());
+  await act(async () => { picker().click(); });
+  await act(async () => { candidateOptions()[1]!.click(); });
+  expect(picker().value).toBe("cand-2");
+  expect(jobCards()[0]!.textContent).toContain("Data Engineer");
+});
+
 it("hides the dropdown and who's signed in while a job is linked: the job's card says whose job it is", async () => {
   connectTab();
   await mount();
@@ -259,10 +280,8 @@ it("goes by the latest load when an earlier one answers late", async () => {
     if (url.includes("candidate_id=cand-2")) await gate;
     return respond(url);
   }));
-  await act(async () => {
-    picker().value = "cand-2";
-    picker().dispatchEvent(new Event("change", { bubbles: true }));
-  });
+  await act(async () => { picker().click(); });
+  await act(async () => { candidateOptions().find(({ value }) => value === "cand-2")!.click(); });
   await act(async () => {
     connectTab();
     fake.storage.onChanged.fire({ [connectionKey(7)]: {} }, "session");
@@ -281,7 +300,8 @@ it("leaves out a candidate the BDE can no longer reach", async () => {
   await mount();
   await endConnection();
   expect(picker().value).toBe("cand-1");
-  expect([...picker().options].map(({ value }) => value)).not.toContain("cand-gone");
+  await act(async () => { picker().click(); });
+  expect(candidateOptions().map(({ value }) => value)).not.toContain("cand-gone");
 });
 
 it("offers Mark applied in the panel of a connected tab", async () => {

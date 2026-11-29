@@ -93,10 +93,14 @@ export const candidateResumesUrl = (firmSlug: string, candidateId: string) =>
 export const applicationUrl = (firmSlug: string, applicationId: string) =>
   `${BENCHQ_URL}/${encodeURIComponent(firmSlug)}/applications/${encodeURIComponent(applicationId)}`;
 
-/** One résumé version in the studio on the website: `resumes.studio` in src/lib/routes/registry.ts, whose URL names
- * the version. */
-export const resumeStudioUrl = (firmSlug: string, versionId: string) =>
+const resumeVersionUrl = (firmSlug: string, versionId: string) =>
   `${BENCHQ_URL}/${encodeURIComponent(firmSlug)}/resumes/${encodeURIComponent(versionId)}`;
+
+/** Open one résumé version in the studio's View tab (`resumes.studio` in the website route registry). */
+export const resumeStudioUrl = (firmSlug: string, versionId: string) => `${resumeVersionUrl(firmSlug, versionId)}?mode=view`;
+
+/** Candidate details and answers for one version (`resumes.autofill` in the website route registry). */
+export const resumeAutofillUrl = (firmSlug: string, versionId: string) => `${resumeVersionUrl(firmSlug, versionId)}/autofill`;
 
 export const getSession = () => request<Session>("/api/auth/me");
 

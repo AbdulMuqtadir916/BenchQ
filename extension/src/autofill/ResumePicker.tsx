@@ -11,6 +11,7 @@ type ResumePickerProps = {
   resumesUrl: string | null;
   /** One version in the website's studio, when the panel can link there. */
   studioUrl: (versionId: string) => string | null;
+  detailsUrl: string | null;
   isBusy: boolean;
   onPick: (id: string) => void;
   onRetry: () => void;
@@ -65,6 +66,7 @@ const GROUP = `px-2 pt-1.5 pb-0.5 ${EYEBROW}`;
 const ADD = "mt-1 flex items-center gap-1 border-t border-[var(--color-border)] px-2.5 pt-1.5 pb-1 text-caption font-[550] text-[var(--color-text-2)] hover:text-[var(--color-primary)] [&_svg]:size-[var(--icon-sm)]";
 /** The design's Tailor resume: a blue link with its sparkles, beside the section's name. */
 const TAILOR = "inline-flex items-center gap-1 text-caption font-[700] text-[var(--color-primary)] hover:underline [&_svg]:size-[var(--icon-sm)] [&_svg]:flex-none";
+const DETAILS = "inline-flex w-fit items-center gap-1 rounded-[var(--radius-sm)] text-caption font-[550] text-[var(--color-text-2)] underline decoration-[var(--color-border-strong)] underline-offset-2 hover:text-[var(--color-primary)] focus-visible:outline-2 focus-visible:outline-[var(--color-focus-ring)] [&_svg]:size-[var(--icon-sm)]";
 
 const resumesCount = (count: number) => `${count} resume${count === 1 ? "" : "s"}`;
 
@@ -116,7 +118,7 @@ function Named({ choice, isClipped = false, isOneLine = false }: { choice: Resum
  * Q55). A click or Enter on a row picks it, the arrow keys, Home and End move through them, and Esc or a click outside
  * closes the list. Picking reads that résumé's answers and fills the form at once when it's on the page (the panel does
  * that), its file first when BenchQ has one. One résumé shows the same row, its list with a way to add another in BenchQ. */
-export default function ResumePicker({ resumes, candidateName, resumesUrl, studioUrl, isBusy, onPick, onRetry, onRetryContext, onTailor, isFolded = false, onFold, fileLine = null, isCompact = false }: ResumePickerProps) {
+export default function ResumePicker({ resumes, candidateName, resumesUrl, studioUrl, detailsUrl, isBusy, onPick, onRetry, onRetryContext, onTailor, isFolded = false, onFold, fileLine = null, isCompact = false }: ResumePickerProps) {
   const [isListed, setIsListed] = useState(false);
   const [query, setQuery] = useState("");
   const listId = useId();
@@ -298,5 +300,9 @@ export default function ResumePicker({ resumes, candidateName, resumesUrl, studi
         {resumesUrl && <a data-slot="resume-add" className={ADD} href={resumesUrl} target="_blank" rel="noreferrer">Add another in BenchQ{EXTERNAL_ICON}</a>}
       </div>}
     </div>
+    {detailsUrl && <a data-slot="resume-details" className={DETAILS} href={detailsUrl} target="_blank" rel="noreferrer"
+      title="See the details and answers BenchQ uses to autofill from this résumé.">
+      View candidate details<span className="sr-only"> for {current.label}</span>{EXTERNAL_ICON}
+    </a>}
   </Section>;
 }

@@ -2,6 +2,7 @@ import type { NewConnection, PanelMessage, PanelReply } from "./types";
 import type { Application } from "../api";
 
 export const CONNECTION_PREFIX = "connection:";
+export const RESUME_PICK_PREFIX = "resume-pick:";
 export const connectionKey = (tabId: number) => `${CONNECTION_PREFIX}${tabId}`;
 
 /** How many times this worker wrote each tab's connection. A write that waited (Open source's lookup) checks that

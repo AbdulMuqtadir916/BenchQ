@@ -214,13 +214,11 @@ const memoKeyOf = ({ key, field }: Pick<ReviewRow, "key" | "field">) => (field.s
 /** The upload BenchQ attached `name` to, for a look that finds the upload gone while the page names the file: the field
  * as the form had it, holding the file and marked gone, and where it was. It reads as BenchQ's fill, which it is, not as
  * a value the BDE changed or the page reset. */
-function goneUpload(memory: TabMemory, name: string): { field: TabField; index: number } | null {
+function goneUpload(memory: TabMemory, name: string): { key: string; field: TabField; index: number } | null {
   const found = [...memory.uploads].reverse().find(([key]) => memory.attached.get(key) === name);
   if (!found) return null;
   const [key, { field, index }] = found;
-  memory.settled.set(key, name);
-  memory.seen.set(key, name);
-  return { field: { ...field, current: name, complete: true, isGone: true }, index };
+  return { key, field: { ...field, current: name, complete: true, isGone: true }, index };
 }
 
 const uploadedResume = (memory: TabMemory) => [...memory.attached].reverse().find(([key]) => {
@@ -533,15 +531,6 @@ export function useAutofill({ connection, firmId, resumeId, fileName = null, pic
     // A next page of the form keeps the answers; its file is looked at again (kept by version, so nothing is fetched).
     const [answers, loaded] = reused ? [reused, await loadFile()] : await Promise.all([loadAnswers(), loadFile()]);
     const page = answers ? await readPage(isCurrent) : null;
-    // An upload that takes only the other kind (Word only, or PDF only) gets the résumé as that kind (Q3), on any page
-    // of the form and even when the default one couldn't be made. Never the BDE's own pick: that one goes as it is. A
-    // file the upload won't take stays off the form: it's the BDE's to attach.
-    const wanted = page && loaded?.source !== "picked" ? formatFor(page.fields, loaded?.mimeType ?? PDF_MIME) : null;
-    const offered = wanted ? await loadFile(wanted) : loaded;
-    const letter = await letterLoad;
-    const file = offered && fitsUpload(page?.fields ?? [], offered.mimeType, offered.name) ? offered : null;
-    // The kinds the upload takes when the file offered isn't one: the Resume section says so and keeps the BDE's controls.
-    const refused = offered && !file && page ? resumeUploadOf(page.fields)?.accept ?? "" : null;
     // A panel opened again on a page it filled takes up what it knew there, once: its own fills stay its own, the
     // résumé's file among them, and nothing reads as another résumé's (`restoreMemory`).
     if (page && !restoreTried.current && memory.current.lastScan === 0) {
@@ -569,6 +558,12 @@ export function useAutofill({ connection, firmId, resumeId, fileName = null, pic
     // nothing counts the résumé as reset or still to do.
     const gone = page && isShown && lastAttached ? goneUpload(memory.current, lastAttached) : null;
     if (page && gone) page.fields = [...page.fields.slice(0, gone.index), gone.field, ...page.fields.slice(gone.index)];
+    // Use the hidden upload's original file types too, so its replacement is ready before we remove anything.
+    const wanted = page && loaded?.source !== "picked" ? formatFor(page.fields, loaded?.mimeType ?? PDF_MIME) : null;
+    const offered = wanted ? await loadFile(wanted) : loaded;
+    const letter = await letterLoad;
+    const file = offered && fitsUpload(page?.fields ?? [], offered.mimeType, offered.name) ? offered : null;
+    const refused = offered && !file && page ? resumeUploadOf(page.fields)?.accept ?? "" : null;
     if (answers && page && isCurrent()) {
       try {
         // A page's scans count from one, so a lower count means it loaded afresh.
@@ -576,6 +571,9 @@ export function useAutofill({ connection, firmId, resumeId, fileName = null, pic
         if (topScan < memory.current.lastScan) {
           Object.assign(memory.current, pageMemory());
           setAttachedFile(null);
+        } else if (gone) {
+          memory.current.settled.set(gone.key, gone.field.current);
+          memory.current.seen.set(gone.key, gone.field.current);
         }
         memory.current.lastScan = topScan;
         loadOf.current = page.loadId ?? null;
@@ -1061,8 +1059,10 @@ export function useAutofill({ connection, firmId, resumeId, fileName = null, pic
     memory.current.autoSteps = true;
     setIsFollowingSteps(true);
     try {
-      // A file the upload won't take replaces nothing: what's attached stays rather than leave the upload empty.
-      if (!bank.current?.isRefused) await removeOldFiles(bank.current?.file ? fileKey(bank.current.file) : null);
+      // Keep a chip in place until its replacement is ready. Otherwise removing it would leave the upload empty.
+      const file = bank.current?.file;
+      const hiddenResume = (shownRows.current ?? []).some(({ field }) => field.isGone && documentOf(field) === "resume");
+      if (!bank.current?.isRefused && (file || !hiddenResume)) await removeOldFiles(file ? fileKey(file) : null);
       if (!shouldStop()) await removeOldFiles(bank.current?.letter ? fileKey(bank.current.letter) : null, "cover-letter");
       // Each step checks the hold again: the tab can move on to another job while one runs (PR #140's review).
       if (shouldStop()) return;

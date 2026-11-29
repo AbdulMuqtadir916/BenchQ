@@ -153,8 +153,6 @@
   --animate-rise-in: rise-in var(--duration-fast) var(--ease-out) both;
   --animate-tick-in: tick-in var(--duration-fast) var(--ease-out) both;
   --animate-fade-out: fade-out var(--duration-fast) var(--ease-out) both;
-  /* Fills only before it starts, so the fold's own slide moves the sheet afterwards. */
-  --animate-sheet-rise: sheet-rise var(--duration-slide) var(--ease-sheet) backwards;
   /* The settings drawer, in from the right edge. */
   --animate-drawer-in: drawer-in var(--duration-slide) var(--ease-sheet) both;
 
@@ -168,10 +166,6 @@
 
   @keyframes fade-out {
     to { opacity: 0; transform: translateY(calc(var(--motion-lift) * -1)); }
-  }
-
-  @keyframes sheet-rise {
-    from { transform: translateY(var(--sheet-down)); }
   }
 
   @keyframes tick-in {

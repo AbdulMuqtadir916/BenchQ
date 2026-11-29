@@ -1,11 +1,11 @@
-import { BELOW_TOP_BAR, button, WARNING } from "../ui";
+import { button, WARNING } from "../ui";
 import { documentOf } from "./documents";
 import { filledValue } from "./form-memory";
 import { CHECK } from "./icons";
 import { needsYou } from "./ReviewList";
 import type { ReviewRow } from "./types";
 
-const DONE = `flex items-center gap-1 ${BELOW_TOP_BAR} text-caption font-[550] text-[var(--color-success-fg)] [&_svg]:size-[var(--icon-sm)] [&_svg]:flex-none`;
+const DONE = "flex items-center gap-1 text-caption font-[550] text-[var(--color-success-fg)] [&_svg]:size-[var(--icon-sm)] [&_svg]:flex-none";
 
 type AutofillDoneProps = {
   /** What the run filled. */

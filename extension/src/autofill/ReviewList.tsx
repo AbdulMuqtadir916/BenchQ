@@ -1,5 +1,5 @@
 import { useState, type KeyboardEvent, type ReactNode } from "react";
-import { BELOW_TOP_BAR, MOTION } from "../ui";
+import { MOTION } from "../ui";
 import ChoicePicker from "./ChoicePicker";
 import { isChoosable, ownOptions } from "./choices";
 import { fieldLabel, filledValue } from "./form-memory";
@@ -174,7 +174,7 @@ const TEXT_ACTION = "flex-none text-caption font-[600] text-[var(--color-primary
 function Group({ title, count, rows, slot, action, ...actions }: RowActions & { title: string; count: string; rows: ReviewRow[]; slot?: string; action?: ReactNode }) {
   if (rows.length === 0) return null;
   // A section the panel scrolls to stops under the sticky top bar.
-  return <section data-slot={slot} className={`grid min-w-0 gap-1 ${slot ? BELOW_TOP_BAR : ""}`} aria-label={title}>
+  return <section data-slot={slot} className="grid min-w-0 gap-1" aria-label={title}>
     <div className="flex items-center justify-between gap-2">
       <h3 data-slot={slot && `${slot}-title`} tabIndex={slot ? -1 : undefined} className={SECTION_TITLE}>{title} <span className={COUNT}>({count})</span></h3>
       {action}

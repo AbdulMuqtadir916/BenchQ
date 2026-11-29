@@ -310,7 +310,7 @@ describe("the résumé the answers come from", () => {
     // No link on each row: one eye beside the select, for the résumé in use.
     expect([...picker().querySelectorAll("[data-slot='resume-choice'] a")]).toHaveLength(0);
     const view = picker().querySelector("[data-slot='resume-view']")!;
-    expect([view.getAttribute("aria-label"), view.getAttribute("href")]).toEqual([`View ${base.label} in BenchQ`, "http://localhost:3000/acme-staffing/resumes/res-2"]);
+    expect([view.getAttribute("aria-label"), view.getAttribute("href")]).toEqual([`View ${base.label} in BenchQ`, "http://localhost:3000/acme-staffing/resumes/res-2?mode=view"]);
     await press(options()[1]!, "Escape");
     expect(select().getAttribute("aria-expanded")).toBe("false");
     expect(document.activeElement).toBe(select());
@@ -341,7 +341,17 @@ describe("the résumé the answers come from", () => {
     expect(view().previousElementSibling).toBe(select());
     expect([view().getAttribute("title"), view().getAttribute("target")]).toEqual(["Preview in BenchQ", "_blank"]);
     await open();
-    expect(view().getAttribute("href")).toBe("http://localhost:3000/acme-staffing/resumes/res-2");
+    expect(view().getAttribute("href")).toBe("http://localhost:3000/acme-staffing/resumes/res-2?mode=view");
+  });
+
+  it("links to candidate details for the exact résumé version in the picker", async () => {
+    show({ fillCount: 1 }, {}, twoResumes);
+    const details = () => picker().querySelector<HTMLAnchorElement>("[data-slot='resume-details']")!;
+    expect(details().href).toBe("http://localhost:3000/acme-staffing/resumes/res-2/autofill");
+    await open();
+    await choose(0);
+    update({ fillCount: 1 }, { ...twoResumes, picked: tailored });
+    expect(details().href).toBe("http://localhost:3000/acme-staffing/resumes/res-9/autofill");
   });
 
   it("searches the open list by role, base or version, and Enter picks the first résumé it shows", async () => {
@@ -440,6 +450,20 @@ describe("the résumé the answers come from", () => {
     expect(autofill).toHaveBeenCalledTimes(1);
   });
 
+  it("runs Autofill to swap the résumé when the upload is hidden behind BenchQ's attachment", async () => {
+    const attachedRow: ReviewRow = {
+      ...emptyUpload(), status: "manual",
+      field: { ...upload().field, current: "old.pdf", complete: true, isGone: true },
+    };
+    const onForm = { fillCount: 0, rows: [attachedRow], attachedFile: "old.pdf", attachedShown: true };
+    show({ ...onForm, attachment: "old.pdf" }, {}, twoResumes);
+    await open();
+    await choose(0);
+    expect(autofill).not.toHaveBeenCalled();
+    update({ ...onForm, attachment: "new.pdf" }, { ...twoResumes, picked: tailored });
+    expect(autofill).toHaveBeenCalledTimes(1);
+  });
+
   it("only picks when the form isn't on the page yet", async () => {
     show({ fillCount: 0, rows: [], answeredFrom: "res-2" }, {}, twoResumes);
     await open();
@@ -526,13 +550,13 @@ describe("the résumé the answers come from", () => {
     const fold = () => host.querySelector<HTMLButtonElement>("[data-slot='fields-fold']")!;
     expect(fold().getAttribute("aria-expanded")).toBe("true");
     expect(fold().textContent).toBe("Autofill complete! Every required field is filled");
-    // Up, the fields cover the pickers, which stay where they are, out of reach until the fields go down again.
+    // The pickers stay mounted while the expanded fields occupy their space.
     const fields = host.querySelector<HTMLElement>("[data-slot='autofill-fields']")!;
     const pickers = host.querySelector<HTMLElement>("[data-slot='autofill-pickers']")!;
-    expect([fields.dataset.state, pickers.hasAttribute("inert")]).toEqual(["up", true]);
+    expect([fields.dataset.state, pickers.hidden]).toEqual(["up", true]);
     await act(async () => { fold().click(); });
     expect(fold().getAttribute("aria-expanded")).toBe("false");
-    expect([fields.dataset.state, pickers.hasAttribute("inert")]).toEqual(["down", false]);
+    expect([fields.dataset.state, pickers.hidden]).toEqual(["down", false]);
     expect(host.querySelector<HTMLElement>("#autofill-fields-list")!.hidden).toBe(true);
     // Closed, the résumé can change, which fills the form again from it, as always.
     await open();
@@ -1187,12 +1211,18 @@ describe("confirming Mark applied", () => {
       root!.render(<AutofillPanel connection={connection} candidateName="Priya" applying={false} isApplied={false} onApply={onApply} onDisconnect={vi.fn()} onSessionExpired={vi.fn()} onAccessLost={vi.fn()} />);
     });
     const scrolled = vi.fn();
+    const scrolledAncestor = vi.fn();
 
-    // jsdom has no scrolling into view.
-    beforeEach(() => { Element.prototype.scrollIntoView = scrolled; });
-    afterEach(() => { delete (Element.prototype as Partial<Element>).scrollIntoView; });
+    beforeEach(() => {
+      Element.prototype.scrollTo = scrolled;
+      Element.prototype.scrollIntoView = scrolledAncestor;
+    });
+    afterEach(() => {
+      delete (Element.prototype as Partial<Element>).scrollTo;
+      delete (Element.prototype as Partial<Element>).scrollIntoView;
+    });
 
-    it("scrolls smoothly to Needs you once a run leaves fields for the BDE, with Mark applied back", () => {
+    it("scrolls only the fields list after a run and keeps the collapse button usable", async () => {
       const rows = [row("Email", true, "a@example.test"), row("Phone", true)];
       show({ fillCount: 1, rows }, { onApply });
       expect(atBottom().map(({ textContent }) => textContent)).toEqual(["Autofill this page", "Mark applied"]);
@@ -1202,11 +1232,19 @@ describe("confirming Mark applied", () => {
       rerender({ fillCount: 0, rows, outcome: { filled: 1, handedBack: 0, stopped: false } });
       expect(atBottom().map(({ textContent }) => textContent)).toEqual(["Mark applied"]);
       const needed = host.querySelector("[data-slot='review-needed']");
-      expect(scrolled).toHaveBeenCalledWith({ behavior: "smooth", block: "start" });
-      expect(scrolled.mock.contexts[0]).toBe(needed);
+      expect(scrolled).toHaveBeenCalledWith({ behavior: "smooth", top: 0 });
+      expect(scrolledAncestor).not.toHaveBeenCalled();
       expect(document.activeElement?.getAttribute("data-slot")).toBe("review-needed-title");
-      // Its scroll margin stops it under the sticky top bar, clear of the Mark applied bar at the bottom.
-      expect(needed?.className).toContain("scroll-mt-12");
+      const list = host.querySelector("#autofill-fields-list")!;
+      expect(scrolled.mock.contexts[0]).toBe(list);
+      expect(list.className).toContain("overflow-y-auto");
+      expect(list.contains(needed)).toBe(true);
+      expect(list.previousElementSibling?.getAttribute("data-slot")).toBe("fields-head");
+      const fold = host.querySelector<HTMLButtonElement>("[data-slot='fields-fold']")!;
+      expect(fold.disabled).toBe(false);
+      await act(async () => { fold.click(); });
+      expect(fold.getAttribute("aria-expanded")).toBe("false");
+      expect((list as HTMLElement).hidden).toBe(true);
     });
 
     it("scrolls to Autofill complete once a run leaves nothing for the BDE", () => {
@@ -1215,8 +1253,8 @@ describe("confirming Mark applied", () => {
       rerender({ fillCount: 1, filling: true, rows });
       rerender({ fillCount: 0, rows, outcome: { filled: 1, handedBack: 0, stopped: false } });
       const done = host.querySelector("[data-slot='autofill-done']");
-      expect(scrolled.mock.contexts[0]).toBe(done);
-      expect(done?.className).toContain("scroll-mt-12");
+      expect(scrolled.mock.contexts[0]).toBe(done?.closest("#autofill-fields-list"));
+      expect(done?.closest("#autofill-fields-list")).not.toBeNull();
     });
 
     it("scrolls to the note of a run that stopped, when Autofill complete isn't on show", () => {
@@ -1225,7 +1263,7 @@ describe("confirming Mark applied", () => {
       rerender({ fillCount: 1, filling: true, rows });
       rerender({ fillCount: 1, rows, outcome: { filled: 1, handedBack: 1, stopped: true } });
       expect(host.querySelector("[data-slot='autofill-done']")).toBeNull();
-      expect(scrolled.mock.contexts[0]).toBe(host.querySelector("[data-slot='autofill-result']"));
+      expect(scrolled.mock.contexts[0]).toBe(host.querySelector("[data-slot='autofill-result']")?.closest("#autofill-fields-list"));
     });
   });
 });
@@ -1350,7 +1388,7 @@ describe("what the panel shows first", () => {
   it("shows the job, then Autofill and the résumé, then the fields, which alone scroll, with the actions under them", () => {
     show({ fillCount: 2, rows: [row("Email", true)] }, { onApply: vi.fn() });
     expect([...body().children].map((child) => child.getAttribute("data-slot"))).toEqual(["job-card", "autofill-stage"]);
-    // Autofill sits with the pickers, under the sheet that rises over them from a run on, right up to the job.
+    // Before a run the main action sits with the pickers, right under the job.
     expect(body().querySelector("[data-slot='autofill-pickers'] > [data-slot='autofill-cta']")).not.toBeNull();
     const stage = body().querySelector("[data-slot='autofill-stage']")!;
     expect([...stage.children].map((child) => child.getAttribute("data-slot"))).toEqual(["autofill-pickers", "autofill-fields"]);

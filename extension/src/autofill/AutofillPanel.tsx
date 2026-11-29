@@ -4,10 +4,9 @@ import {
   useMemo,
   useRef,
   useState,
-  type CSSProperties,
   type KeyboardEvent,
 } from "react";
-import { applicationUrl, resumeStudioUrl, type Application } from "../api";
+import { applicationUrl, resumeAutofillUrl, resumeStudioUrl, type Application } from "../api";
 import {
   ALERT,
   button,
@@ -48,6 +47,7 @@ import OutcomeNote from "./OutcomeNote";
 import ResumePicker from "./ResumePicker";
 import ReviewList from "./ReviewList";
 import RunList from "./RunList";
+import { revealReviewRow } from "./review-scroll";
 import type {
   AppliedForm,
   Connection,
@@ -102,40 +102,39 @@ const REQUIRED_LEFT =
   "flex items-center justify-center gap-1.5 text-caption font-[550] text-[var(--color-warning-fg)] [&_svg]:size-[var(--icon-sm)] [&_svg]:flex-none";
 
 /** To "Autofill complete" once a run ends, or to the note of a run that stopped, so the BDE sees how it went: just
- * under the sticky top bar (their scroll margin), with the résumé and the fields below. Smoothly, unless the BDE's
+ * below the fields header. Smoothly, unless the BDE's
  * system asks for less motion. With neither on show, to Needs you, where the BDE takes over; with nothing there
  * either, back to the top of the fields section. */
 const LOOK_EVERY_MS = 150;
 const LOOKS_AFTER_RUN = 12;
 
 function scrollToResult(card: HTMLElement | null, isLastLook = true): boolean {
+  const list = card?.querySelector<HTMLElement>("#autofill-fields-list");
+  if (!list || list.hidden) return true;
   const behavior = window.matchMedia?.("(prefers-reduced-motion: reduce)")
     .matches
     ? "auto"
     : "smooth";
   // A run that stopped says why first. Then what Autofill couldn't fill, so the BDE starts there (the keyboard lands on
   // it too), and only a form with nothing left goes to "Autofill complete" and Mark applied.
-  const stopped = card?.querySelector<HTMLElement>(
+  const stopped = list.querySelector<HTMLElement>(
     "[data-slot='autofill-result']",
   );
   const needed = stopped
     ? null
-    : card?.querySelector<HTMLElement>("[data-slot='review-needed']");
+    : list.querySelector<HTMLElement>("[data-slot='review-needed']");
   const target =
     stopped ??
     needed ??
-    card?.querySelector<HTMLElement>("[data-slot='autofill-done']");
-  if (target && typeof target.scrollIntoView === "function") {
-    target.scrollIntoView({ behavior, block: "start" });
+    list.querySelector<HTMLElement>("[data-slot='autofill-done']");
+  if (target && revealReviewRow(target, "start", behavior)) {
     needed
       ?.querySelector<HTMLElement>("[data-slot='review-needed-title']")
       ?.focus({ preventScroll: true });
     return true;
   }
   if (!isLastLook) return false;
-  card
-    ?.querySelector<HTMLElement>("[data-slot='autofill-fields']")
-    ?.scrollTo?.({ top: 0, behavior });
+  list.scrollTo?.({ top: 0, behavior });
   return true;
 }
 
@@ -190,20 +189,21 @@ const CTA = `bq-primary inline-flex min-h-10 w-full items-center justify-center 
 const SPIN = "[&_svg]:animate-spin motion-reduce:[&_svg]:animate-none";
 /** The filled form's heading, Simplify's "Autofill complete!", kept at the top of the fields as they scroll. */
 const FIELDS_HEAD =
-  "sticky top-0 z-1 -mx-3 grid gap-1 border-b border-[var(--color-border)] bg-[var(--color-surface)] px-3 pt-0.5 pb-2";
+  "grid flex-none gap-1.5 border-b border-[var(--color-border)] bg-[var(--color-surface-2)] px-3 py-2.5";
 /** The accordion's arrow: down while the fields are open, sideways while closed. */
 const ACCORDION_MARK =
   "mt-0.5 flex-none text-[var(--color-text-3)] [&_svg]:size-[var(--icon-md)] [&_svg]:transition-transform motion-reduce:[&_svg]:transition-none";
 /** Closed, the fields are their heading alone, as a card under the pickers. */
 const FIELDS_HEAD_CLOSED =
   "rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2.5 shadow-[var(--shadow-xs)]";
-/** Under the job and its Autofill: the pickers, and the fields over them from a run on. It clips the sheet while it's
- * down, so nothing of it reaches the actions under the panel. */
+/** The space under the job, shared by the pickers and the fields. */
 const STAGE =
-  "relative -mx-3 flex min-h-0 flex-1 flex-col gap-2.5 overflow-hidden px-3";
-/** The fields as a sheet over the pickers, sliding up and down with one smooth ease (motion reduced: no slide). */
+  "flex min-h-0 flex-1 flex-col gap-2.5";
+/** The expanded sheet takes the available height. Its header sits outside the scrolling list. */
 const SHEET =
-  "absolute inset-0 z-10 grid grid-cols-[minmax(0,1fr)] content-start gap-2.5 overflow-y-auto overscroll-contain bg-[var(--color-surface)] px-3 pb-1 transition-transform duration-[var(--duration-slide)] ease-[var(--ease-sheet)] will-change-transform motion-reduce:transition-none [scrollbar-color:var(--color-border-strong)_transparent] [scrollbar-width:thin]";
+  "-mx-3 flex min-h-0 min-w-0 flex-1 flex-col overflow-clip rounded-t-[var(--radius-lg)] border-t border-[var(--color-border)] bg-[var(--color-surface)]";
+const SHEET_LIST =
+  "min-h-0 flex-1 content-start overflow-y-auto overscroll-contain scroll-pt-2.5 px-3 py-2.5 [scrollbar-color:var(--color-border-strong)_transparent] [scrollbar-width:thin]";
 /** The one part of Autofill that scrolls: the form's fields and answers, with the job, the résumé and the actions fixed
  * around it. It shrinks with the panel and scrolls; it never spills over the actions under it. */
 const FIELDS =
@@ -259,16 +259,6 @@ export default function AutofillPanel({
   >(undefined);
   // Once the form is filled the fields list can fold to its heading.
   const [isFieldsFolded, setIsFieldsFolded] = useState(false);
-  // How tall the résumé and cover letter are: the closed fields' heading sits just under them.
-  const [pickersHeight, setPickersHeight] = useState(0);
-  const measurePickers = useCallback((box: HTMLDivElement | null) => {
-    if (!box || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(() =>
-      setPickersHeight(box.offsetHeight),
-    );
-    observer.observe(box);
-    return () => observer.disconnect();
-  }, []);
   // The tab moved on to another job's page on the job's own site, and the BDE hasn't said to keep it connected there:
   // the panel asks first, and nothing fills, on its own or queued, until they answer (PR #140's review).
   const [verified, setVerified] = useState<{
@@ -308,6 +298,7 @@ export default function AutofillPanel({
   const live = pageJob && isThisJob(pageJob, job, details) ? pageJob : null;
   const { resumes, pick, retry, refresh, refreshFailed, source } = useResumes({
     firmId,
+    userId: connection.userId,
     candidateId: connection.candidateId,
     applicationId: connection.applicationId,
     applicationStatus,
@@ -370,6 +361,7 @@ export default function AutofillPanel({
     answeredFrom,
     reviewedFor,
     attachment,
+    attachedShown,
     step,
   } = state;
   const context = `${connection.candidateId}:${connection.applicationId}`;
@@ -530,11 +522,12 @@ export default function AutofillPanel({
     )
       return;
     startedFill.current = wanted;
-    // A new pick fills what it answers and takes back what the old one filled that it doesn't, so nothing stale stays.
+    // A verified attachment can hide the upload entirely. A replacement file gives this run work before the input comes back.
+    const canSwapAttachedResume = attachedShown && Boolean(attachment);
     const fill =
       !needsConfirmation &&
       rows?.length &&
-      (fillCount > 0 || staleCount > 0 || wanted.isFileSwap)
+      (fillCount > 0 || staleCount > 0 || wanted.isFileSwap || canSwapAttachedResume)
         ? autofill()
         : undefined;
     void Promise.resolve(fill).finally(() =>
@@ -553,6 +546,8 @@ export default function AutofillPanel({
     needsConfirmation,
     fillCount,
     staleCount,
+    attachedShown,
+    attachment,
     autofill,
   ]);
   // A run the panel left before it ended (the BDE went to another tab, or closed the panel) goes on from the fields still
@@ -668,9 +663,7 @@ export default function AutofillPanel({
   const jobName = `${job.title || "Untitled role"}${job.company ? ` at ${job.company}` : ""}`;
   // Wait for the tab or site-access question before showing the form review.
   const isOpen = !movedAway && !state.needsAccess;
-  // Once filled, the open fields take the room under the job; closed, the résumé and cover letter come back above them.
-  // From a run on, the fields are a sheet over the pickers: up over them while open (the run, then the filled form), down
-  // to a heading under them when closed. The pickers stay put under it.
+  // Open fields take the room under the job. Closing them brings the résumé and cover letter back above the heading.
   const isSheet = isOpen && stage !== "before";
   const isSheetUp = isSheet && (stage === "during" || !isFieldsFolded);
   const hasLetterField = (currentRows ?? []).some(
@@ -845,14 +838,13 @@ export default function AutofillPanel({
           onDisconnect={onDisconnect}
           onDetails={() => setIsDetailsShown(true)}
         />
-        {/* The résumé and the cover letter, and over them, from a run on, the form's fields (Simplify's accordion). */}
+        {/* The expanded fields replace the pickers visually, keeping their choices mounted. */}
         <div data-slot="autofill-stage" className={STAGE}>
           {isOpen && (
             <div
-              ref={measurePickers}
               data-slot="autofill-pickers"
               className="grid flex-none gap-2.5"
-              inert={isSheetUp}
+              hidden={isSheetUp}
             >
               {/* Simplify's big button, right under the job: Autofill, and how many fields it fills. */}
               {hasFillsLeft && (
@@ -901,6 +893,7 @@ export default function AutofillPanel({
                 candidateName={candidateName}
                 resumesUrl={resumesUrl}
                 studioUrl={studioUrl}
+                detailsUrl={firmSlug && picked ? resumeAutofillUrl(firmSlug, picked.id) : null}
                 isBusy={isWorking || applicationStatus !== "ready"}
                 onPick={pickResume}
                 onRetry={retry}
@@ -924,19 +917,7 @@ export default function AutofillPanel({
           <div
             data-slot="autofill-fields"
             data-state={isSheet ? (isSheetUp ? "up" : "down") : undefined}
-            className={
-              isSheet ? `${SHEET} ${isSheetUp ? "rounded-t-[var(--radius-lg)] border-t border-[var(--color-border)] pt-2" : ""} motion-safe:animate-sheet-rise` : FIELDS
-            }
-            style={
-              isSheet
-                ? ({
-                    "--sheet-down": `calc(${pickersHeight}px + var(--spacing) * 2.5)`,
-                    ...(isSheetUp
-                      ? {}
-                      : { transform: "translateY(var(--sheet-down))" }),
-                  } as CSSProperties)
-                : undefined
-            }
+            className={isSheetUp ? SHEET : isSheet ? "flex-none" : FIELDS}
           >
             {/* The tab moved on to another job: asked first, and nothing else shows until the BDE answers. */}
             {movedAway && (
@@ -985,7 +966,7 @@ export default function AutofillPanel({
                 onAllow={() => void state.allowAccess()}
               />
             )}
-            {isSheet && hasForm && (
+            {isSheet && (
               <div
                 data-slot="fields-head"
                 className={isSheetUp ? FIELDS_HEAD : FIELDS_HEAD_CLOSED}
@@ -996,7 +977,7 @@ export default function AutofillPanel({
                   <button
                     type="button"
                     data-slot="fields-fold"
-                    className="flex w-full min-w-0 items-start gap-2 text-left"
+                    className="flex w-full min-w-0 items-start gap-2 rounded-[var(--radius-sm)] text-left focus-visible:outline-2 focus-visible:outline-[var(--color-focus-ring)]"
                     aria-expanded={isSheetUp}
                     aria-controls="autofill-fields-list"
                     disabled={filling}
@@ -1009,6 +990,8 @@ export default function AutofillPanel({
                         ) : (
                           "Autofilling…"
                         )
+                      ) : !hasForm ? (
+                        "Autofill fields"
                       ) : (
                         <>
                           {outcome ? "Autofill complete! " : ""}
@@ -1052,7 +1035,7 @@ export default function AutofillPanel({
                     )}
                   </button>
                 </h3>
-                {!filling && isSheetUp && (
+                {!filling && isSheetUp && hasForm && (
                   <FormProgress
                     rows={currentRows}
                     isRestarting={pendingFill !== null}
@@ -1064,7 +1047,7 @@ export default function AutofillPanel({
             <div
               id="autofill-fields-list"
               hidden={stage === "after" && isFieldsFolded}
-              className="grid grid-cols-[minmax(0,1fr)] gap-2.5 empty:hidden"
+              className={`grid grid-cols-[minmax(0,1fr)] gap-2.5 empty:hidden ${isSheetUp ? SHEET_LIST : ""}`}
             >
               {isOpen && needsConfirmation && (
                 <div

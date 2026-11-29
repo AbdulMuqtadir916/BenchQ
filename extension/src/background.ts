@@ -1,5 +1,5 @@
 import { installAssistant } from "./assistant";
-import { CONNECTION_PREFIX, SOURCE_CANDIDATE_PREFIX, SOURCE_JOB_PREFIX, connectionKey, countConnectionWrite, sourceCandidateKey, sourceJobKey } from "./autofill/connection-store";
+import { CONNECTION_PREFIX, RESUME_PICK_PREFIX, SOURCE_CANDIDATE_PREFIX, SOURCE_JOB_PREFIX, connectionKey, countConnectionWrite, sourceCandidateKey, sourceJobKey } from "./autofill/connection-store";
 import { hostOf, isConfirmedHost } from "./autofill/job-check";
 import { PREVIEW_KEY, setupFrameRules } from "./frame-rules";
 import type { Connection, NewConnection, PanelMessage, PanelReply, ShortcutCommand, ShortcutMessage } from "./autofill/types";
@@ -83,7 +83,7 @@ async function handle(message: PanelMessage): Promise<PanelReply> {
     case "clear-connections": {
       const keys = Object.keys(await chrome.storage.session.get(READ_ALL));
       await chrome.storage.session.remove(keys.filter(key =>
-        key.startsWith(CONNECTION_PREFIX) || key.startsWith(SOURCE_CANDIDATE_PREFIX) || key.startsWith(SOURCE_JOB_PREFIX)));
+        [CONNECTION_PREFIX, RESUME_PICK_PREFIX, SOURCE_CANDIDATE_PREFIX, SOURCE_JOB_PREFIX].some(prefix => key.startsWith(prefix))));
       return { ok: true };
     }
   }

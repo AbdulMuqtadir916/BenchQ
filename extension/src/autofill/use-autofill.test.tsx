@@ -1425,6 +1425,41 @@ describe("the picked résumé's file (07 Q49–Q52)", () => {
     expect(vi.mocked(fillField).mock.calls.filter(([, , request]) => request.write.type === "file")).toHaveLength(1);
   });
 
+  it("removes the old attachment and uses the restored input for the selected résumé version", async () => {
+    const email = field("a", "Email", "text", "priya@example.test");
+    vi.mocked(fileShownOnPage).mockResolvedValue(true);
+    await attachBenchQFile([email]);
+    const nextPdf = { ...pdf, data: "JVBERjI=" };
+    vi.mocked(getResumeFile).mockResolvedValue(nextPdf);
+    await act(async () => { root.render(<Harness value={connection} resumeId="res-2" />); });
+    await advance(10);
+    expect(hook).toMatchObject({ answeredFrom: "res-2", attachedShown: true, fillCount: 0 });
+    vi.mocked(removeFileOnPage).mockImplementation(async () => {
+      vi.mocked(scanTab).mockResolvedValue(page([{ ...upload(), id: "restored" }, email], onSite));
+      return true;
+    });
+    const running = hook.autofill();
+    await advance(500 * 30);
+    await act(async () => { await running; });
+    expect(removeFileOnPage).toHaveBeenCalledExactlyOnceWith(7, NAME);
+    expect(fillField).toHaveBeenLastCalledWith(7, 0, expect.objectContaining({
+      fieldId: "restored", write: { ...nextPdf, name: NAME, type: "file", id: "benchq:res-2:" },
+    }));
+  });
+
+  it("keeps the old attachment if the selected résumé file could not load", async () => {
+    vi.mocked(fileShownOnPage).mockResolvedValue(true);
+    await attachBenchQFile([field("a", "Email", "text", "priya@example.test")]);
+    vi.mocked(getResumeFile).mockRejectedValue(new Error("File unavailable"));
+    await act(async () => { root.render(<Harness value={connection} resumeId="res-2" />); });
+    await advance(10);
+    expect(hook).toMatchObject({ answeredFrom: "res-2", attachedShown: true, fileProblem: true });
+    const running = hook.autofill();
+    await advance(500 * 30);
+    await act(async () => { await running; });
+    expect(removeFileOnPage).not.toHaveBeenCalled();
+  });
+
   it("drops that row once the page no longer names the file", async () => {
     vi.mocked(fileShownOnPage).mockResolvedValue(true);
     await attachBenchQFile([field("a", "Email", "text", "priya@example.test")]);

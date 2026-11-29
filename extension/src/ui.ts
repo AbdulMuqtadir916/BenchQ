@@ -31,10 +31,6 @@ export const SKELETON_LINE = "h-3 rounded-[var(--radius-sm)] bg-[var(--color-sur
 export const ALERT = "rounded-[var(--radius-md)] border border-[color-mix(in_srgb,var(--color-danger-fg)_24%,transparent)] bg-[var(--color-danger-bg)] px-2.5 py-2 text-sm text-[var(--color-danger-fg)]";
 export const WARNING = "rounded-[var(--radius-md)] border border-[color-mix(in_srgb,var(--color-warning-fg)_26%,transparent)] bg-[var(--color-warning-bg)] px-2.5 py-2 text-sm text-[var(--color-warning-fg)]";
 
-/** The scroll margin of what a finished run scrolls to ("Autofill complete", or the run's note): it stops just under the
- * fields section's sticky progress line. */
-export const BELOW_TOP_BAR = "scroll-mt-12";
-
 export const SOFT_TEXT = "text-sm text-[var(--color-text-2)]";
 export const MUTED_TEXT = "text-sm text-[var(--color-text-3)]";
 export const EYEBROW = "text-mono-sm text-[var(--color-text-3)]";

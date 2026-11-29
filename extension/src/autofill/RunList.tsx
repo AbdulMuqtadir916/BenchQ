@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import { SOFT_TEXT } from "../ui";
 import { ALERT_ICON, SPINNER_ICON } from "./icons";
 import { Tick } from "./marks";
+import { revealReviewRow } from "./review-scroll";
 import type { AutofillRun, RunItem } from "./types";
 
 const MARK = "mt-0.5 grid size-[var(--icon-md)] flex-none place-items-center [&_svg]:size-full";
@@ -25,7 +26,7 @@ export default function RunList({ run: { total, items }, isHeadless = false }: {
 
   // The newest row stays in view, without smooth scrolling, which a fast run would only blur.
   useEffect(() => {
-    latest.current?.scrollIntoView({ block: "nearest" });
+    if (latest.current) revealReviewRow(latest.current, "nearest");
   }, [items.length]);
 
   return <section data-slot="run" className="grid min-w-0 gap-1" aria-labelledby="run-title">

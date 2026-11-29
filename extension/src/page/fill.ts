@@ -8,6 +8,7 @@ import { availableOption, readCurrent, type Entry, type Registry } from "./scan"
 const SETTLE_MS = 80;
 /** How long a site may take to show a file it took (sending it to its server first), looked at this often. */
 const FILE_WAIT_MS = 3000;
+const FILE_PROGRESS_WAIT_MS = 15_000;
 const FILE_STEP_MS = 100;
 /** A file BenchQ put on that no input holds and no chip names once the wait is over. */
 const FILE_NOT_SHOWN = "The form doesn't show this file. Check it's attached, or attach it again.";
@@ -453,6 +454,8 @@ export function createFiller(registry: () => Registry | null, canWrite: (context
       }
       const before = snapshot(entry);
       const existingChip = write.type === "file" ? fileChip(entry, write.name) : null;
+      const uploadGroup = write.type === "file" ? control.closest("[role='group'], fieldset") : null;
+      const uploadScope = uploadGroup?.querySelectorAll("input[type='file']").length === 1 ? uploadGroup : null;
       apply(entry, write);
       await pause(SETTLE_MS);
       const stillLive = () => liveEntry(scanId, fieldId) === entry;
@@ -464,14 +467,20 @@ export function createFiller(registry: () => Registry | null, canWrite: (context
         const control = entry.controls[0] as HTMLInputElement;
         const held = () => control.files?.[0]?.name ?? "";
         const isShown = () => {
+          // Greenhouse detaches the input during its upload request. Its old FileList is not evidence of an attachment.
+          if (control.isConnected && held() === write.name) return true;
           const chip = fileChip(entry, write.name);
-          return held() === write.name || (chip !== null && chip !== existingChip);
+          return chip !== null && chip !== existingChip;
         };
+        const isUploading = () => Boolean(uploadScope?.isConnected &&
+          [...uploadScope.querySelectorAll("progress, [role='progressbar']")].some(isVisible));
         if (control.isConnected && held() && held() !== write.name && !isShown()) {
           await putBack(entry, before, runId);
           return { status: "failed", current: readCurrent(entry) };
         }
-        for (let waited = 0; !isShown() && waited < FILE_WAIT_MS; waited += FILE_STEP_MS) await pause(FILE_STEP_MS);
+        for (let waited = 0; !isShown() && (waited < FILE_WAIT_MS || (waited < FILE_PROGRESS_WAIT_MS && isUploading())); waited += FILE_STEP_MS) {
+          await pause(FILE_STEP_MS);
+        }
         if (!isShown()) return { status: "failed", current: readCurrent(entry), reason: FILE_NOT_SHOWN };
         filled.push({ scanId, entry, write, before, after: snapshot(entry) });
         return { status: "filled", current: write.name };

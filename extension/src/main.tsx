@@ -16,7 +16,8 @@ import {
 } from "./api";
 import { CHECK, PIN_ICON, USER_ICON } from "./autofill/icons";
 import { applicationPay, employmentWords, WORK_MODE } from "./autofill/job-details";
-import SettingsDrawer, { initialsOf } from "./SettingsDrawer";
+import SettingsDrawer from "./SettingsDrawer";
+import CandidatePicker from "./CandidatePicker";
 import AutofillPanel from "./autofill/AutofillPanel";
 import AppliedPage from "./autofill/AppliedPage";
 import type { ApplicationContextStatus } from "./autofill/use-resumes";
@@ -70,11 +71,7 @@ const VIEW =
 /** The one part of the job list that scrolls: the jobs, under the fixed account, candidate and tabs. */
 const LIST =
   "relative -mx-3 min-h-32 flex-1 overflow-y-auto overscroll-contain px-3 pt-0.5 pb-3 [scrollbar-color:var(--color-border-strong)_transparent] [scrollbar-width:thin]";
-const CANDIDATE_SELECT = `h-[var(--control-lg)] w-full appearance-none rounded-[var(--radius-lg)] border border-[var(--color-border-strong)] bg-[var(--color-surface)] bg-[image:var(--gradient-neutral)] pr-[var(--control-sm)] text-sm font-[550] text-[var(--color-text)] shadow-[var(--shadow-control)] transition-[border-color,background] ${MOTION} enabled:hover:border-[var(--color-text-3)] enabled:hover:bg-[image:var(--gradient-neutral-hover)] focus-visible:border-[var(--color-focus-ring)] focus-visible:shadow-[var(--ring-input)] focus-visible:outline-none disabled:cursor-not-allowed disabled:bg-[var(--color-surface-2)] disabled:bg-none disabled:text-[var(--color-text-3)] disabled:shadow-none [&_option]:bg-[var(--color-surface)] [&_option]:text-[var(--color-text)]`;
 const CANDIDATE_LOCK = "candidate-lock";
-/** The candidate's initials inside the dropdown, on the page that adds a job for them. */
-const CANDIDATE_AVATAR =
-  "pointer-events-none absolute top-1/2 left-2 grid size-5 -translate-y-1/2 place-items-center rounded-full bg-[var(--color-primary-subtle)] text-caption font-[700] text-[var(--color-primary-subtle-fg)]";
 /** A saved or applied job: its logo, what it is and where, its facts as badges, and Open job across the foot. */
 const JOB_CARD = `min-w-0 rounded-[var(--radius-xl)] border border-[var(--color-border)] bg-[var(--color-surface)] p-4 shadow-[var(--shadow-xs)] transition-[border-color,box-shadow,transform] ${MOTION} hover:-translate-y-px hover:border-[var(--color-primary)] hover:shadow-[var(--shadow-sm)] motion-reduce:hover:translate-y-0`;
 const BADGE =
@@ -551,7 +548,6 @@ function App() {
   const selectedCandidate =
     candidates.find((candidate) => candidate.id === selectedCandidateId) ??
     null;
-  const selectedCandidateName = selectedCandidate?.full_name ?? "";
   // A job on the page the BDE is looking at, not yet one of the candidate's: added and Saved, then this tab connects, as
   // the BDE is already on the form (Q10), with no tab of its own.
   const addJobCard =
@@ -839,46 +835,22 @@ function App() {
               !appliedHere &&
               !(isAddJobDetailsShown && addJobCard) && (
                 <div className="mt-3 mb-3 grid gap-1.5">
-                  <label className={FIELD_LABEL} htmlFor="candidate-select">
+                  <label id="candidate-label" className={FIELD_LABEL} htmlFor="candidate-select">
                     {isAddJobShown ? "Add job for" : "Show jobs for"}
                   </label>
                   <div className="group relative" {...lockDetails}>
-                    {selectedCandidateName && (
-                      <span className={CANDIDATE_AVATAR} aria-hidden="true">
-                        {initialsOf(selectedCandidateName)}
-                      </span>
-                    )}
-                    <select
-                      id="candidate-select"
-                      className={`${CANDIDATE_SELECT} ${selectedCandidateName ? "pl-9" : "pl-3"}`}
-                      value={selectedCandidateId}
+                    <CandidatePicker
+                      candidates={candidates}
+                      selectedId={selectedCandidateId}
                       disabled={loading || checkingSource || Boolean(candidateLock)}
-                      onChange={async (event) => {
-                        const candidateId = event.target.value;
+                      onPick={async (candidateId) => {
                         if (sourceCandidateId && activeBrowserTab) {
                           const reply = await sendToBackground({ type: "disconnect-tab", tabId: activeBrowserTab.id }).catch(() => null);
                           if (!reply?.ok || latestTab.current?.id !== activeBrowserTab.id) return;
                         }
                         await chooseCandidate(candidateId);
                       }}
-                    >
-                      {candidates.length === 0 ? (
-                        <option value="">No assigned candidates</option>
-                      ) : (
-                        candidates.map((candidate) => (
-                          <option key={candidate.id} value={candidate.id}>
-                            {candidate.full_name}
-                          </option>
-                        ))
-                      )}
-                    </select>
-                    <svg
-                      className="pointer-events-none absolute top-1/2 right-2.5 size-[var(--icon-sm)] -translate-y-1/2 text-[var(--color-text-3)]"
-                      viewBox="0 0 24 24"
-                      aria-hidden="true"
-                    >
-                      <path d="m6 9 6 6 6-6" />
-                    </svg>
+                    />
                     {candidateLock && (
                       <span
                         id={CANDIDATE_LOCK}
