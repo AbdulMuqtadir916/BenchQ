@@ -9,9 +9,10 @@ import json
 import logging
 from datetime import date, datetime, timedelta
 
-from sqlalchemy import text
+from sqlalchemy import func, text
 
 from backend.assistant.privacy import Firms
+from backend.models.tenancy import ActivityEntry
 from backend.usage.summary import IST, MOST_DAYS, Period, _USE_CASE_SQL, ai_spend, search_usage, tailorings
 
 logger = logging.getLogger("benchq.assistant")
@@ -134,13 +135,18 @@ def _firm_rows(db) -> list:
                p.seat_limit AS plan_seat_limit, p.candidate_limit AS plan_candidate_limit,
                f.primary_timezone, f.client_timezone, f.work_start, f.work_end,
                (now() - f.created_at) > interval '7 days' AS older_than_a_week,
-               (SELECT max(l.created_at) FROM activity_logs l WHERE l.firm_id = f.id) AS last_activity,
                (SELECT count(*) FROM users u WHERE u.firm_id = f.id AND u.is_active AND u.role = 'OWNER') AS owners,
                (SELECT CASE WHEN count(*) = 0 THEN NULL WHEN bool_or(i.expires_at > now()) THEN 'invite pending' ELSE 'invite expired' END
                   FROM invites i WHERE i.firm_id = f.id AND i.role = 'OWNER' AND i.status = 'PENDING') AS owner_invite,
                (SELECT count(*) FROM users u WHERE u.firm_id = f.id AND u.is_active
                   AND u.last_active_at > now() - interval '7 days') AS users_active_last_7_days
         FROM firms f LEFT JOIN plans p ON p.id = f.plan_id ORDER BY f.created_at""")).mappings().all()
+
+
+def _last_activity(db) -> dict:
+    """Each firm's newest entry's date, as the Firms page works it out (src/lib/derive/platform.ts lastActivityAt)."""
+    return dict(db.query(ActivityEntry.firm_id, func.max(ActivityEntry.created_at))
+                .filter(ActivityEntry.firm_id.isnot(None)).group_by(ActivityEntry.firm_id).all())
 
 
 # ── The tools ────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -154,7 +160,7 @@ def list_firms(db, firms: Firms, args: dict) -> dict:
     for row in db.execute(text("SELECT firm_id, role, count(*) AS n FROM invites WHERE status = 'PENDING' "
                                "AND expires_at > now() AND firm_id IS NOT NULL GROUP BY firm_id, role")):
         invites.setdefault(row.firm_id, {})[row.role] = row.n
-    rows = _firm_rows(db)
+    rows, last_activity = _firm_rows(db), _last_activity(db)
     statuses = {}
     for row in rows:
         statuses[row["status"]] = statuses.get(row["status"], 0) + 1
@@ -166,7 +172,8 @@ def list_firms(db, firms: Firms, args: dict) -> dict:
         "users_by_role": roles.get(row["id"], {}), "created": row["created"].isoformat(),
         "owner": "active" if row["owners"] else (row["owner_invite"] or "none"),
         "custom_limits": (row["seat_limit"], row["candidate_limit"]) != (row["plan_seat_limit"], row["plan_candidate_limit"]),
-        "last_activity": row["last_activity"].astimezone(IST).strftime("%Y-%m-%d %H:%M IST") if row["last_activity"] else None,
+        "last_activity": (last_activity[row["id"]].astimezone(IST).strftime("%Y-%m-%d %H:%M IST")
+                          if row["id"] in last_activity else None),
         "users_active_last_7_days": row["users_active_last_7_days"],
         "pending_invites_by_role": invites.get(row["id"], {}),
         "onboarding_stalled": row["status"] == "ONBOARDING" and bool(row["older_than_a_week"]),
@@ -408,10 +415,11 @@ def preset_history(db, firms: Firms, args: dict) -> dict:
 
 def audit_summary(db, firms: Firms, args: dict) -> dict:
     period, firm = _period(args), _firm(args, firms)
-    rows = db.execute(text(
-        "SELECT firm_id, action, entity_type, count(*) AS n FROM activity_logs "
-        "WHERE created_at >= :since AND created_at < :until" + (" AND firm_id = :firm" if firm else "")
-        + " GROUP BY firm_id, action, entity_type"), {"since": period.since, "until": period.until, "firm": firm}).all()
+    entries = db.query(ActivityEntry.firm_id, ActivityEntry.action, ActivityEntry.entity_type, func.count().label("n")) \
+        .filter(ActivityEntry.created_at >= period.since, ActivityEntry.created_at < period.until)
+    if firm:
+        entries = entries.filter(ActivityEntry.firm_id == firm)
+    rows = entries.group_by(ActivityEntry.firm_id, ActivityEntry.action, ActivityEntry.entity_type).all()
     by_action, by_entity, by_firm = {}, {}, {}
     for row in rows:
         by_action[row.action] = by_action.get(row.action, 0) + row.n

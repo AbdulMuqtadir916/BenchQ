@@ -24,7 +24,9 @@ WORD = re.compile(r"[\w'&.]+")
 
 
 def _key() -> bytes:
-    return (os.getenv("AI_SETTINGS_ENCRYPTION_KEY") or "benchq-admin-assistant").encode()
+    # No fallback: a key anyone can read in the code would let them work out which firm a placeholder is. The stored
+    # AI key is encrypted with this one too, so an assistant that is set up always has it.
+    return os.environ["AI_SETTINGS_ENCRYPTION_KEY"].encode()
 
 
 def firm_placeholder(firm_id) -> str:
