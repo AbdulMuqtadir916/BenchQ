@@ -24,6 +24,62 @@ function scan(html: string, scanId = 1) {
 
 const labelled = (html: string) => scan(html).scan.fields.map(({ label }) => label);
 
+it("scans both existing document chips and removes only the explicitly targeted attachment", async () => {
+  const { registry, scan: result } = scan(`<form>
+    <div id="resume"><label>Resume/CV *</label><div><span>same.pdf</span><button type="button" aria-label="Remove resume">×</button></div></div>
+    <div id="letter"><label>Cover Letter</label><div><span>same.pdf</span><button type="button">×</button></div></div>
+  </form>`);
+  expect(result.fields).toMatchObject([
+    { label: "Resume/CV", current: "same.pdf", required: true, complete: true, isAttachmentChip: true },
+    { label: "Cover Letter", current: "same.pdf", isAttachmentChip: true },
+  ]);
+  const resume = document.querySelector("#resume")!;
+  const remove = resume.querySelector("button")!;
+  remove.onclick = () => { remove.parentElement!.outerHTML = '<input type="file" aria-label="Resume/CV">'; };
+  const filler = createFiller(() => registry);
+  const target = { scanId: 1, fieldId: result.fields[0]!.id };
+  expect(await filler.removeAttachment({ ...target, name: "stale.pdf" })).toBe(false);
+  expect(await filler.removeAttachment({ ...target, name: "same.pdf" })).toBe(true);
+  expect(document.querySelector("#letter button")).not.toBeNull();
+  expect(readFields(document, registry).moved).toBe(true);
+});
+
+it("finds Greenhouse document attachments labeled by their ARIA groups", async () => {
+  const { registry, scan: result } = scan(`<form>
+    <div class="field-wrapper"><div class="file-upload" role="group" aria-labelledby="upload-label-resume">
+      <div id="upload-label-resume" class="label upload-label">Resume/CV <span class="required">*</span></div>
+      <div class="file-upload__wrapper"><div class="file-upload__filename">
+        <svg></svg><p class="body body__secondary">original résumé.pdf</p>
+        <button type="button" aria-label="Remove file"><svg></svg></button>
+      </div></div>
+    </div></div>
+    <div class="field-wrapper"><div class="file-upload" role="group" aria-labelledby="upload-label-cover_letter">
+      <div id="upload-label-cover_letter" class="label upload-label">Cover Letter</div>
+      <div class="file-upload__wrapper"><div class="file-upload__filename">
+        <svg></svg><p class="body body__secondary">original letter.pdf</p>
+        <button type="button" aria-label="Remove file"><svg></svg></button>
+      </div></div>
+    </div></div>
+  </form>`);
+  expect(result.fields).toMatchObject([
+    { label: "Resume/CV", current: "original résumé.pdf", required: true, isAttachmentChip: true },
+    { label: "Cover Letter", current: "original letter.pdf", isAttachmentChip: true },
+  ]);
+  const [resume, letter] = document.querySelectorAll("button");
+  letter!.onclick = () => { letter!.parentElement!.remove(); };
+  const target = { scanId: 1, fieldId: result.fields[1]!.id, name: "original letter.pdf" };
+  expect(await createFiller(() => registry).removeAttachment(target)).toBe(true);
+  expect(resume!.isConnected).toBe(true);
+});
+
+it("leaves an unlabeled or ambiguous remove control outside attachment detection", () => {
+  const { scan: result } = scan(`<form>
+    <div><label>Resume/CV</label><span>old.pdf</span><button type="button">×</button><button type="button">Remove</button></div>
+    <div><label>Work sample</label><span>extra.pdf</span><button type="button">×</button></div>
+  </form>`);
+  expect(result.fields).toEqual([]);
+});
+
 describe("reading labels", () => {
   it.each([
     ["for", `<label for="a">First Name</label><input id="a">`],

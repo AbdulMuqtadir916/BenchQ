@@ -32,12 +32,11 @@ const form: AppliedForm = { fields: [{ label: "City", value: "Dallas", required:
 
 const finalForm = vi.fn(async () => ({ form, complete: true }));
 const autofill = vi.fn();
-const undo = vi.fn();
 
 const holdsFile = vi.fn<(id: string) => boolean>(() => false);
 const reviewed = {
   rows: [], scanning: false, error: "", filling: false, outcome: null, undoable: 0, fillCount: 0, needsConfirmation: false, unreadableFrames: 0,
-  check: { conflict: false, detected: "" }, finalForm, autofill, undo, holdsFile,
+  check: { conflict: false, detected: "" }, finalForm, autofill, holdsFile,
 };
 
 const row = (label: string, required: boolean, current = ""): ReviewRow => ({
@@ -77,7 +76,7 @@ type State = {
   attachedShown?: boolean; refusedAccept?: string | null;
   step?: string | null; error?: string;
   needsAccess?: { origins: string[]; host: string } | null; isAccessDenied?: boolean;
-  reviewedFor?: { applicationId: string; candidateId: string; resumeId: string | null; fileId?: string | null } | null;
+  reviewedFor?: { applicationId: string; candidateId: string; resumeId: string | null; fileId?: string | null; letterFileId?: string | null } | null;
   resumeQueued?: boolean; removeCoverLetter?: () => void;
 };
 
@@ -462,6 +461,21 @@ describe("the résumé the answers come from", () => {
     expect(autofill).toHaveBeenCalledTimes(1);
   });
 
+  it.each([false, true])("queues an explicit swap for a résumé attached before the panel opened (hidden: %s)", async (hidden) => {
+    const attached: ReviewRow = {
+      ...upload(), status: hidden ? "manual" : "same",
+      field: { ...upload().field, current: "before-opening.pdf", complete: true, ...(hidden ? { isGone: true, isAttachmentChip: true } : {}) },
+    };
+    const snapshot = { fillCount: 0, rows: [attached], attachment: "replacement.pdf" };
+    show(snapshot, {}, twoResumes);
+    expect(host.textContent).toContain("On form: before-opening.pdf");
+    expect(autofill).not.toHaveBeenCalled();
+    await open();
+    await choose(0);
+    update(snapshot, { ...twoResumes, picked: tailored });
+    expect(autofill).toHaveBeenCalledExactlyOnceWith(undefined, "resume");
+  });
+
   it("only picks when the form isn't on the page yet", async () => {
     show({ fillCount: 0, rows: [], answeredFrom: "res-2" }, {}, twoResumes);
     await open();
@@ -486,7 +500,8 @@ describe("the résumé the answers come from", () => {
     await choose(0);
     // While the pick waits for its answers, the list and Mark applied wait with it.
     expect(select().disabled).toBe(true);
-    expect(named("Mark applied")).toBeUndefined();
+    expect(named("Mark applied").disabled).toBe(true);
+    expect(host.querySelector("[data-slot='fields-status']")?.textContent).toBe("Updating résumé…");
     // They never came: the review in hand is still the old résumé's.
     const failed = "Could not load this resume's answers. Try again.";
     update({ fillCount: 1, rows, answeredFrom: "res-2", error: failed, reviewedFor: { applicationId: connection.applicationId, candidateId: connection.candidateId, resumeId: "res-2" } }, { ...twoResumes, picked: tailored });
@@ -562,6 +577,25 @@ describe("the résumé the answers come from", () => {
     expect(pick).toHaveBeenCalledWith(tailored.id);
   });
 
+  it("anchors the collapsed review above the separate footer and opens one scrollable fields block", async () => {
+    show({ fillCount: 0, rows: [row("Email", true)], outcome: { filled: 1, handedBack: 1, stopped: false } }, { onApply: vi.fn() });
+    const sheet = host.querySelector<HTMLElement>("[data-slot='autofill-fields']")!;
+    const list = sheet.querySelector<HTMLElement>("#autofill-fields-list")!;
+    const fold = sheet.querySelector<HTMLButtonElement>("[data-slot='fields-fold']")!;
+    const footer = host.querySelector<HTMLElement>("[data-slot='autofill-actions']")!;
+    expect(fold.textContent).toBe("Review 1 required field");
+    expect(sheet.className).toContain("border");
+    expect(list.className).toContain("overflow-y-auto");
+    expect(sheet.contains(footer)).toBe(false);
+    await act(async () => { fold.click(); });
+    expect(sheet.className).toContain("mt-auto");
+    expect(list.hidden).toBe(true);
+    expect(fold.getAttribute("aria-expanded")).toBe("false");
+    expect(named("Mark applied").disabled).toBe(true);
+    await act(async () => { fold.click(); });
+    expect(list.hidden).toBe(false);
+  });
+
   const letterUpload = (accept?: string) => ({ key: "cl", status: "manual",
     field: { label: "Cover Letter", kind: "file", hints: "", required: false, current: "", ...(accept ? { accept } : {}) } } as unknown as ReviewRow);
   /** The BDE picks `file` in the Cover letter section. */
@@ -573,6 +607,8 @@ describe("the résumé the answers come from", () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
   };
+  const reviewedForLetter = () => ({ applicationId: connection.applicationId, candidateId: connection.candidateId, resumeId: base.id,
+    letterFileId: vi.mocked(useAutofill).mock.lastCall![0].coverLetterFile?.id ?? null });
 
   it("takes the job's cover letter from the computer, never from BenchQ, and hands it to Autofill", async () => {
     show({ fillCount: 1, rows: [row("Email", true), letterUpload()] });
@@ -589,33 +625,76 @@ describe("the résumé the answers come from", () => {
     // Nothing filled while it was being read.
     expect(vi.mocked(useAutofill).mock.calls.some(([options]) => options.isHeld === true)).toBe(true);
     expect(vi.mocked(useAutofill).mock.lastCall![0].isHeld).toBe(false);
+    update({ fillCount: 2, rows: [row("Email", true), letterUpload()], reviewedFor: reviewedForLetter() }, oneResume);
     expect(host.querySelector("[data-slot='cover-letter-file']")!.textContent).toContain("Acme letter.pdf");
     expect(host.querySelector("[data-slot='cover-letter-next']")!.textContent).toBe("Autofill attaches it.");
     expect(host.querySelector("[data-slot='cover-letter-error']")).toBeNull();
   });
 
   it("stops using the letter on Remove, and takes the one Autofill attached off the form", async () => {
-    const removeCoverLetter = vi.fn();
-    show({ fillCount: 1, rows: [letterUpload()], removeCoverLetter });
+    const empty = letterUpload();
+    const removeCoverLetter = vi.fn().mockResolvedValue(true);
+    show({ fillCount: 1, rows: [empty], removeCoverLetter });
     await pickLetter(new File(["%PDF-1.4"], "Acme letter.pdf"));
+    const attached: ReviewRow = { ...empty, status: "same", field: { ...empty.field, current: "Acme letter.pdf" } };
+    await act(async () => {
+      update({ fillCount: 1, rows: [attached], removeCoverLetter, reviewedFor: reviewedForLetter() }, oneResume);
+    });
     await click("Remove");
     expect(removeCoverLetter).toHaveBeenCalledTimes(1);
     expect(vi.mocked(useAutofill).mock.lastCall![0].coverLetterFile).toBeNull();
     expect(host.querySelector("[data-slot='cover-letter-file']")).toBeNull();
   });
 
+  it("keeps the selected and attached cover letters visible when removal cannot be confirmed", async () => {
+    const old = letterUpload();
+    const attached: ReviewRow = { ...old, status: "same", field: { ...old.field, current: "old.pdf" } };
+    const removeCoverLetter = vi.fn().mockResolvedValue(false);
+    show({ fillCount: 1, rows: [attached], removeCoverLetter });
+    await pickLetter(new File(["%PDF-1.4"], "new.pdf"));
+    await act(async () => {
+      update({ fillCount: 1, rows: [attached], removeCoverLetter, reviewedFor: reviewedForLetter() }, oneResume);
+    });
+    expect(host.textContent).toContain("On form: old.pdf");
+    await click("Remove");
+    expect(removeCoverLetter).toHaveBeenCalledOnce();
+    expect(host.querySelector("[data-slot='cover-letter-file']")?.textContent).toContain("new.pdf");
+    expect(host.querySelector("[data-slot='cover-letter-error']")?.textContent).toContain("couldn't confirm removal");
+    expect(host.textContent).toContain("On form: old.pdf");
+  });
+
   it("says when the form's upload won't take the letter's kind of file", async () => {
     show({ fillCount: 1, rows: [letterUpload(".pdf")] });
     await pickLetter(new File(["PK"], "Acme letter.docx"));
+    update({ fillCount: 1, rows: [letterUpload(".pdf")], reviewedFor: reviewedForLetter() }, oneResume);
     expect(host.querySelector("[data-slot='cover-letter-refused']")!.textContent).toContain("doesn't take this kind of file");
     expect(host.querySelector("[data-slot='cover-letter-next']")).toBeNull();
   });
 
-  it("shows nothing for a form that asks for no cover letter, and says when one takes it as text", () => {
+  it("queues only the cover-letter replacement after its file has been reviewed", async () => {
+    const original = letterUpload(".pdf");
+    const rows: ReviewRow[] = [{ ...original, status: "same", field: { ...original.field, current: "old.pdf", isGone: true } }];
+    show({ fillCount: 0, rows });
+    await act(async () => { host.querySelector<HTMLButtonElement>("[data-slot='fields-fold']")!.click(); });
+    await pickLetter(new File(["%PDF-1.4"], "new.pdf"));
+    expect(autofill).not.toHaveBeenCalled();
+    update({ fillCount: 0, rows, reviewedFor: reviewedForLetter() }, oneResume);
+    expect(autofill).toHaveBeenCalledExactlyOnceWith("cover-letter");
+  });
+
+  it("lets the BDE choose a cover letter before a field is detected", async () => {
     show({ fillCount: 1, rows: [row("Email", true)] });
-    expect(host.querySelector("[data-slot='cover-letter']")).toBeNull();
+    const card = host.querySelector("[data-slot='cover-letter']")!;
+    expect(card.querySelector("[data-slot='cover-letter-status']")!.textContent).toBe("No field found");
+    expect(card.querySelector("[data-slot='cover-letter-pick']")!.textContent).toBe("Choose a cover letter");
+    await pickLetter(new File(["%PDF-1.4"], "Acme letter.pdf"));
+    expect(card.textContent).toContain("Acme letter.pdf");
+    expect(autofill).not.toHaveBeenCalled();
+  });
+
+  it("shows a paste instruction when the form takes a cover letter as text", () => {
     const box = { key: "clt", status: "manual", field: { label: "Cover letter", kind: "textarea", hints: "", required: true, current: "" } } as unknown as ReviewRow;
-    update({ fillCount: 1, rows: [row("Email", true), box] }, oneResume);
+    show({ fillCount: 1, rows: [row("Email", true), box] });
     const card = host.querySelector("[data-slot='cover-letter']")!;
     expect(card.querySelector("[data-slot='cover-letter-status']")!.textContent).toBe("Required");
     expect(card.querySelector("[data-slot='cover-letter-text']")!.textContent).toBe("This form takes the letter as text. Paste it into the form.");
@@ -645,7 +724,9 @@ describe("the résumé the answers come from", () => {
     show({ fillCount: 1, rows: [upload()], attachment: "Priya - Java Developer.pdf", attachmentSource: "generated", answeredFrom: base.id });
     const input = host.querySelector<HTMLInputElement>("[data-slot='own-file-input']")!;
     expect(input.accept).toBe(".pdf,.doc,.docx");
-    expect(named("Use a different file")).toBeTruthy();
+    expect(host.querySelector("[data-slot='own-file-pick']")).toBeNull();
+    await open();
+    expect(host.querySelector("[role='group'] [data-slot='own-file-pick']")?.textContent).toBe("Upload a different résumé");
     const choose = async (file: File) => {
       Object.defineProperty(input, "files", { value: [file], configurable: true });
       await act(async () => {
@@ -678,6 +759,18 @@ describe("the résumé the answers come from", () => {
   const reviewedForOwn = () => ({ applicationId: connection.applicationId, candidateId: connection.candidateId, resumeId: base.id,
     fileId: vi.mocked(useAutofill).mock.lastCall![0].pickedFile?.id ?? null });
   const generated = { fillCount: 1, rows: [upload()], attachment: "Priya - Java Developer.pdf", attachmentSource: "generated" as const, answeredFrom: base.id };
+
+  it("uses the newly selected saved résumé file after a local file was picked", async () => {
+    show(generated, {}, twoResumes);
+    await pickOwn({ ...generated, attachmentSource: "picked" });
+    update({ ...generated, reviewedFor: reviewedForOwn() }, twoResumes);
+    await open();
+    await choose(0);
+    expect(vi.mocked(useAutofill).mock.lastCall![0].pickedFile).toBeNull();
+    expect(autofill).not.toHaveBeenCalled();
+    update({ ...generated, answeredFrom: tailored.id }, { ...twoResumes, picked: tailored });
+    expect(autofill).toHaveBeenCalledTimes(1);
+  });
 
   it("names the BDE's own file and offers to take it off again", async () => {
     show(generated);
@@ -738,10 +831,11 @@ describe("the résumé the answers come from", () => {
     expect(vi.mocked(useAutofill).mock.lastCall![0]).toMatchObject({ isHeld: false, pickedFile: { name: "slow.pdf" } });
   });
 
-  it("offers Use a different file for a file BenchQ attached, never for one attached by hand (#148's review)", () => {
+  it("offers a local replacement inside the dropdown for BenchQ's attachment and leaves a manual one alone", async () => {
     const onForm = (name: string) => ({ ...upload(), status: "same", field: { ...upload().field, current: name } }) as ReviewRow;
     show({ ...generated, fillCount: 0, rows: [onForm("Priya - Java Developer.pdf")], attachedFile: "Priya - Java Developer.pdf" });
-    expect(host.querySelector("[data-document='resume'] [data-slot='own-file-pick']")!.textContent).toBe("Use a different file");
+    await open();
+    expect(host.querySelector("[data-slot='own-file-pick']")?.textContent).toBe("Upload a different résumé");
     update({ ...generated, fillCount: 0, rows: [onForm("by-hand.pdf")], attachedFile: null }, oneResume);
     expect(host.querySelector("[data-slot='own-file-pick']")).toBeNull();
   });
@@ -797,7 +891,7 @@ describe("the résumé the answers come from", () => {
     let finishRead: (buffer: ArrayBuffer) => void = () => undefined;
     const file = new File(["%PDF-1.4"], "mine.pdf", { lastModified: 4 });
     Object.defineProperty(file, "arrayBuffer", { value: () => new Promise<ArrayBuffer>((resolve) => { finishRead = resolve; }) });
-    const input = host.querySelector<HTMLInputElement>("[data-slot='document-attached'] [data-slot='own-file-input']")!;
+    const input = host.querySelector<HTMLInputElement>("[data-slot='resume-picker'] [data-slot='own-file-input']")!;
     Object.defineProperty(input, "files", { value: [file], configurable: true });
     await act(async () => { input.dispatchEvent(new Event("change", { bubbles: true })); });
     // The résumés load again while the file is read: the swap waits for them.
@@ -819,20 +913,23 @@ describe("the résumé the answers come from", () => {
     expect(host.querySelector("[data-slot='resume-file-refused']")!.textContent)
       .toBe("Your file, mine.docx, isn't a kind this form's upload takes (.pdf). The file already on the form stays. Use another file, or attach one by hand.");
     expect(named("Remove")).toBeTruthy();
-    expect(host.querySelectorAll("[data-document='resume'] [data-slot='own-file-pick']")).toHaveLength(1);
+    await act(async () => {});
+    await open();
+    expect(host.querySelectorAll("[data-slot='resume-picker'] [data-slot='own-file-pick']")).toHaveLength(1);
   });
 
   it("shows why a file wasn't taken, though a file is already on the form (#148's review)", async () => {
     const attachedRow = { ...upload(), status: "same", field: { ...upload().field, current: "Priya - Java Developer.pdf" } } as ReviewRow;
     show({ ...generated, fillCount: 0, rows: [attachedRow], attachedFile: "Priya - Java Developer.pdf" });
-    const input = host.querySelector<HTMLInputElement>("[data-document='resume'] [data-slot='own-file-input']")!;
+    const input = host.querySelector<HTMLInputElement>("[data-slot='resume-picker'] [data-slot='own-file-input']")!;
     Object.defineProperty(input, "files", { value: [new File(["x"], "photo.png")], configurable: true });
     await act(async () => {
       input.dispatchEvent(new Event("change", { bubbles: true }));
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
     expect(host.querySelector("[data-document='resume'] [data-slot='own-file-error']")!.textContent).toBe("Pick a PDF or Word file.");
-    expect(host.querySelector("[data-document='resume'] [data-slot='own-file-pick']")).not.toBeNull();
+    await open();
+    expect(host.querySelector("[data-slot='resume-picker'] [data-slot='own-file-pick']")).not.toBeNull();
   });
 
   it("says when the form's upload won't take the file, and keeps the BDE's controls", async () => {
@@ -840,7 +937,8 @@ describe("the résumé the answers come from", () => {
     await pickOwn({ ...generated, rows: [emptyUpload()], attachment: null, attachmentSource: null, refusedAccept: ".docx" });
     expect(host.querySelector("[data-slot='resume-file-refused']")!.textContent)
       .toBe("Your file, mine.pdf, isn't a kind this form's upload takes (.docx). Use another file, or attach one by hand.");
-    expect(named("Use a different file")).toBeTruthy();
+    await open();
+    expect(named("Upload a different résumé")).toBeTruthy();
     expect(named("Remove")).toBeTruthy();
   });
 
@@ -848,7 +946,8 @@ describe("the résumé the answers come from", () => {
     const rescan = vi.fn();
     show({ fillCount: 1, rows: [emptyUpload()], fileProblem: true, rescan, answeredFrom: base.id });
     expect(host.querySelector("[data-slot='resume-file-problem']")!.textContent).toBe("The resume file couldn't be made. Try again, or use a file from your computer.");
-    expect(named("Use a file")).toBeTruthy();
+    await open();
+    expect(named("Upload a different résumé")).toBeTruthy();
     await click("Try again");
     expect(rescan).toHaveBeenCalledTimes(1);
   });
@@ -928,18 +1027,17 @@ describe("the job card", () => {
     vi.mocked(usePageJob).mockReturnValue(null);
   });
 
-  it("keeps to the job's title, whose job it is and where, with the rest of the job a press away", () => {
+  it("shows the job title, candidate and company, with both labeled actions grouped together", () => {
     const details = { location: "Atlanta, GA - Hybrid; Denver, CO", salary_min: 120000, salary_max: 150000 } as unknown as Application;
     show({}, { details });
     const card = host.querySelector("[data-slot='job-card']")!;
     expect(card.querySelector("h2")!.textContent).toBe("Java Developer");
     expect(card.querySelector("[data-slot='job-card-candidate']")!.textContent).toBe("Priya");
-    expect(card.querySelector("[data-slot='job-card-location']")!.textContent).toBe("Atlanta, GA - Hybrid; Denver, CO");
-    // The company and the pay are on the job's details page.
-    expect(card.textContent).not.toContain("Acme");
+    expect(card.querySelector("[data-slot='job-card-company']")!.textContent).toBe("Acme");
+    expect(card.textContent).not.toContain("Atlanta");
     expect(card.textContent).not.toContain("$120k");
     expect(card.textContent).not.toContain("Linked job");
-    expect(card.querySelector("[data-slot='job-details-open']")!.getAttribute("aria-label")).toBe("Job details");
+    expect([...card.querySelectorAll("[data-slot='job-card-actions'] button")].map(({ textContent }) => textContent)).toEqual(["Job details", "Disconnect"]);
   });
 
   // What the applications list has for the job: no description, type, mode or posted date. Those are in its posting.
@@ -1094,11 +1192,9 @@ describe("the buttons at the bottom", () => {
     expect(atBottom().map(({ disabled }) => disabled)).toEqual([true]);
   });
 
-  it("offers to undo the extension's fills after a run", async () => {
+  it("keeps only Mark applied in the footer after a run", () => {
     show({ fillCount: 0, undoable: 2 }, { onApply: vi.fn() });
-    expect(atBottom().map(({ textContent }) => textContent)).toEqual(["Mark applied", "Undo"]);
-    await click("Undo");
-    expect(undo).toHaveBeenCalledOnce();
+    expect(atBottom().map(({ textContent }) => textContent)).toEqual(["Mark applied"]);
   });
 
   it("wait for every required field before Mark applied, and say how many are left", () => {

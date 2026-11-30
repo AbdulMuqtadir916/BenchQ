@@ -91,7 +91,11 @@ export function fitsUpload(fields: Pick<ScannedField, "kind" | "label" | "hints"
 
 /** The form's résumé upload: the first one, as `withResumeFile` takes it. */
 export function resumeUploadOf<T extends Pick<ScannedField, "kind" | "label" | "hints">>(fields: T[]): T | undefined {
-  return fields.find((field) => field.kind === "file" && documentOf(field) === "resume");
+  return uploadOf(fields, "resume");
+}
+
+export function uploadOf<T extends Pick<ScannedField, "kind" | "label" | "hints">>(fields: T[], kind: DocumentKind): T | undefined {
+  return fields.find((field) => field.kind === "file" && documentOf(field) === kind);
 }
 
 /** The kind of file the form's résumé upload (the first, as `withResumeFile` takes) needs when it won't take

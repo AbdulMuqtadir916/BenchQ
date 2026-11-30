@@ -5,7 +5,7 @@ import {
   isOn, isUploadShown, isVisible, optionLabel, PLACEHOLDER_OPTION, rawLabel, shownFileName, shownValue, textOf,
 } from "./labels";
 import { LEVER_LOCATION } from "./choice";
-import { hostOf, queryDeep } from "./shadow";
+import { byId, hostOf, queryDeep } from "./shadow";
 
 /** One field of a scan: what the panel sees, and the elements a later fill writes to. */
 export type Entry = {
@@ -13,7 +13,61 @@ export type Entry = {
   controls: HTMLElement[];
   options: Map<string, HTMLElement>;
   optionValues?: Map<HTMLElement, string>;
+  attachment?: { label: HTMLElement; filename: HTMLElement };
 };
+
+const DOCUMENT_LABEL = /^(?:resume(?:\s*[/&]\s*cv| or cv)?|cv(?:\s*[/&]\s*resume)?|curriculum vitae|cover\s*letter)$/i;
+const FILE_LABEL = /^[^<>\r\n]+\.(?:pdf|docx?|rtf|odt|txt)$/i;
+const REMOVE_LABEL = /^(?:[×✕✖x]|remove\b.*|delete\b.*|clear\b.*)$/i;
+const DOCUMENT_LABELS = "label, legend, [data-field-label]";
+const LABELED_GROUP = "[role='group'][aria-labelledby]";
+const REMOVE_BUTTONS = "button, [role='button']";
+const attachmentLabel = (text: string) => cleanLabel(text).normalize("NFD").replace(/\p{Diacritic}/gu, "");
+
+function attachmentControls(doc: Document) {
+  const groups = new Map<HTMLElement, HTMLElement>();
+  for (const group of queryDeep<HTMLElement>(doc, LABELED_GROUP)) {
+    const ids = group.getAttribute("aria-labelledby")?.trim().split(/\s+/) ?? [];
+    const [id] = ids;
+    const label = ids.length === 1 && id ? byId(group, id) : null;
+    if (label && group.contains(label)) groups.set(label, group);
+  }
+  const labels = new Set([...queryDeep<HTMLElement>(doc, DOCUMENT_LABELS), ...groups.keys()]);
+  return [...labels].flatMap((label) => {
+    if (!DOCUMENT_LABEL.test(attachmentLabel(textOf(label))) || !label.closest(FORM_AREA) || !isVisible(label)) return [];
+    const group = groups.get(label);
+    for (let box = group ?? label.parentElement, depth = 0; box && depth < 4; box = group ? null : box.parentElement, depth += 1) {
+      const controls = Array.from(box.querySelectorAll("input, textarea, select"));
+      const dormant = controls.length === 1 && isFileInput(controls[0]!) && !isVisible(controls[0]!) && !controls[0]!.files?.length
+        ? controls[0] as HTMLInputElement : null;
+      if (box.matches(FORM_AREA) || (controls.length > 0 && !dormant)
+        || Array.from(box.querySelectorAll(DOCUMENT_LABELS)).some((other) => other !== label)) break;
+      const buttons = Array.from(box.querySelectorAll<HTMLElement>(REMOVE_BUTTONS)).filter((button) =>
+        isVisible(button) && !button.matches(":disabled, [aria-disabled='true'], [type='submit']")
+        && REMOVE_LABEL.test(collapse(button.getAttribute("aria-label") || button.title || button.textContent || "")));
+      if (buttons.length > 1) break;
+      if (!buttons.length) continue;
+      const remove = buttons[0]!;
+      const filenames = Array.from(box.querySelectorAll<HTMLElement>("span, p, a, div")).filter((item) =>
+        !item.contains(remove) && !remove.contains(item) && !item.contains(label) && isVisible(item)
+        && FILE_LABEL.test(collapse(textOf(item)))
+        && !Array.from(item.children).some((child) => FILE_LABEL.test(collapse(textOf(child)))));
+      if (filenames.length === 1) return [{ label, remove, filename: filenames[0]!, dormant }];
+      if (filenames.length > 1) break;
+    }
+    return [];
+  });
+}
+
+/** Recheck the label, filename and control in their current field before an explicit replacement. */
+export function currentAttachment(entry: Entry, name: string): HTMLElement | null {
+  const [remove] = entry.controls;
+  if (!remove || !entry.attachment) return null;
+  const found = attachmentControls(remove.ownerDocument).find(({ label, remove: control, filename }) =>
+    control === remove && label === entry.attachment!.label && attachmentLabel(textOf(label)) === attachmentLabel(entry.field.label)
+    && collapse(textOf(filename)) === name);
+  return found?.filename ?? null;
+}
 
 /** A dependent select can reuse its option nodes and change what those nodes mean. */
 type Shape = { control: HTMLElement; detail?: string }[];
@@ -143,6 +197,10 @@ export function readCurrent(entry: Entry): string {
   const [control] = entry.controls;
   if (!control) return "";
   if (entry.field.kind === "password") return "";
+  if (entry.attachment) {
+    const { filename } = entry.attachment;
+    return control.isConnected && filename.isConnected && isVisible(control) && isVisible(filename) ? collapse(textOf(filename)) : "";
+  }
   if (entry.field.kind === "file") {
     const input = control as HTMLInputElement;
     return Array.from(input.files ?? [], ({ name }) => name).join(", ") || shownFileName(input);
@@ -414,7 +472,8 @@ function shapeOf(doc: Document): Shape {
       }
     }
   }
-  return [...shape, ...custom.map(control => ({ control, detail: String(Boolean(control.closest("[aria-required='true']"))) }))];
+  return [...shape, ...custom.map(control => ({ control, detail: String(Boolean(control.closest("[aria-required='true']"))) })),
+    ...attachmentControls(doc).map(({ remove, filename }) => ({ control: remove, detail: collapse(textOf(filename)) }))];
 }
 
 const sameShape = (left: Shape, right: Shape) => left.length === right.length
@@ -465,7 +524,10 @@ export function scanDocument(doc: Document, scanId: number, isTop: boolean): { r
     entries.set(id, entry);
   };
   const { slots, custom } = formControls(doc);
+  const attachments = attachmentControls(doc);
+  const dormantUploads = new Set(attachments.flatMap(({ dormant }) => dormant ? [dormant] : []));
   for (const slot of slots) {
+    if (slot instanceof HTMLInputElement && dormantUploads.has(slot)) continue;
     if (!Array.isArray(slot) && "aria" in slot) add((id) => ariaGroupEntry(slot, id));
     else if (!Array.isArray(slot) && isSelect(slot) && slot.multiple) add((id) => multiSelectEntry(slot, id));
     else if (!Array.isArray(slot)) add((id) => singleEntry(slot, id));
@@ -473,6 +535,12 @@ export function scanDocument(doc: Document, scanId: number, isTop: boolean): { r
     else add((id) => singleEntry(slot[0]!, id));
   }
   for (const control of custom) add((id) => singleEntry(control, id));
+  for (const { remove, label, filename, dormant } of attachments) {
+    add((id) => ({
+      field: { ...common(remove, id, "file", textOf(label)), accept: dormant?.accept, isAttachmentChip: true },
+      controls: [remove], options: new Map(), attachment: { label, filename },
+    }));
+  }
   const fields = Array.from(entries.values(), ({ field }) => field);
   const registry = { scanId, entries, shape: shapeOf(doc) };
   return { registry, scan: { scanId, url: doc.URL, fields, signals: isTop ? pageSignals(doc) : null } };

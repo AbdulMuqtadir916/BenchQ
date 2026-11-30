@@ -15,7 +15,11 @@ import {
   signOut,
 } from "./api";
 import { CHECK, PIN_ICON, USER_ICON } from "./autofill/icons";
-import { applicationPay, employmentWords, WORK_MODE } from "./autofill/job-details";
+import {
+  applicationPay,
+  employmentWords,
+  WORK_MODE,
+} from "./autofill/job-details";
 import SettingsDrawer from "./SettingsDrawer";
 import CandidatePicker from "./CandidatePicker";
 import AutofillPanel from "./autofill/AutofillPanel";
@@ -65,9 +69,9 @@ const WORKSPACE =
   "relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-[var(--radius-xl)] border border-[var(--color-border)] bg-[var(--color-surface)] shadow-[var(--shadow-sm)]";
 const TOPBAR =
   "flex min-h-[var(--topbar-height)] flex-none items-center justify-between gap-2 border-b border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2";
-/** Under the top bar, at the panel's height. A panel too short for its fixed parts scrolls them rather than cut any off. */
+/** Job lists and sign-in can scroll here. A connected job manages scrolling within its own views. */
 const VIEW =
-  "relative flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-3 [scrollbar-color:var(--color-border-strong)_transparent] [scrollbar-width:thin]";
+  "relative flex min-h-0 flex-1 flex-col overscroll-contain px-3 [scrollbar-color:var(--color-border-strong)_transparent] [scrollbar-width:thin]";
 /** The one part of the job list that scrolls: the jobs, under the fixed account, candidate and tabs. */
 const LIST =
   "relative -mx-3 min-h-32 flex-1 overflow-y-auto overscroll-contain px-3 pt-0.5 pb-3 [scrollbar-color:var(--color-border-strong)_transparent] [scrollbar-width:thin]";
@@ -168,9 +172,12 @@ function App() {
   const savedJobs = jobs.filter((job) => job.status === "saved");
   const appliedJobs = jobs.filter((job) => job.status === "applied");
   const visibleJobs = activeTab === "saved" ? savedJobs : appliedJobs;
-  const { tab: activeBrowserTab, connection, sourceCandidateId, checkingSource } = useTabConnection(
-    session?.principal.user_id ?? null,
-  );
+  const {
+    tab: activeBrowserTab,
+    connection,
+    sourceCandidateId,
+    checkingSource,
+  } = useTabConnection(session?.principal.user_id ?? null);
   const appliedHere =
     appliedResult?.userId === session?.principal.user_id &&
     appliedResult?.tabId === activeBrowserTab?.id &&
@@ -551,7 +558,11 @@ function App() {
   // A job on the page the BDE is looking at, not yet one of the candidate's: added and Saved, then this tab connects, as
   // the BDE is already on the form (Q10), with no tab of its own.
   const addJobCard =
-    !connection && !checkingSource && selectedCandidate && (!sourceCandidateId || sourceCandidateId === selectedCandidate.id) && !loadingJobs ? (
+    !connection &&
+    !checkingSource &&
+    selectedCandidate &&
+    (!sourceCandidateId || sourceCandidateId === selectedCandidate.id) &&
+    !loadingJobs ? (
       <AddJobCard
         key={`${session?.principal.user_id ?? ""}:${selectedCandidate.id}:${activeBrowserTab?.id ?? ""}:${activeBrowserTab?.url ?? ""}`}
         tab={activeBrowserTab}
@@ -787,7 +798,7 @@ function App() {
           onClose={closeSettings}
         />
       )}
-      <div className={VIEW}>
+      <div data-slot="panel-view" className={`${VIEW} ${connection ? "overflow-clip" : "overflow-y-auto"}`}>
         {loading ? (
           <p className={`my-3 ${MUTED_TEXT}`}>Checking your BenchQ session…</p>
         ) : !session ? (
@@ -835,18 +846,31 @@ function App() {
               !appliedHere &&
               !(isAddJobDetailsShown && addJobCard) && (
                 <div className="mt-3 mb-3 grid gap-1.5">
-                  <label id="candidate-label" className={FIELD_LABEL} htmlFor="candidate-select">
+                  <label
+                    id="candidate-label"
+                    className={FIELD_LABEL}
+                    htmlFor="candidate-select"
+                  >
                     {isAddJobShown ? "Add job for" : "Show jobs for"}
                   </label>
                   <div className="group relative" {...lockDetails}>
                     <CandidatePicker
                       candidates={candidates}
                       selectedId={selectedCandidateId}
-                      disabled={loading || checkingSource || Boolean(candidateLock)}
+                      disabled={
+                        loading || checkingSource || Boolean(candidateLock)
+                      }
                       onPick={async (candidateId) => {
                         if (sourceCandidateId && activeBrowserTab) {
-                          const reply = await sendToBackground({ type: "disconnect-tab", tabId: activeBrowserTab.id }).catch(() => null);
-                          if (!reply?.ok || latestTab.current?.id !== activeBrowserTab.id) return;
+                          const reply = await sendToBackground({
+                            type: "disconnect-tab",
+                            tabId: activeBrowserTab.id,
+                          }).catch(() => null);
+                          if (
+                            !reply?.ok ||
+                            latestTab.current?.id !== activeBrowserTab.id
+                          )
+                            return;
                         }
                         await chooseCandidate(candidateId);
                       }}
@@ -923,14 +947,17 @@ function App() {
                 onSessionExpired={expireSession}
                 onAccessLost={candidateAccessLost}
               />
+            ) : checkingSource ||
+              (sourceCandidateId &&
+                sourceCandidateId !== selectedCandidateId) ? (
+              <p className={MUTED_TEXT} role="status">
+                {checkingSource ||
+                candidates.some(({ id }) => id === sourceCandidateId)
+                  ? "Loading the candidate for this posting…"
+                  : "This posting was opened for a candidate you can no longer access."}
+              </p>
             ) : (
-              checkingSource || (sourceCandidateId && sourceCandidateId !== selectedCandidateId) ? (
-                <p className={MUTED_TEXT} role="status">
-                  {checkingSource || candidates.some(({ id }) => id === sourceCandidateId)
-                    ? "Loading the candidate for this posting…"
-                    : "This posting was opened for a candidate you can no longer access."}
-                </p>
-              ) : jobsArea
+              jobsArea
             )}
           </>
         )}

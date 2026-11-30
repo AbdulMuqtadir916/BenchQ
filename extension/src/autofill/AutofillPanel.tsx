@@ -145,6 +145,8 @@ type PendingFill = {
   context: string;
   resumeId: string | null;
   isFileSwap?: boolean;
+  isCoverLetterSwap?: boolean;
+  isResumePick?: boolean;
 };
 
 /** The connected tab's job and its form, top to bottom: the job, the résumé the answers come from, Autofill, the run as
@@ -195,15 +197,15 @@ const ACCORDION_MARK =
   "mt-0.5 flex-none text-[var(--color-text-3)] [&_svg]:size-[var(--icon-md)] [&_svg]:transition-transform motion-reduce:[&_svg]:transition-none";
 /** Closed, the fields are their heading alone, as a card under the pickers. */
 const FIELDS_HEAD_CLOSED =
-  "rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2.5 shadow-[var(--shadow-xs)]";
+  "rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-surface-2)] px-3 py-2.5";
 /** The space under the job, shared by the pickers and the fields. */
 const STAGE =
   "flex min-h-0 flex-1 flex-col gap-2.5";
 /** The expanded sheet takes the available height. Its header sits outside the scrolling list. */
 const SHEET =
-  "-mx-3 flex min-h-0 min-w-0 flex-1 flex-col overflow-clip rounded-t-[var(--radius-lg)] border-t border-[var(--color-border)] bg-[var(--color-surface)]";
+  "flex min-h-0 min-w-0 flex-1 flex-col overflow-clip rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-surface)]";
 const SHEET_LIST =
-  "min-h-0 flex-1 content-start overflow-y-auto overscroll-contain scroll-pt-2.5 px-3 py-2.5 [scrollbar-color:var(--color-border-strong)_transparent] [scrollbar-width:thin]";
+  "min-h-0 flex-1 content-start overflow-y-auto overscroll-contain scroll-pt-1 px-3 pt-1 pb-2.5 [scrollbar-color:var(--color-border-strong)_transparent] [scrollbar-width:thin]";
 /** The one part of Autofill that scrolls: the form's fields and answers, with the job, the résumé and the actions fixed
  * around it. It shrinks with the panel and scrolls; it never spills over the actions under it. */
 const FIELDS =
@@ -323,9 +325,11 @@ export default function AutofillPanel({
   // 2026-11-12), so none is read from it. Kept outside the panel while the side panel is open (`own-files.ts`, by job, as
   // a letter is written for one), never saved or sent to BenchQ; Autofill attaches it to the form's cover-letter upload.
   // While it's being read nothing fills, as for the résumé's file.
-  const letter = useOwnFile(letterKey(connection.applicationId));
+  const coverLetterKey = letterKey(connection.applicationId);
+  const letter = useOwnFile(coverLetterKey);
   const isReadingLetter = letter.isReading;
   const [letterError, setLetterError] = useState<string | null>(null);
+  const [isRemovingLetter, setIsRemovingLetter] = useState(false);
   const state = useAutofill({
     connection: reviewConnection,
     firmId,
@@ -373,6 +377,9 @@ export default function AutofillPanel({
   // to wait for until access is given, so the wait stays queued but no longer holds the panel, or Mark applied, busy.
   const isSelectionSyncing =
     pendingFill !== null && !(error && !scanning) && !state.needsAccess;
+  const isResumeTransition = Boolean(pendingFill?.isResumePick && isSelectionSyncing && !movedAway && !needsConfirmation);
+  const isRefillingResume = filling && isResumeTransition;
+  if (isRefillingResume && isFieldsFolded) setIsFieldsFolded(false);
   // A run is busy from its first step (taking the old file off) to its last fill.
   const isWorking = filling || Boolean(step) || isSelectionSyncing;
   // A review is this application's, this résumé's and this file's: one for an earlier pick from the computer isn't (#148).
@@ -381,7 +388,8 @@ export default function AutofillPanel({
     reviewedFor?.applicationId === connection.applicationId &&
     reviewedFor.candidateId === connection.candidateId &&
     reviewedFor.resumeId === resumeId &&
-    (reviewedFor.fileId ?? null) === (pickedFile ? fileKey(pickedFile) : null);
+    (reviewedFor.fileId ?? null) === (pickedFile ? fileKey(pickedFile) : null) &&
+    (reviewedFor.letterFileId ?? null) === (letter.file ? fileKey(letter.file) : null);
   const currentRows = reviewMatches ? rows : null;
   const studioUrl = useCallback(
     (versionId: string) =>
@@ -389,7 +397,12 @@ export default function AutofillPanel({
     [firmSlug],
   );
   const pickResume = (id: string) => {
-    setPendingFill({ context, resumeId: id });
+    // A résumé selected in the picker supplies both the answers and the attachment.
+    if (own.file) {
+      forgetOwnFile(connection.candidateId);
+      setOwnFileError(null);
+    }
+    setPendingFill({ context, resumeId: id, isResumePick: true });
     pick(id);
   };
   // A file picked while BenchQ's is on the form takes its place at once, as a résumé pick does (07 Q24): once the read
@@ -426,6 +439,15 @@ export default function AutofillPanel({
     if (own.swap !== null && own.swap === queuedSwap)
       settleSwap(connection.candidateId, own.swap);
   }, [own.swap, queuedSwap, connection.candidateId]);
+  const [queuedLetterSwap, setQueuedLetterSwap] = useState<number | null>(null);
+  if (letter.swap !== null && !letter.isReading && letter.file && letter.swap !== queuedLetterSwap && canReview && resumeId !== undefined) {
+    setQueuedLetterSwap(letter.swap);
+    setPendingFill({ context, resumeId, isCoverLetterSwap: true });
+  }
+  useEffect(() => {
+    if (letter.swap !== null && letter.swap === queuedLetterSwap)
+      settleSwap(coverLetterKey, letter.swap);
+  }, [letter.swap, queuedLetterSwap, coverLetterKey]);
   const removeOwnFile = () => {
     const isOnForm = Boolean(
       pickedFile && state.holdsFile(fileKey(pickedFile)),
@@ -514,11 +536,19 @@ export default function AutofillPanel({
     startedFill.current = wanted;
     // A verified attachment can hide the upload entirely. A replacement file gives this run work before the input comes back.
     const canSwapAttachedResume = attachedShown && Boolean(attachment);
+    const kind = wanted.isCoverLetterSwap ? "cover-letter" : "resume";
+    const existing = rows?.find(({ field }) => field.kind === "file" && field.current && documentOf(field) === kind);
+    const explicitPick = wanted.isResumePick || wanted.isCoverLetterSwap || wanted.isFileSwap;
+    const isExternalResume = wanted.isResumePick && existing?.field.current !== state.attachedFile;
+    const replace = explicitPick && existing && (existing.field.isAttachmentChip
+      || (!existing.field.isGone && (isExternalResume || wanted.isCoverLetterSwap || existing.status !== "same")))
+      ? kind : undefined;
     const fill =
       !needsConfirmation &&
       rows?.length &&
-      (fillCount > 0 || staleCount > 0 || wanted.isFileSwap || canSwapAttachedResume)
-        ? autofill()
+      (fillCount > 0 || staleCount > 0 || wanted.isFileSwap || wanted.isCoverLetterSwap || canSwapAttachedResume || replace)
+        ? (replace ? autofill(wanted.isCoverLetterSwap ? "cover-letter" : undefined, replace)
+          : wanted.isCoverLetterSwap ? autofill("cover-letter") : autofill())
         : undefined;
     void Promise.resolve(fill).finally(() =>
       setPendingFill((now) => (now === wanted ? null : now)),
@@ -539,6 +569,7 @@ export default function AutofillPanel({
     staleCount,
     attachedShown,
     attachment,
+    state.attachedFile,
     autofill,
   ]);
   // A run the panel left before it ended (the BDE went to another tab, or closed the panel) goes on from the fields still
@@ -586,14 +617,16 @@ export default function AutofillPanel({
   const [applyCheckFailed, setApplyCheckFailed] = useState(false);
   const card = useRef<HTMLElement>(null);
   const wasFilling = useRef(filling);
+  const wasResumeTransition = useRef(false);
   // The note of a run that stopped, once the BDE closed it. A new run brings a new one.
   const [dismissed, setDismissed] = useState<Outcome | null>(null);
   const dismiss = useCallback(() => setDismissed(outcome), [outcome]);
   // A run follows its newest field down the panel, so once it ends the panel goes back up to how it went.
   useEffect(() => {
+    if (filling) wasResumeTransition.current = isResumeTransition;
     const hasEnded = wasFilling.current && !filling;
     wasFilling.current = filling;
-    if (!hasEnded || scrollToResult(card.current, false)) return;
+    if (!hasEnded || wasResumeTransition.current || scrollToResult(card.current, false)) return;
     // The form is read again after a run, so its Needs you list can show a moment later: look for it briefly.
     let looks = 0;
     const timer = setInterval(() => {
@@ -602,17 +635,17 @@ export default function AutofillPanel({
         clearInterval(timer);
     }, LOOK_EVERY_MS);
     return () => clearInterval(timer);
-  }, [filling]);
+  }, [filling, isResumeTransition]);
   // Once nothing is left to fill, Mark applied is the next step, so it takes the main button.
   const hasFillsLeft =
     canReview && (filling || !reviewMatches || fillCount > 0 || rows === null);
-  const isComplete = reviewMatches && !hasFillsLeft && Boolean(outcome?.filled);
+  const isComplete = reviewMatches && !isResumeTransition && !error && !hasFillsLeft && Boolean(outcome?.filled);
   const hasForm = currentRows !== null && currentRows.length > 0;
   // Simplify's flow: before a run, the big Autofill and the résumé, with only how many fields it fills; once a run has
   // filled the form, or there's nothing BenchQ can fill, the fields themselves, in a section that takes the room left.
   const stage = filling
     ? "during"
-    : outcome || (hasForm && !hasFillsLeft)
+    : isResumeTransition || outcome || (hasForm && !hasFillsLeft)
       ? "after"
       : "before";
   // A required field counts once the form holds it, or says it's done (a password, a box the site ticks): a value
@@ -632,7 +665,7 @@ export default function AutofillPanel({
     applicationStatus === "ready" &&
     !["loading", "unavailable", "missing"].includes(resumes.status) &&
     !contextChanged &&
-    !isSelectionSyncing;
+    (!isSelectionSyncing || isResumeTransition);
   const confirmHost = () =>
     void sendToBackground({
       type: "confirm-host",
@@ -665,22 +698,31 @@ export default function AutofillPanel({
     : letterFields[0]
       ? { kind: "text" as const, required: letterFields[0].field.required }
       : null;
+  const resumeUpload = currentRows?.find(({ field }) => field.kind === "file" && documentOf(field) === "resume");
+  const canPickResumeFile = !resumeUpload?.field.current || resumeUpload.field.current === state.attachedFile;
   // A letter picked on a form Autofill already filled goes on now, in place of one on the form; before a run, it goes
   // on with Autofill. One that can't be read leaves the one before.
   const takeLetter = async (chosen: File) => {
-    const key = letterKey(connection.applicationId);
-    const pick = startOwnFile(key);
+    const isAttached = Boolean(letterUpload?.field.current || letterUpload?.field.isGone || (letter.file && state.holdsFile(fileKey(letter.file))));
+    const pick = startOwnFile(coverLetterKey, Boolean(stage === "after" || isAttached));
     const read = await readOwnFile(chosen).catch(() => "That file couldn't be read. Pick it again.");
-    if (!finishOwnFile(key, pick, typeof read === "string" ? null : read)) return;
+    if (!finishOwnFile(coverLetterKey, pick, typeof read === "string" ? null : read)) return;
     setLetterError(typeof read === "string" ? read : null);
-    if (typeof read !== "string" && letterUpload && stage === "after" && resumeId !== undefined)
-      setPendingFill({ context, resumeId });
   };
-  // Remove stops using it for this job, and takes the one Autofill attached off the form.
-  const removeLetter = () => {
-    forgetOwnFile(letterKey(connection.applicationId));
-    setLetterError(null);
-    void state.removeCoverLetter?.();
+  const removeLetter = async () => {
+    setPendingFill((pending) => pending?.isCoverLetterSwap ? null : pending);
+    setIsRemovingLetter(true);
+    try {
+      const removed = await state.removeCoverLetter?.();
+      if (removed === false) {
+        setLetterError("BenchQ couldn't confirm removal. Check the cover letter on the form.");
+        return;
+      }
+      forgetOwnFile(coverLetterKey);
+      setLetterError(null);
+    } finally {
+      setIsRemovingLetter(false);
+    }
   };
   // What the résumé's file needs the BDE for, on the résumé card (its own file, a file that couldn't be made, another file).
   const fileLine =
@@ -690,7 +732,6 @@ export default function AutofillPanel({
         details={details}
         resumesUrl={resumesUrl}
         isFilling={filling}
-        onGoTo={goTo}
         picked={
           picked
             ? {
@@ -707,11 +748,9 @@ export default function AutofillPanel({
         fileProblem={state.fileProblem}
         onRetryFile={() => void state.rescan()}
         ownFileError={ownFileError}
-        onOwnFile={(chosen) => void takeOwnFile(chosen)}
         onRemoveOwnFile={removeOwnFile}
         ownFile={pickedFile ? { name: pickedFile.name } : null}
         refusedAccept={state.refusedAccept ?? null}
-        benchQFile={state.attachedFile}
       />
     ) : null;
   // A question about the tab comes first, in Autofill.
@@ -860,7 +899,7 @@ export default function AutofillPanel({
               hidden={isSheetUp}
             >
               {/* Simplify's big button, right under the job: Autofill, and how many fields it fills. */}
-              {hasFillsLeft && (
+              {hasFillsLeft && !isResumeTransition && (
                 <div data-slot="autofill-cta" className="grid flex-none gap-1">
                   <button
                     type="button"
@@ -909,30 +948,35 @@ export default function AutofillPanel({
                 detailsUrl={firmSlug && picked ? resumeAutofillUrl(firmSlug, picked.id) : null}
                 isBusy={isWorking || applicationStatus !== "ready"}
                 onPick={pickResume}
+                onPickFile={canPickResumeFile ? takeOwnFile : undefined}
                 onRetry={retry}
                 onRetryContext={onRetryContext}
                 onTailor={tailorView ? () => setView("tailoring") : undefined}
                 fileLine={fileLine}
               />
+              {resumeUpload?.field.current && (
+                <p className={MUTED_TEXT}>On form: {resumeUpload.field.current}</p>
+              )}
               <CoverLetterUpload
                 field={letterField}
+                onFormName={letterUpload?.field.current || null}
                 file={letter.file ? {
                   name: letter.file.name,
-                  isOnForm: letterUpload?.status === "same",
+                  isOnForm: letterUpload?.status === "same" && letterUpload.field.current === letter.file.name,
                   isRefused: Boolean(letterUpload && !accepts(letterUpload.field.accept, letter.file.mimeType, letter.file.name)),
                 } : null}
                 isReading={isReadingLetter}
                 error={letterError}
-                isBusy={isWorking}
+                isBusy={isWorking || isRemovingLetter}
                 onPick={(chosen) => void takeLetter(chosen)}
-                onRemove={removeLetter}
+                onRemove={() => void removeLetter()}
               />
             </div>
           )}
           <div
             data-slot="autofill-fields"
             data-state={isSheet ? (isSheetUp ? "up" : "down") : undefined}
-            className={isSheetUp ? SHEET : isSheet ? "flex-none" : FIELDS}
+            className={isSheetUp ? `${SHEET} ${isRefillingResume ? "motion-safe:animate-rise-in" : ""}` : isSheet ? "mt-auto flex-none" : FIELDS}
           >
             {/* The tab moved on to another job: asked first, and nothing else shows until the BDE answers. */}
             {movedAway && (
@@ -995,34 +1039,37 @@ export default function AutofillPanel({
                     className="flex w-full min-w-0 items-start gap-2 rounded-[var(--radius-sm)] text-left focus-visible:outline-2 focus-visible:outline-[var(--color-focus-ring)]"
                     aria-expanded={isSheetUp}
                     aria-controls="autofill-fields-list"
-                    disabled={filling}
+                    disabled={filling || isResumeTransition}
                     onClick={() => setIsFieldsFolded((now) => !now)}
                   >
-                    <span className="min-w-0 flex-1">
-                      {filling ? (
+                    <span data-slot="fields-status" role="status" aria-atomic="true" className="min-w-0 flex-1">
+                      {isResumeTransition && state.isReplacingResume ? (
+                        "Replacing résumé…"
+                      ) : filling ? (
                         run ? (
                           `Autofilling ${run.total} field${run.total === 1 ? "" : "s"}`
                         ) : (
                           "Autofilling…"
                         )
+                      ) : isResumeTransition ? (
+                        "Updating résumé…"
+                      ) : error ? (
+                        "Autofill needs attention"
                       ) : !hasForm ? (
                         "Autofill fields"
                       ) : (
                         <>
-                          {outcome ? "Autofill complete! " : ""}
                           {emptyRequired.length ? (
                             <>
-                              <span className="text-[var(--color-primary)]">
+                              Review{" "}
+                              <span className="rounded-[var(--radius-sm)] bg-[var(--color-primary-subtle)] px-1.5 py-0.5 font-[700] text-[var(--color-primary-subtle-fg)] tabular-nums">
                                 {emptyRequired.length}
                               </span>{" "}
                               required field
-                              {emptyRequired.length === 1
-                                ? " needs"
-                                : "s need"}{" "}
-                              review
+                              {emptyRequired.length === 1 ? "" : "s"}
                             </>
                           ) : (
-                            "Every required field is filled"
+                            `${outcome ? "Autofill complete! " : ""}Every required field is filled`
                           )}
                         </>
                       )}
@@ -1050,7 +1097,7 @@ export default function AutofillPanel({
                     )}
                   </button>
                 </h3>
-                {!filling && isSheetUp && hasForm && (
+                {!isResumeTransition && !filling && isSheetUp && hasForm && (
                   <FormProgress
                     rows={currentRows}
                     isRestarting={pendingFill !== null}
@@ -1061,7 +1108,7 @@ export default function AutofillPanel({
             )}
             <div
               id="autofill-fields-list"
-              hidden={stage === "after" && isFieldsFolded}
+              hidden={isSheet && !isSheetUp}
               className={`grid grid-cols-[minmax(0,1fr)] gap-2.5 empty:hidden ${isSheetUp ? SHEET_LIST : ""}`}
             >
               {isOpen && needsConfirmation && (
@@ -1182,7 +1229,7 @@ export default function AutofillPanel({
                 </p>
               )}
 
-              {isOpen && step && (
+              {isOpen && step && !(isResumeTransition && state.isReplacingResume) && (
                 <p data-slot="autofill-step" role="status" className={STEP}>
                   {SPINNER_ICON}
                   {step}
@@ -1201,7 +1248,7 @@ export default function AutofillPanel({
                 </p>
               )}
 
-              {isOpen && stage === "after" && rest.length > 0 && (
+              {isOpen && !isResumeTransition && stage === "after" && rest.length > 0 && (
                 <ReviewList
                   rows={rest}
                   isFilling={filling}
@@ -1254,12 +1301,12 @@ export default function AutofillPanel({
         {/* Mark applied steps aside while a run fills the form, and is back once it ends. */}
         {/* Not while the tab shows another job: marking it would mark the connected job from another job's page. */}
         {/* What's left before the BDE submits the form, once Autofill has done its part (Simplify's line over Submit). */}
-        {!movedAway && onApply && canApply && !filling && unreadableForm && (
+        {!movedAway && onApply && canApply && !isResumeTransition && !filling && unreadableForm && (
           <p role="status" className={REQUIRED_LEFT}>
             {ALERT_ICON}Open the embedded application in its own tab so BenchQ can verify it.
           </p>
         )}
-        {!movedAway && onApply && canApply && !filling && requiredLeft > 0 && (
+        {!movedAway && onApply && canApply && !isResumeTransition && !filling && requiredLeft > 0 && (
           <p
             id="required-left"
             data-slot="required-left"
@@ -1272,6 +1319,7 @@ export default function AutofillPanel({
         {!movedAway &&
           onApply &&
           canApply &&
+          !isResumeTransition &&
           !filling &&
           requiredLeft === 0 &&
           applyCheckFailed && (
@@ -1280,9 +1328,9 @@ export default function AutofillPanel({
               and try again.
             </p>
           )}
-        {!movedAway && onApply && canApply && !filling && (
+        {!movedAway && onApply && canApply && (!filling || isResumeTransition) && (
           <MarkApplied
-            isPrimary={!hasFillsLeft}
+            isPrimary={isResumeTransition || !hasFillsLeft}
             isSaving={applying || isCollecting}
             isDisabled={
               isWorking ||
@@ -1292,7 +1340,7 @@ export default function AutofillPanel({
               Boolean(state.needsAccess)
             }
             jobLine={jobLine}
-            requiredLeft={requiredLeft}
+            requiredLeft={isResumeTransition ? 0 : requiredLeft}
             noteId="required-left"
             onConfirm={() => void apply()}
           />
@@ -1304,22 +1352,6 @@ export default function AutofillPanel({
             disabled
           >
             {CHECK}Applied
-          </button>
-        )}
-        {isOpen && reviewMatches && state.undoable > 0 && !filling && (
-          <button
-            type="button"
-            className={button("secondary", "compact")}
-            disabled={
-              isWorking ||
-              scanning ||
-              applying ||
-              isCollecting ||
-              needsConfirmation
-            }
-            onClick={() => void state.undo()}
-          >
-            Undo
           </button>
         )}
       </div>

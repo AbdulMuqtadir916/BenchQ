@@ -48,7 +48,7 @@ export function withStateComma(place: string): string {
   const [, before = "", zip = ""] = /^(.*?)(?:\s+(\d{5}(?:-\d{4})?))?$/.exec(parts[at]!.trim()) ?? [];
   const words = before.split(/\s+/).filter(Boolean);
   if (words.length < 2 || isStateWord(words.join(" "))) return place;
-  for (let size = Math.min(3, words.length - 1); size >= 1; size -= 1) {
+  for (let size = Math.min(4, words.length - 1); size >= 1; size -= 1) {
     const state = words.slice(-size).join(" ");
     if (!isStateWord(state)) continue;
     parts.splice(at, 1, words.slice(0, -size).join(" "), [state, zip].filter(Boolean).join(" "));
@@ -282,11 +282,28 @@ export function optionFor(saved: string, options: FieldOption[]): string | null 
 export const LOCATION_NOT_FOUND = "BenchQ couldn't match this location. Choose the city and state from the form's list.";
 export const LOCATION_AMBIGUOUS = "More than one location matches. Choose the correct city and state from the form's list.";
 
+const ZIP_SUFFIX = /(?:,\s*|\s+)\d{5}(?:-\d{4})?$/;
+const US_COUNTRY_SUFFIX = /(?:,\s*|\s+)(united states(?: of america)?|u\.?s\.?(?:a\.?)?)$/i;
+const REGION_SEPARATOR = /(?:,\s*|\s*)\(([^()]+)\)(?=,|$)|\s+[-–—]\s+([^,]+)(?=,|$)/g;
+
+/** Keep explicit state suffixes that a generic address parser might treat as notes. */
+export function withUsLocationSeparators(value: string): string {
+  return value.replace(US_COUNTRY_SUFFIX, ", $1")
+    .replace(REGION_SEPARATOR, (suffix, inParens: string | undefined, afterDash: string | undefined) => {
+      const name = (inParens ?? afterDash ?? "").trim();
+      return isUsState(canonical(name)) ? `, ${name}` : suffix;
+    });
+}
+
 function locationParts(value: string) {
-  const parts = withStateComma(value).split(",").map(part => part.trim()).filter(Boolean);
-  const last = parts.at(-1) ?? "";
-  const country = parts.length > 1 ? countryNamed(last) : null;
-  if (country) parts.pop();
+  const place = withUsLocationSeparators(value.trim().replace(ZIP_SUFFIX, ""));
+  const segments = place.split(",").map(part => part.trim()).filter(Boolean);
+  const last = segments.at(-1) ?? "";
+  const country = segments.length > 1 && !isUsState(canonical(last)) ? countryNamed(last) : null;
+  if (country) segments.pop();
+  const address = segments.join(", ");
+  const parts = withStateComma(!country || country === "United States" ? address.replace(ZIP_SUFFIX, "") : address)
+    .split(",").map(part => part.trim()).filter(Boolean);
   if (parts.length === 1 && parts[0]) {
     const regionHint = /^(.*\S)\s+([A-Z]{2})$/.exec(parts[0]);
     const code = regionHint?.[2]?.toLowerCase();
@@ -294,23 +311,27 @@ function locationParts(value: string) {
   }
   const region = canonical((parts[1] ?? "").replace(/\s+\d{5}(?:-\d{4})?$/, ""));
   const codes = country === "India" ? INDIA_REGIONS : country === "Canada" ? CANADA_REGIONS : US_STATES;
-  return { city: cityOf(parts[0] ?? ""), country, region: codes[region] ?? (country ? null : INDIA_REGIONS[region] ?? CANADA_REGIONS[region]) ?? region };
+  const cityLabel = parts[0] ?? "";
+  return { cityLabel, city: cityOf(cityLabel), country, region: codes[region] ?? (country ? null : INDIA_REGIONS[region] ?? CANADA_REGIONS[region]) ?? region };
 }
 
-/** Match an actual city label. Missing state data can select one city, but cannot break a tie between two. */
+export const locationSearch = (answer: string) => locationParts(answer).cityLabel;
+
+/** Match an actual city label. Equivalent city and region results keep the dropdown's order. */
 export function locationOption(answer: string, options: FieldOption[]) {
   const wanted = locationParts(answer);
+  const cities = options.map((option) => ({ option, ...locationParts(option.label) })).filter(({ city, country }) =>
+    city === wanted.city && (!wanted.country || !country || country === wanted.country));
+  const regionMatches = wanted.region ? cities.filter(({ region }) => region === wanted.region) : [];
+  if (regionMatches.length) {
+    const countries = new Set(regionMatches.map(({ country }) => country).filter(Boolean));
+    return { id: countries.size > 1 ? null : regionMatches[0]!.option.id, reason: LOCATION_AMBIGUOUS };
+  }
   const exact = options.filter(({ label }) => canonical(label) === canonical(answer));
   if (exact.length) return { id: only(exact), reason: LOCATION_AMBIGUOUS };
   const country = countryFor(answer, options);
   if (country) return { id: country, reason: LOCATION_NOT_FOUND };
-  const cities = options.filter(({ label }) => {
-    const found = locationParts(label);
-    return found.city === wanted.city && (!wanted.country || !found.country || wanted.country === found.country);
-  });
-  const sameRegion = wanted.region ? cities.filter(({ label }) => locationParts(label).region === wanted.region) : cities;
-  const cityOnly = cities.filter(({ label }) => !locationParts(label).region);
-  const matching = sameRegion.length ? sameRegion : cityOnly;
+  const matching = (wanted.region ? cities.filter(({ region }) => !region) : cities).map(({ option }) => option);
   return { id: only(matching), reason: matching.length > 1 ? LOCATION_AMBIGUOUS : LOCATION_NOT_FOUND };
 }
 

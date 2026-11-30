@@ -175,6 +175,7 @@ it("moves between Saved and Applied the way the website's tabs do", async () => 
 it("shows only the linked job on a connected tab: no list, no tabs, no accordion", async () => {
   connectTab();
   await mount();
+  expect(document.querySelector("[data-slot='panel-view']")?.classList.contains("overflow-clip")).toBe(true);
   expect(document.querySelector("#autofill-title")?.textContent).toBe("Java Developer");
   expect(document.querySelector("[role='tablist']:not([data-slot='job-views'])")).toBeNull();
   expect(document.querySelector("[data-slot='job']")).toBeNull();
@@ -183,6 +184,7 @@ it("shows only the linked job on a connected tab: no list, no tabs, no accordion
 
 it("shows the list and tabs when no job is linked", async () => {
   await mount();
+  expect(document.querySelector("[data-slot='panel-view']")?.classList.contains("overflow-y-auto")).toBe(true);
   expect(document.querySelector("[data-slot='autofill']")).toBeNull();
   expect(document.querySelector("[role='tablist']")).not.toBeNull();
   expect(jobCards()).toHaveLength(1);

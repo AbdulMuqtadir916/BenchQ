@@ -1,7 +1,7 @@
 import type { Application } from "../api";
-import { ICON_BUTTON_QUIET, MOTION } from "../ui";
+import { button, MOTION } from "../ui";
 import { CompanyLogo } from "./CompanyLogo";
-import { INFO_ICON, PIN_ICON } from "./icons";
+import { CHEVRON_DOWN_ICON } from "./icons";
 import type { JobSummary } from "./types";
 
 type JobCardProps = {
@@ -12,19 +12,15 @@ type JobCardProps = {
   onDisconnect: () => void;
   /** Opens the job's own page, with everything else about it (`JobDetails`). */
   onDetails?: () => void;
-  /** Once the form is filled: the title and the candidate only, so the fields have the room. */
 };
 
-/** The linked job as the design's bar: the title, whose job it is (in small capitals) and where, with the details a
- * press away and the red Disconnect pill. Everything else about the job is on its details page. */
 const BAR =
-  "flex flex-none items-center gap-3 rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-surface-2)] px-3 py-2.5";
+  "flex min-w-0 flex-none flex-wrap items-center gap-x-3 gap-y-2 rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-surface-2)] px-3 py-2.5";
 const TITLE =
   "truncate text-caption font-[700] leading-snug text-[var(--color-text)]";
 const WHO =
   "truncate text-caption font-[600] tracking-wide text-[var(--color-text-2)]";
-const WHERE =
-  "mt-0.5 flex min-w-0 items-center gap-1 text-caption text-[var(--color-text-3)] [&_svg]:size-3 [&_svg]:flex-none";
+const COMPANY = "mt-0.5 truncate text-caption text-[var(--color-text-3)]";
 /** The design mock's red Disconnect pill: small, and unmistakably the way out. */
 const DISCONNECT = `flex-none rounded-[var(--radius-md)] border border-[color-mix(in_srgb,var(--color-danger-fg)_25%,transparent)] bg-[var(--color-danger-bg)] px-2 py-1 text-caption font-[700] text-[var(--color-danger-fg)] transition-[border-color] ${MOTION} hover:border-[var(--color-danger-fg)]`;
 
@@ -36,48 +32,38 @@ export default function JobCard({
   onDetails,
 }: JobCardProps) {
   const title = job.title || details?.title || "Untitled role";
-  const location = details?.location || "Location not listed";
+  const company = job.company || details?.company || "";
   return (
     <div data-slot="job-card" className={BAR}>
-      <CompanyLogo
-        url={details?.logoUrl}
-        company={job.company || title}
-        size="md"
-      />
-      <div className="min-w-0 flex-1">
-        <h2 id="autofill-title" className={TITLE} title={title}>
-          {title}
-        </h2>
-        <p data-slot="job-card-candidate" className={WHO} title={candidateName}>
-          {candidateName}
-        </p>
-
-        <p data-slot="job-card-location" className={WHERE} title={location}>
-          {PIN_ICON}
-          <span className="truncate">{location}</span>
-        </p>
+      <div className="flex min-w-0 grow basis-40 items-center gap-3">
+        <CompanyLogo url={details?.logoUrl} company={company || title} size="md" />
+        <div className="min-w-0 flex-1">
+          <h2 id="autofill-title" className={TITLE} title={title}>{title}</h2>
+          <p data-slot="job-card-candidate" className={WHO} title={candidateName}>{candidateName}</p>
+          {company && <p data-slot="job-card-company" className={COMPANY} title={company}>{company}</p>}
+        </div>
       </div>
-      {onDetails && (
+      <div data-slot="job-card-actions" className="ml-auto flex flex-none items-center gap-2 whitespace-nowrap">
+        {onDetails && (
+          <button
+            type="button"
+            data-slot="job-details-open"
+            className={`${button("secondary", "compact")} [&_svg]:-rotate-90`}
+            onClick={onDetails}
+          >
+            Job details{CHEVRON_DOWN_ICON}
+          </button>
+        )}
         <button
           type="button"
-          data-slot="job-details-open"
-          className={ICON_BUTTON_QUIET}
-          aria-label="Job details"
-          title="Job details"
-          onClick={onDetails}
+          className={DISCONNECT}
+          onClick={onDisconnect}
+          aria-label="Disconnect this tab from the job"
+          title="Disconnect this tab"
         >
-          {INFO_ICON}
+          Disconnect
         </button>
-      )}
-      <button
-        type="button"
-        className={DISCONNECT}
-        onClick={onDisconnect}
-        aria-label="Disconnect this tab from the job"
-        title="Disconnect this tab"
-      >
-        Disconnect
-      </button>
+      </div>
     </div>
   );
 }

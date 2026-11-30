@@ -1,7 +1,7 @@
 import type { EngineFieldType } from "../engine/field-types";
 import { callingCodeIn, callingCodeOf, countryNamed, isKnownRegion } from "./countries";
 import { minimumYears } from "./match";
-import { isUsState, usStateCode, withStateComma } from "./options";
+import { isUsState, usStateCode, withStateComma, withUsLocationSeparators } from "./options";
 import { canonical, normalize } from "./text";
 import type { BankEntry, ScannedField } from "./types";
 
@@ -64,7 +64,7 @@ const DAYS_IN: Record<string, number> = { day: 1, week: 7, month: 30 };
 const withoutPostal = (part: string) => part.replace(POSTAL, "").trim();
 
 /** A place without its note, and with the comma a US state was written without: "Dallas TX" is "Dallas, TX". */
-const withoutNotes = (text: string) => withStateComma(text.replace(ASIDE, " ").replace(/\s+/g, " ").trim());
+const withoutNotes = (text: string) => withStateComma(withUsLocationSeparators(text.trim()).replace(ASIDE, " ").replace(/\s+/g, " ").trim());
 
 /** A place without its postal code, which has a field of its own, or a note: "Columbus, OH 43215" is "Columbus, OH". */
 const placeWithoutPostal = (place: string) => withoutNotes(place).split(",").map((part) => withoutPostal(part.trim())).filter(Boolean).join(", ");

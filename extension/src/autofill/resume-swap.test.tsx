@@ -24,7 +24,7 @@ class TestTransfer {
   items = { add: (file: File) => { this.files.push(file); } };
 }
 
-it("picks a new résumé, restores the site's upload, and replaces the attached file without changing other answers", async () => {
+it("replaces both document chips through restored uploads and preserves the picked résumé across panel remounts", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("DataTransfer", TestTransfer);
@@ -61,14 +61,19 @@ it("picks a new résumé, restores the site's upload, and replaces the attached 
   const panel = document.createElement("div");
   const shadow = panel.attachShadow({ mode: "closed" });
   const form = document.createElement("form");
-  form.innerHTML = '<label for="first_name">First Name</label><input id="first_name" value="Jane"><label for="email">Email</label><input id="email" type="email"><div role="group" class="file-upload" aria-labelledby="upload-label-resume"><div id="upload-label-resume">Resume/CV*</div><div id="resume-box" class="file-upload__wrapper"></div></div><div id="cover-letter">unrelated.pdf</div>';
+  form.innerHTML = '<label for="first_name">First Name</label><input id="first_name" value="Jane"><label for="email">Email</label><input id="email" type="email">';
+  for (const [id, label] of [["resume", "Resume/CV*"], ["cover_letter", "Cover Letter"]]) {
+    form.insertAdjacentHTML("beforeend", `<div role="group" class="file-upload" aria-labelledby="upload-label-${id}"><div id="upload-label-${id}">${label}</div><div id="${id}-box" class="file-upload__wrapper"></div></div>`);
+  }
+  form.insertAdjacentHTML("beforeend", '<div id="other-file">unrelated.pdf</div>');
   document.body.append(panel, form);
   let root = createRoot(shadow);
-  const box = form.querySelector("#resume-box")!;
+  const resumeBox = form.querySelector("#resume-box")!;
+  const coverLetterBox = form.querySelector("#cover_letter-box")!;
   const uploads: File[] = [];
   const removed: string[] = [];
-  const showInput = () => {
-    box.innerHTML = '<div><div><button type="button" aria-label="Attach résumé">Attach</button><label for="resume">Attach</label><input id="resume" type="file" accept=".pdf" required></div></div>';
+  const showInput = (box: Element, id: string) => {
+    box.innerHTML = `<div><div><button type="button" aria-label="Attach">Attach</button><label for="${id}">Attach</label><input id="${id}" type="file" accept=".pdf"></div></div>`;
     const input = box.querySelector("input")!;
     let fileList: File[] = [];
     Object.defineProperty(input, "files", { get: () => fileList, set: (files: File[]) => { fileList = files; } });
@@ -80,11 +85,16 @@ it("picks a new résumé, restores the site's upload, and replaces the attached 
       setTimeout(() => {
         box.innerHTML = '<div class="file-upload__filename"><svg aria-hidden="true"></svg><span></span><button type="button" aria-label="Remove file"><svg aria-hidden="true"></svg></button></div>';
         box.querySelector(".file-upload__filename span")!.textContent = file.name;
-        box.querySelector("button")!.addEventListener("click", () => { removed.push(file.name); showInput(); });
+        box.querySelector("button")!.addEventListener("click", () => {
+          removed.push(file.name);
+          box.replaceChildren();
+          setTimeout(() => showInput(box, id), 1_100);
+        });
       }, 4_200);
     });
   };
-  showInput();
+  showInput(resumeBox, "resume");
+  showInput(coverLetterBox, "cover_letter");
 
   const noop = () => {};
   const view = <AutofillPanel connection={connection} firmId="firm" candidateName="Jane Example"
@@ -95,12 +105,20 @@ it("picks a new résumé, restores the site's upload, and replaces the attached 
     expect(button, selector).not.toBeNull();
     button!.click();
   });
+  const pickLetter = async (name: string) => {
+    const input = shadow.querySelector<HTMLInputElement>("[data-slot='cover-letter-input']")!;
+    Object.defineProperty(input, "files", { value: [new File(["%PDF-1.7"], name)], configurable: true });
+    await act(async () => { input.dispatchEvent(new Event("change", { bubbles: true })); });
+    await advance(100);
+  };
   try {
     await act(async () => { root.render(view); });
     await advance(100);
+    await pickLetter("First cover letter.pdf");
     await click("[data-slot='autofill-run']");
-    await advance(10_000);
-    expect(box.textContent).toContain("Jane Example - Senior Analyst.pdf");
+    await advance(16_000);
+    expect(resumeBox.textContent).toContain("Jane Example - Senior Analyst.pdf");
+    expect(coverLetterBox.textContent).toContain("First cover letter.pdf");
     await click("[data-slot='fields-fold']");
     await click("[data-slot='resume-select']");
     const next = [...shadow.querySelectorAll<HTMLButtonElement>("[data-slot='resume-option']")].find(({ textContent }) => textContent?.includes("Analytics Engineer"))!;
@@ -108,10 +126,20 @@ it("picks a new résumé, restores the site's upload, and replaces the attached 
     await advance(100);
     await advance(10_000);
     expect(removed).toEqual(["Jane Example - Senior Analyst.pdf"]);
-    expect(uploads.map(({ name }) => name)).toEqual(["Jane Example - Senior Analyst.pdf", "Jane Example - Analytics Engineer.pdf"]);
-    expect(box.textContent).toContain("Jane Example - Analytics Engineer.pdf");
+    expect(uploads.map(({ name }) => name)).toEqual(["Jane Example - Senior Analyst.pdf", "First cover letter.pdf", "Jane Example - Analytics Engineer.pdf"]);
+    expect(resumeBox.textContent).toContain("Jane Example - Analytics Engineer.pdf");
     expect(form.querySelector<HTMLInputElement>("#first_name")?.value).toBe("Jane");
-    expect(form.querySelector("#cover-letter")?.textContent).toBe("unrelated.pdf");
+    expect(form.querySelector("#other-file")?.textContent).toBe("unrelated.pdf");
+    expect(form.querySelector<HTMLInputElement>("#email")?.value).toBe("new@example.test");
+
+    await pickLetter("Wrong format.docx");
+    await advance(10_000);
+    expect(coverLetterBox.textContent).toContain("First cover letter.pdf");
+    expect(removed).toHaveLength(1);
+    await pickLetter("New cover letter.pdf");
+    await advance(10_000);
+    expect(coverLetterBox.textContent).toContain("New cover letter.pdf");
+    expect(removed).toEqual(["Jane Example - Senior Analyst.pdf", "First cover letter.pdf"]);
     expect(form.querySelector<HTMLInputElement>("#email")?.value).toBe("new@example.test");
 
     await act(async () => { root.unmount(); });
@@ -121,7 +149,7 @@ it("picks a new résumé, restores the site's upload, and replaces the attached 
     await advance(1_000);
     expect(shadow.querySelector("[data-slot='resume-picked']")?.textContent).toBe("Analytics Engineer");
     expect(shadow.querySelector("[data-slot='autofill-run']")).toBeNull();
-    expect(uploads).toHaveLength(2);
+    expect(uploads).toHaveLength(4);
   } finally {
     await act(async () => { root.unmount(); });
     panel.remove();

@@ -3,7 +3,7 @@ import type { ChoiceList, ChoiceRequest, FieldTarget, FieldWrite, FillRequest, F
 import { clearList, closeList, isMultiple, openList, pickOption, searchList } from "./choice";
 import { fireEvents, pause, setText, focusArrives, typesOnlyWithFocus, typeOnAdp } from "./events";
 import { ariaChecked, collapse, isAriaChoice, isOn, isVisible, textOf, uploadBoxes } from "./labels";
-import { availableOption, readCurrent, type Entry, type Registry } from "./scan";
+import { availableOption, currentAttachment, readCurrent, type Entry, type Registry } from "./scan";
 
 const SETTLE_MS = 80;
 /** How long a site may take to show a file it took (sending it to its server first), looked at this often. */
@@ -430,6 +430,7 @@ export function createFiller(registry: () => Registry | null, canWrite: (context
   return {
     async fill({ scanId, fieldId, write, current, runId, context }: FillRequest): Promise<FillResult> {
       const entry = liveEntry(scanId, fieldId);
+      if (entry?.attachment) return STALE;
       if (!entry) return STALE;
       const present = readCurrent(entry);
       if (present !== current) return { status: "changed", current: present };
@@ -598,6 +599,34 @@ export function createFiller(registry: () => Registry | null, canWrite: (context
       }
       filled = filled.filter(item => !matching.includes(item));
       return true;
+    },
+
+    async removeAttachment({ scanId, fieldId, name }: FieldTarget & { name: string }): Promise<boolean> {
+      const entry = liveEntry(scanId, fieldId);
+      const input = entry?.controls[0];
+      if (entry && input instanceof HTMLInputElement && input.type === "file") {
+        if (input.files?.length !== 1 || input.files[0]?.name !== name) return false;
+        input.value = "";
+        fireEvents(input);
+        await pause(SETTLE_MS);
+        return input.isConnected && readCurrent(entry) === "";
+      }
+      const filename = entry && currentAttachment(entry, name);
+      if (!entry || !filename) return false;
+      const control = entry.controls[0]!;
+      const form = control instanceof HTMLButtonElement ? control.form : null;
+      const preventSubmit = (event: Event) => event.preventDefault();
+      form?.addEventListener("submit", preventSubmit, true);
+      try {
+        control.click();
+      } finally {
+        form?.removeEventListener("submit", preventSubmit, true);
+      }
+      for (let waited = 0; waited < FILE_WAIT_MS; waited += FILE_STEP_MS) {
+        if (!filename.isConnected || !isVisible(filename) || readCurrent(entry) !== name) return true;
+        await pause(FILE_STEP_MS);
+      }
+      return false;
     },
 
     /** Takes back BenchQ's fills of one field, as Undo would, while it still holds what BenchQ last put there: another

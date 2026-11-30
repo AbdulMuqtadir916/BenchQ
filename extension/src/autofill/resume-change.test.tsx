@@ -148,10 +148,19 @@ describe("changing the résumé where the page shows the file it took", () => {
     await act(async () => { if (slot("fields-fold")?.getAttribute("aria-expanded") === "true") slot("fields-fold")!.click(); });
     await act(async () => { slot("resume-select")!.click(); });
     await act(async () => { host.querySelectorAll<HTMLButtonElement>("[data-slot='resume-option']")[1]!.click(); });
+    expect(slot("fields-status")?.textContent).toBe("Updating résumé…");
+    expect(slot("fields-fold")?.getAttribute("aria-expanded")).toBe("false");
     await advance(100);
-    expect(slot("autofill-step")!.textContent).toBe("Taking the old resume's file off…");
+    expect(slot("fields-status")?.textContent).toBe("Replacing résumé…");
+    for (let look = 0; look < 80 && !slot("fields-status")?.textContent?.startsWith("Autofilling"); look += 1) {
+      await advance(100);
+    }
+    expect(slot("fields-status")?.textContent).toMatch(/^Autofilling/);
+    expect(slot("fields-fold")?.getAttribute("aria-expanded")).toBe("true");
+    expect(slot("run")).not.toBeNull();
     await runFor(8);
     expect(slot("autofill-step")).toBeNull();
+    expect(slot("fields-fold")?.getAttribute("aria-expanded")).toBe("true");
     expect(removeFileOnPage).toHaveBeenCalledWith(7, "Priya - Java Developer.pdf");
     expect(onPage).toEqual({ r: "Priya - Data Engineer.pdf", a: "two@example.test", b: "" });
   });

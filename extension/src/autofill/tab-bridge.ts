@@ -68,7 +68,9 @@ export async function scanTab(tabId: number): Promise<TabScan> {
   await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, files: [PAGE_SCRIPT] });
   const scans = await inFrames<FrameScan>({ tabId, allFrames: true }, "scan", []);
   return {
-    fields: scans.flatMap(({ frameId, result }) => result.fields.map((field) => ({ ...field, frameId, pageUrl: result.url }))),
+    fields: scans.flatMap(({ frameId, result }) => result.fields.map((field) => ({
+      ...field, frameId, pageUrl: result.url, ...(field.isAttachmentChip ? { isGone: true } : {}),
+    }))),
     scanIds: new Map(scans.map(({ frameId, result }) => [frameId, result.scanId])),
     signals: scans.find(({ result }) => result.signals)?.result.signals ?? null,
     ...await unreadable(tabId, scans),
@@ -262,6 +264,11 @@ export async function takeBackField(tabId: number, frameId: number, target: Fiel
 export async function removeFileOnPage(tabId: number, name: string): Promise<boolean> {
   const answers = await inFrames<boolean>({ tabId, allFrames: true }, "removeFile", [name]);
   return answers.some(({ result }) => result);
+}
+
+export async function removeDetectedAttachment(tabId: number, frameId: number, target: FieldTarget & { name: string }): Promise<boolean> {
+  const [answer] = await inFrames<boolean>({ tabId, frameIds: [frameId] }, "removeAttachment", [target]);
+  return answer?.result ?? false;
 }
 
 /** Whether any frame shows a chip naming `name`: the file the site took, in place of its upload (07 Q53). */

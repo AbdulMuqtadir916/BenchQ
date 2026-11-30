@@ -5,14 +5,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getResumeAnswers, getResumeFile, saveResumeAnswers } from "../api";
 import { fakeChrome, type FakeChrome } from "../test/fake-chrome";
 import { confirmationKey } from "./job-check";
-import { fileShownOnPage, fillChoice, fillField, flaggedFields, focusField, readTab, rejectedFields, removeFileOnPage, scanTab, takeBackField, undoCount, undoFills, type TabScan } from "./tab-bridge";
+import { fileShownOnPage, fillChoice, fillField, flaggedFields, focusField, readTab, rejectedFields, removeDetectedAttachment, removeFileOnPage, scanTab, takeBackField, undoCount, undoFills, type TabScan } from "./tab-bridge";
 import type { AppliedForm, Connection, FieldKind, FillResult, PageSignals, ResumeFile, TabField } from "./types";
 import { forgetOpenTabs, forgetTabs, useAutofill } from "./use-autofill";
 
 vi.mock("../api", async (actual) => ({ ...await actual<typeof import("../api")>(), getResumeAnswers: vi.fn(), getResumeFile: vi.fn(), saveResumeAnswers: vi.fn() }));
 vi.mock("./tab-bridge", () => ({
   scanTab: vi.fn(), readTab: vi.fn(), fillField: vi.fn(), fillChoice: vi.fn(), rejectedFields: vi.fn(), flaggedFields: vi.fn(), focusField: vi.fn(),
-  undoFills: vi.fn(), undoCount: vi.fn(), takeBackField: vi.fn(), removeFileOnPage: vi.fn(), fileShownOnPage: vi.fn(),
+  undoFills: vi.fn(), undoCount: vi.fn(), takeBackField: vi.fn(), removeDetectedAttachment: vi.fn(), removeFileOnPage: vi.fn(), fileShownOnPage: vi.fn(),
 }));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -51,9 +51,9 @@ const report = (state: ReturnType<typeof useAutofill>) => { hook = state; };
 /** A résumé id that stands for "the panel is still loading the résumés". */
 const LOADING = "loading";
 
-function Harness({ value, resumeId = "res-1", isHeld = false, pickedFile = null }: { value: Connection; resumeId?: string | null; isHeld?: boolean; pickedFile?: ResumeFile | null }) {
+function Harness({ value, resumeId = "res-1", isHeld = false, pickedFile = null, coverLetterFile = null }: { value: Connection; resumeId?: string | null; isHeld?: boolean; pickedFile?: ResumeFile | null; coverLetterFile?: ResumeFile | null }) {
   const state = useAutofill({
-    connection: value, firmId: "firm-1", resumeId: resumeId === LOADING ? undefined : resumeId, fileName: "Priya Shah - Java Developer", pickedFile, onSessionExpired, onAccessLost, isHeld,
+    connection: value, firmId: "firm-1", resumeId: resumeId === LOADING ? undefined : resumeId, fileName: "Priya Shah - Java Developer", pickedFile, coverLetterFile, onSessionExpired, onAccessLost, isHeld,
   });
   useEffect(() => report(state));
   return null;
@@ -105,6 +105,73 @@ describe("the résumé's file for the form (docs/02 §8.2)", () => {
   const DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
   const upload = (id = "r", accept = "") => ({ ...field(id, "Resume/CV", "file"), accept });
   const uploadRow = () => hook.rows!.find(({ field: { id } }) => id === "r");
+
+  it.each([false, true])("replaces a pre-existing résumé only after a pick (hidden upload: %s)", async (hidden) => {
+    const old = { ...upload(), current: "old.pdf", ...(hidden ? { isGone: true, isAttachmentChip: true } : {}) };
+    const other = { ...field("cl", "Cover Letter", "file", "keep.pdf"), isGone: true, isAttachmentChip: true };
+    const original = page([old, other], onSite);
+    vi.mocked(scanTab).mockResolvedValue(original);
+    vi.mocked(getResumeFile).mockResolvedValue({ mimeType: "application/pdf", data: "JVBERi0=", source: "uploaded" });
+    await mount();
+    await run(() => hook.autofill());
+    expect(fillField).not.toHaveBeenCalled();
+    expect(removeDetectedAttachment).not.toHaveBeenCalled();
+    vi.mocked(removeDetectedAttachment).mockImplementation(async () => {
+      vi.mocked(scanTab).mockResolvedValue(page([upload(), other], onSite));
+      return true;
+    });
+    await run(() => hook.autofill(undefined, "resume"));
+    if (hidden) expect(removeDetectedAttachment).toHaveBeenCalledExactlyOnceWith(7, 0, { scanId: 1, fieldId: "r", name: "old.pdf" });
+    else expect(removeDetectedAttachment).not.toHaveBeenCalled();
+    expect(fillField).toHaveBeenCalledExactlyOnceWith(7, 0, expect.objectContaining({
+      fieldId: "r", current: hidden ? "" : "old.pdf", write: expect.objectContaining({ type: "file", name: "Priya Shah - Java Developer.pdf" }),
+    }));
+  });
+
+  it("replaces a hidden cover letter without touching the résumé with the same filename", async () => {
+    const resume = { ...upload(), current: "old.pdf", isGone: true, isAttachmentChip: true };
+    const letter = field("cl", "Cover Letter", "file");
+    vi.mocked(scanTab).mockResolvedValue(page([resume, { ...letter, current: "old.pdf", isGone: true, isAttachmentChip: true }], onSite));
+    await mount();
+    const file: ResumeFile = { mimeType: "application/pdf", data: "JVBERi0=", source: "picked", name: "new.pdf" };
+    await act(async () => { root.render(<Harness value={connection} coverLetterFile={file} />); });
+    await wait(5);
+    vi.mocked(removeDetectedAttachment).mockImplementation(async () => {
+      vi.mocked(scanTab).mockResolvedValue(page([resume, letter], onSite));
+      return true;
+    });
+    await run(() => hook.autofill("cover-letter", "cover-letter"));
+    expect(removeDetectedAttachment).toHaveBeenCalledExactlyOnceWith(7, 0, { scanId: 1, fieldId: "cl", name: "old.pdf" });
+    expect(fillField).toHaveBeenCalledExactlyOnceWith(7, 0, expect.objectContaining({
+      fieldId: "cl", write: expect.objectContaining({ type: "file", name: "new.pdf" }),
+    }));
+  });
+
+  it("removes the original cover-letter chip after a replacement could not be applied", async () => {
+    const resume = { ...upload(), current: "old.pdf", isGone: true, isAttachmentChip: true };
+    const letter = field("cl", "Cover Letter", "file");
+    const original = { ...letter, current: "old.pdf", isGone: true, isAttachmentChip: true };
+    vi.mocked(scanTab).mockResolvedValue(page([resume, original], onSite));
+    await mount();
+    const file: ResumeFile = { mimeType: "application/pdf", data: "JVBERi0=", source: "picked", name: "new.pdf" };
+    await act(async () => { root.render(<Harness value={connection} coverLetterFile={file} />); });
+    await wait(5);
+    vi.mocked(removeDetectedAttachment).mockResolvedValueOnce(false);
+    await run(() => hook.autofill("cover-letter", "cover-letter"));
+    expect(fillField).not.toHaveBeenCalled();
+    vi.mocked(removeDetectedAttachment).mockImplementationOnce(async () => {
+      vi.mocked(scanTab).mockResolvedValue(page([resume, letter], onSite));
+      return true;
+    });
+    await run(async () => { await hook.removeCoverLetter(); });
+    expect(vi.mocked(removeDetectedAttachment).mock.calls).toEqual([
+      [7, 0, { scanId: 1, fieldId: "cl", name: "old.pdf" }],
+      [7, 0, { scanId: 1, fieldId: "cl", name: "old.pdf" }],
+    ]);
+    expect(hook.rows?.find(({ field }) => field.id === "cl")?.field.current).toBe("");
+    expect(hook.rows?.find(({ field }) => field.id === "r")?.field.current).toBe("old.pdf");
+    expect(fillField).not.toHaveBeenCalled();
+  });
 
   it("asks for Word when the form's résumé upload takes only Word (Q3)", async () => {
     vi.mocked(getResumeFile).mockImplementation(async (_firm, _candidate, _resume, format) => (format === "docx"
@@ -421,12 +488,13 @@ describe("autofill", () => {
     expect(fillField).toHaveBeenCalledTimes(2);
   });
 
-  it("uses the dropdown path for a custom dropdown, searching on the city alone", async () => {
-    vi.mocked(getResumeAnswers).mockResolvedValue([custom("Current location", "Phoenix, AZ")]);
+  it.each([["Phoenix, AZ", "Phoenix, AZ"], ["Phoenix AZ 85001", "Phoenix, AZ"], ["Phoenix (Arizona)", "Phoenix, Arizona"]])(
+    "searches on the city alone for %s", async (location, answer) => {
+    vi.mocked(getResumeAnswers).mockResolvedValue([custom("Current location", location)]);
     vi.mocked(scanTab).mockResolvedValue(page([field("a", "Location (City)", "combobox")]));
     await mount();
     await run(() => hook.autofill());
-    expect(fillChoice).toHaveBeenCalledWith(7, 0, { scanId: 1, fieldId: "a", current: "", search: "Phoenix", location: true }, "Phoenix, AZ", undefined, expect.any(Function));
+    expect(fillChoice).toHaveBeenCalledWith(7, 0, { scanId: 1, fieldId: "a", current: "", search: "Phoenix", location: true }, answer, undefined, expect.any(Function));
     expect(fillField).not.toHaveBeenCalled();
   });
 
@@ -1562,7 +1630,7 @@ describe("picking another résumé (07 Q24)", () => {
     const next = { ...connection, applicationId: "app-2", job: { ...connection.job, source: "indeed" } };
     await act(async () => { root.render(<Harness value={next} resumeId="res-1" />); });
     await wait(5);
-    expect(hook.reviewedFor).toEqual({ applicationId: "app-2", candidateId: "cand-1", resumeId: "res-1", fileId: null });
+    expect(hook.reviewedFor).toEqual({ applicationId: "app-2", candidateId: "cand-1", resumeId: "res-1", fileId: null, letterFileId: null });
     expect(hook.rows![0]).toMatchObject({ status: "ready", proposed: "Indeed" });
     expect(hook.fillCount).toBe(1);
   });

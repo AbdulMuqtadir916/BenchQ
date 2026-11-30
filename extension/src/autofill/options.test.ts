@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { locationOption, optionFor, pickOneReason, polarity, withStateComma } from "./options";
+import { locationOption, locationSearch, optionFor, pickOneReason, polarity, US_STATES, withStateComma } from "./options";
 
 it("matches abbreviated regions and uniquely named cities without choosing between distinct cities", () => {
   const places = [{ id: "tx", label: "Dallas, Texas, United States" }, { id: "or", label: "Dallas, OR, USA" }];
@@ -14,6 +14,31 @@ it("matches abbreviated regions and uniquely named cities without choosing betwe
 import type { FieldOption } from "./types";
 
 const options = (...labels: string[]): FieldOption[] => labels.map((label, index) => ({ id: `o${index}`, label }));
+
+it("picks the first Baltimore option with the saved state, including equivalent abbreviations", () => {
+  const places = options("Baltimore, Ohio, United States", "Baltimore, MD, USA", "Baltimore, Maryland", "Baltimore, Maryland, United States");
+  expect(locationOption("Baltimore,Maryland", places).id).toBe("o1");
+  expect(locationOption("Baltimore, Maryland, US", places).id).toBe("o1");
+  expect(locationOption("Baltimore", places).id).toBeNull();
+  expect(locationOption("Baltimore, Maryland", options("Baltimore, Maryland, USA", "Baltimore, Maryland, Canada")).id).toBeNull();
+});
+
+it.each(Object.entries(US_STATES))("takes the first verified city match for %s (%s)", (code, region) => {
+  const other = code === "or" ? "IL" : "OR";
+  expect(locationOption(`Springfield,${region}`, options(`Springfield, ${other}`, `Springfield, ${code.toUpperCase()}, USA`, `Springfield, ${region}`)).id).toBe("o1");
+});
+
+it.each([
+  ["Seattle WA USA", "Seattle, Washington, United States", "Seattle"],
+  ["Los Angeles (CA)", "Los Angeles, California, U.S.", "Los Angeles"],
+  ["St. Louis – Missouri", "Saint Louis, MO", "St. Louis"],
+  ["Miami, FL, 33101, USA", "Miami Florida", "Miami"],
+  ["Boston MA 02108-1234", "Boston, Massachusetts", "Boston"],
+  ["Washington District of Columbia", "Washington, DC, US", "Washington"],
+])("matches %s and searches with its city", (saved, label, city) => {
+  expect(locationOption(saved, options(label)).id).toBe("o0");
+  expect(locationSearch(saved)).toBe(city);
+});
 
 describe("polarity", () => {
   it.each(["Yes", "yes", "Y", "true", "Yes.", "Yes, I am authorized", "Yes - on my H1B", "Yes (H1B)", "Yes I am", "I am authorized", "I do"])(

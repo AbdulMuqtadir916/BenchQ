@@ -41,6 +41,8 @@ export type ScannedField = {
   inAccountForm: boolean;
   /** An upload's `accept` list as the page wrote it (`.pdf,.docx`); empty takes any file. Uploads only. */
   accept?: string;
+  /** The site shows a pre-existing file and a scoped remove control in place of the input. */
+  isAttachmentChip?: boolean;
   /** The same control keeps this id across scans of one page load, so what the panel remembers about it stays with it
    * when fields come or go above it. */
   stableId?: string;
@@ -141,6 +143,7 @@ export type PageApi = {
   takeBack(target: FieldTarget): Promise<boolean>;
   showsFile(name: string): boolean;
   removeFile(name: string): Promise<boolean>;
+  removeAttachment(target: FieldTarget & { name: string }): Promise<boolean>;
   undo(): Promise<UndoResult>;
   undoCount(): number;
 };
