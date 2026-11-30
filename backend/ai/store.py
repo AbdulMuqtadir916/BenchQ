@@ -40,7 +40,7 @@ def latest_version(db, preset_id) -> AiPresetVersion | None:
 
 
 def version_in_use(db, preset: AiPreset) -> AiPresetVersion | None:
-    """The version the preset runs (`current_version`, 0033): the one last saved or chosen."""
+    """The version the preset runs (`current_version`, 0036): the one last saved or chosen."""
     row = (db.query(AiPresetVersion).filter(AiPresetVersion.preset_id == preset.id,
                                             AiPresetVersion.version == preset.current_version).first())
     return row or latest_version(db, preset.id)

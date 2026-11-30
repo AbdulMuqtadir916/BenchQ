@@ -15,7 +15,7 @@ from backend.inbox.decider import config_identity
 from backend.models.ai_presets import AiModel, AiProvider
 from backend.models.candidates import ResumeParse
 from backend.models.db import LlmCallLog, utcnow
-from backend.models.tenancy import LedgerEntry
+from backend.models.tenancy import ActivityEntry
 from backend.tests.ai_support import edit_active, set_up_ai
 from backend.tests.auth_support import make_user
 from backend.tests.test_migration_0002 import scratch_db  # noqa: F401  (the fixture)
@@ -78,7 +78,7 @@ def test_the_key_is_encrypted_and_never_comes_back(api_client, test_db, ai):
     row = test_db.get(AiProvider, 1)
     assert b"sk-real-secret" not in bytes(row.api_key_encrypted) and store.shared_key(test_db) == "sk-real-secret-9876"
     assert len(ai["models"]) == len(PRESET_MODULES)
-    entry = test_db.query(LedgerEntry).filter(LedgerEntry.entity_type == "ai_provider").one()
+    entry = test_db.query(ActivityEntry).filter(ActivityEntry.entity_type == "ai_provider").one()
     assert entry.firm_id is None and "sk-real" not in entry.summary
 
 
@@ -182,7 +182,7 @@ def test_an_edit_saved_while_activation_tests_is_never_made_active(api_client, t
         latest = store.latest_version(test_db, uuid.UUID(second["id"]))
         test_db.add(AiPresetVersion(preset_id=latest.preset_id, version=latest.version + 1, model_id=latest.model_id,
                                     effort=latest.effort, prompts={"prompt": "Untested {target_role}"}))
-        # As an edit does (0033): the version it saves becomes the one in use.
+        # As an edit does (0036): the version it saves becomes the one in use.
         test_db.query(AiPreset).filter(AiPreset.id == latest.preset_id).update({"current_version": latest.version + 1})
         test_db.commit()
         return await passing(key, module, model, effort, prompts)
@@ -467,7 +467,7 @@ def test_choosing_an_older_version_runs_it_and_saves_no_new_version(api_client, 
     test_db.expire_all()
     cfg = ai_config("search_titles", db=test_db)
     assert cfg.preset_version == 1 and cfg.prompts["prompt"] == first_prompt                         # runs use v1
-    entry = test_db.query(LedgerEntry).filter(LedgerEntry.summary.like("Switched%")).one()
+    entry = test_db.query(ActivityEntry).filter(ActivityEntry.summary.like("Switched%")).one()
     assert entry.summary.endswith("to v1")
 
 
@@ -486,7 +486,7 @@ def test_choosing_the_version_in_use_changes_nothing_and_an_unknown_one_is_not_f
     active = next(p for p in _module(_setup(api_client), "search_titles")["presets"] if p["is_active"])
     url = f"/api/admin/ai/presets/{active['id']}"
     assert api_client.post(f"{url}/use-version", json={"version": 1}).status_code == 200
-    assert test_db.query(LedgerEntry).filter(LedgerEntry.summary.like("Switched%")).count() == 0
+    assert test_db.query(ActivityEntry).filter(ActivityEntry.summary.like("Switched%")).count() == 0
     assert api_client.post(f"{url}/use-version", json={"version": 9}).status_code == 404
     assert api_client.post(f"{url}/use-version", json={"version": 0}).status_code == 422
 
@@ -542,7 +542,7 @@ def test_deleting_an_unused_version_moves_the_later_ones_and_their_runs_down(api
     rows = {(row.purpose, row.preset_version) for row in test_db.query(LlmCallLog).filter(
         LlmCallLog.preset_id == uuid.UUID(active["id"]))}
     assert rows == {("search_titles", 2), ("preset_test:search_titles", None)}
-    assert test_db.query(LedgerEntry).filter(LedgerEntry.summary.like("Deleted v2%")).count() == 1
+    assert test_db.query(ActivityEntry).filter(ActivityEntry.summary.like("Deleted v2%")).count() == 1
 
 
 def test_only_the_version_in_use_is_kept_and_a_used_ones_runs_keep_their_cost(api_client, test_db, ai):

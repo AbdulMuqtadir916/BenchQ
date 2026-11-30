@@ -134,7 +134,7 @@ def _firm_rows(db) -> list:
                p.seat_limit AS plan_seat_limit, p.candidate_limit AS plan_candidate_limit,
                f.primary_timezone, f.client_timezone, f.work_start, f.work_end,
                (now() - f.created_at) > interval '7 days' AS older_than_a_week,
-               (SELECT max(l.created_at) FROM ledger_entries l WHERE l.firm_id = f.id) AS last_activity,
+               (SELECT max(l.created_at) FROM activity_logs l WHERE l.firm_id = f.id) AS last_activity,
                (SELECT count(*) FROM users u WHERE u.firm_id = f.id AND u.is_active AND u.role = 'OWNER') AS owners,
                (SELECT CASE WHEN count(*) = 0 THEN NULL WHEN bool_or(i.expires_at > now()) THEN 'invite pending' ELSE 'invite expired' END
                   FROM invites i WHERE i.firm_id = f.id AND i.role = 'OWNER' AND i.status = 'PENDING') AS owner_invite,
@@ -409,7 +409,7 @@ def preset_history(db, firms: Firms, args: dict) -> dict:
 def audit_summary(db, firms: Firms, args: dict) -> dict:
     period, firm = _period(args), _firm(args, firms)
     rows = db.execute(text(
-        "SELECT firm_id, action, entity_type, count(*) AS n FROM ledger_entries "
+        "SELECT firm_id, action, entity_type, count(*) AS n FROM activity_logs "
         "WHERE created_at >= :since AND created_at < :until" + (" AND firm_id = :firm" if firm else "")
         + " GROUP BY firm_id, action, entity_type"), {"since": period.since, "until": period.until, "firm": firm}).all()
     by_action, by_entity, by_firm = {}, {}, {}

@@ -76,7 +76,7 @@ These replace the decisions above where they differ.
   keep `{today}`), GPT-6 Luna by default. It has no Test button: it is tried in the Ask AI panel (docs/04 §14.9c, docs/02 §3.6).
 - **Version history and the version in use (Zuhair, 2026-11-27):** each preset's History lists every version, newest
   first, and what each changed from the one before (model, effort, each prompt line by line). **Choosing a version makes
-  it the one in use; no new version is saved** (`ai_presets.current_version`, migration 0033), so runs record the
+  it the one in use; no new version is saved** (`ai_presets.current_version`, migration 0036), so runs record the
   version they ran: choose v2 and the runs say v2. It is checked like an edit (the model still approved, the prompts
   meeting today's rules, an active preset's new model tested first) and logged as "Switched … to v2". An edit builds on
   the version in use and saves the next free number, which becomes the one in use. Who saved a version isn't shown: it
