@@ -68,6 +68,7 @@ beforeEach(() => {
 const opened = { type: "open-job", connection: { applicationId: "app-1", candidateId: "cand-1", userId: "user-1", job: summary } };
 
 it("shows who's signed in in the settings drawer, with the preview and theme, and signs out from it", async () => {
+  fake.commands.getAll.mockResolvedValue([{ name: "run-autofill", shortcut: "Alt+Shift+J" }, { name: "mark-applied", shortcut: "" }]);
   await mount();
   expect(document.body.textContent).not.toContain("· BDE ·");
   await act(async () => { document.querySelector<HTMLElement>("[data-slot='settings-open']")!.click(); });
@@ -75,11 +76,31 @@ it("shows who's signed in in the settings drawer, with the preview and theme, an
   expect(drawer.hasAttribute("open")).toBe(true);
   expect(drawer.querySelector("[data-slot='settings-user']")!.textContent).toContain("BDE");
   expect([...drawer.querySelectorAll("[role='switch']")].map((toggle) => toggle.getAttribute("aria-label"))).toEqual(["LinkedIn posting preview", "Dark mode"]);
+  const shortcuts = drawer.querySelector("[aria-labelledby='shortcut-settings-title']")!;
+  expect(shortcuts.textContent).toContain("Alt + Shift + J");
+  expect(shortcuts.textContent).toContain("Not assigned");
+  expect(shortcuts.textContent).not.toContain("Suggested");
+  expect(drawer.querySelector("[aria-label='Dark mode']")!.compareDocumentPosition(shortcuts) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  await press("Manage shortcuts in Chrome");
+  expect(fake.tabs.create).toHaveBeenCalledWith({ url: "chrome://extensions/shortcuts" });
   await act(async () => { drawer.querySelector<HTMLElement>("[data-slot='sign-out']")!.click(); });
   await settle();
   const signOutCall = vi.mocked(fetch).mock.calls.find(([url]) => String(url).endsWith("/api/auth/sign-out"));
   expect((signOutCall?.[1] as RequestInit | undefined)?.method).toBe("POST");
   expect(document.body.textContent).toContain("Sign in to BenchQ");
+});
+
+it("distinguishes a shortcut lookup in progress from a failed lookup", async () => {
+  let rejectLookup!: (error: Error) => void;
+  fake.commands.getAll.mockImplementation(() => new Promise((_resolve, reject) => { rejectLookup = reject; }));
+  await mount();
+  await act(async () => { document.querySelector<HTMLElement>("[data-slot='settings-open']")!.click(); });
+  const shortcuts = document.querySelector("[aria-labelledby='shortcut-settings-title']")!;
+  expect(shortcuts.textContent).toContain("Loading shortcuts…");
+  expect(shortcuts.textContent).not.toContain("Not assigned");
+  await act(async () => { rejectLookup(new Error("Chrome couldn’t list commands")); });
+  expect(shortcuts.textContent).toContain("Couldn’t read shortcuts from Chrome.");
+  expect(shortcuts.textContent).not.toContain("Not assigned");
 });
 
 it("keeps the session visible and reports a failed sign out", async () => {

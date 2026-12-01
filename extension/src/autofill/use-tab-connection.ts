@@ -81,7 +81,9 @@ export function useTabConnection(userId: string | null) {
   }, [tabId]);
 
   const connection = stored && stored.tabId === tabId && stored.userId === userId ? stored : null;
-  const sourceCandidateId = source?.tabId === tabId && source.candidate && tab && isSameJob(tab.url, source.candidate.url)
-    ? source.candidate.candidateId : null;
-  return { tab, connection, sourceCandidateId, checkingSource: hasAutofillPermissions() && tabId !== null && source?.tabId !== tabId };
+  const hint = source?.tabId === tabId ? source?.candidate : undefined;
+  const redirect = hint?.redirect;
+  const sourceRedirectId = redirect && redirect.userId === userId && tab?.url === redirect.url ? redirect.applicationId : null;
+  const sourceCandidateId = hint && tab && (sourceRedirectId || isSameJob(tab.url, hint.url)) ? hint.candidateId : null;
+  return { tab, connection, sourceCandidateId, sourceRedirectId, checkingSource: hasAutofillPermissions() && tabId !== null && source?.tabId !== tabId };
 }

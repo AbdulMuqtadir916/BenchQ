@@ -1,6 +1,6 @@
 import { BENCHQ_URL, getSavedApplications, getSession } from "./api";
 import { isJobLink, isSameJob } from "./autofill/job-link";
-import { connectionFor, connectionKey, connectionWrites, countConnectionWrite, sourceCandidateKey, sourceJobKey } from "./autofill/connection-store";
+import { connectionFor, connectionKey, connectionWrites, countConnectionWrite, sourceCandidateKey, sourceJobKey, type SourceCandidate } from "./autofill/connection-store";
 
 /** Connects the opened tab to the saved job: the link's candidate's, or, from a page without one, the one candidate who
  * has it saved. With no such job the tab stays unconnected and the panel offers Add job. */
@@ -29,7 +29,15 @@ async function connectSource(tabId: number, source: URL, jobId: string | undefin
     if (!currentUrl || currentUrl === "about:blank") continue;
     // Source links often redirect within their own site (Adzuna's /land/ad/ opens /details/, Greenhouse's boards. opens
     // job-boards.). Only recognized aliases or the saved posting itself may receive the connection.
-    if (!isSameJob(currentUrl, source.href) && !isSameJob(currentUrl, connection.job.url)) return;
+    if (!isSameJob(currentUrl, source.href) && !isSameJob(currentUrl, connection.job.url)) {
+      if (connectionWrites(tabId) === writesBefore && /^https?:\/\//.test(currentUrl)) {
+        await chrome.storage.session.set({ [sourceCandidateKey(tabId)]: {
+          candidateId: connection.candidateId, url: source.href,
+          redirect: { url: currentUrl, applicationId: connection.applicationId, userId: principal.user_id },
+        } satisfies SourceCandidate });
+      }
+      return;
+    }
     // A connection made for this tab meanwhile (the BDE picked a job) wins. The check and the write are one step.
     if (connectionWrites(tabId) !== writesBefore) return;
     countConnectionWrite(tabId);

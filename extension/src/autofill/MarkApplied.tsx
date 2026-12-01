@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from "react";
 import { button, MOTION, SOFT_TEXT } from "../ui";
 import { CHECK } from "./icons";
 
@@ -13,9 +13,11 @@ type MarkAppliedProps = {
   requiredLeft: number;
   noteId: string;
   onConfirm: () => void;
+  shortcutRef?: Ref<() => boolean>;
 };
 
-const DIALOG = "m-auto max-h-[calc(100dvh-var(--dialog-gutter))] w-[min(var(--dialog-width),calc(100vw-var(--dialog-gutter)))] overflow-y-auto rounded-[var(--radius-xl)] border border-[var(--color-glass-edge)] bg-[var(--color-surface)] p-5 text-[var(--color-text)] shadow-[var(--shadow-lg)] backdrop:bg-[var(--color-overlay)] backdrop:backdrop-blur-[var(--blur-overlay)]";
+const DIALOG_SURFACE = "overflow-y-auto rounded-[var(--radius-xl)] border border-[var(--color-glass-edge)] bg-[var(--color-surface)] p-5 text-[var(--color-text)] shadow-[var(--shadow-lg)]";
+const DIALOG = `m-auto max-h-[calc(100dvh-var(--dialog-gutter))] w-[min(var(--dialog-width),calc(100vw-var(--dialog-gutter)))] ${DIALOG_SURFACE} backdrop:bg-[var(--color-overlay)] backdrop:backdrop-blur-[var(--blur-overlay)]`;
 /** The dialog's round mark over the question. */
 const MARK = "grid size-10 place-items-center rounded-full bg-[var(--color-success-bg)] text-[var(--color-success-fg)] [&_svg]:size-5";
 /** Mark applied while fields are still left to fill: Autofill keeps the primary look, and this one reads as "done", in
@@ -24,39 +26,58 @@ const DONE = `inline-flex min-h-[var(--control-lg)] items-center justify-center 
 
 /** Marking the job applied, behind a modal dialog: the panel waits behind it, focus starts on Mark applied, and Cancel
  * or Esc brings it back to the button. The button waits while the form on show still has a required field to fill. */
-export default function MarkApplied({ isPrimary, isSaving, isDisabled, jobLine, requiredLeft, noteId, onConfirm }: MarkAppliedProps) {
+export default function MarkApplied({ isPrimary, isSaving, isDisabled, jobLine, requiredLeft, noteId, onConfirm, shortcutRef }: MarkAppliedProps) {
   const dialog = useRef<HTMLDialogElement>(null);
   const markButton = useRef<HTMLButtonElement>(null);
   const yesButton = useRef<HTMLButtonElement>(null);
-  const [isOpen, setIsOpen] = useState(false);
+  const [presentation, setPresentation] = useState<"button" | "shortcut" | null>(null);
+  const isWaiting = requiredLeft > 0;
+  const canConfirm = !isSaving && !isDisabled && !isWaiting;
+
+  useImperativeHandle(shortcutRef, () => () => {
+    if (!canConfirm || presentation) return false;
+    setPresentation("shortcut");
+    return true;
+  }, [canConfirm, presentation]);
 
   useLayoutEffect(() => {
     const element = dialog.current;
-    if (!isOpen || !element || element.open) return;
+    if (presentation !== "button" || !element || element.open) return;
     element.showModal();
     yesButton.current?.focus();
-  }, [isOpen]);
+  }, [presentation]);
 
-  const close = () => dialog.current?.close();
-  // However it closes (a button, Esc), the dialog empties and focus goes back to where the BDE was.
+  const close = () => {
+    if (presentation === "shortcut") setPresentation(null);
+    else dialog.current?.close();
+  };
+  // The native modal returns focus after dismissal. The shortcut uses the open attribute so showing it never moves focus.
   const onClose = () => {
-    setIsOpen(false);
-    markButton.current?.focus();
+    setPresentation(null);
+    if (presentation === "button") markButton.current?.focus();
   };
   const confirm = () => {
+    if (!canConfirm) return;
     close();
     onConfirm();
   };
-  const isWaiting = requiredLeft > 0;
 
   return <>
     <button ref={markButton} type="button" data-slot="mark-applied" className={isPrimary ? button("primary", "large") : DONE}
-      disabled={isSaving || isDisabled || isWaiting} aria-busy={isSaving} aria-describedby={isWaiting ? noteId : "mark-applied-hint"} onClick={() => setIsOpen(true)}>
+      disabled={!canConfirm || presentation === "shortcut"} aria-busy={isSaving} aria-describedby={isWaiting ? noteId : "mark-applied-hint"} onClick={() => setPresentation("button")}>
       {CHECK}{isSaving ? "Saving…" : "Mark applied"}
     </button>
     <p id="mark-applied-hint" data-slot="mark-applied-hint" className="sr-only">Submitted the form? Mark the job applied in BenchQ.</p>
-    <dialog ref={dialog} data-slot="autofill-confirm" className={DIALOG} aria-labelledby="autofill-confirm-title" aria-describedby="autofill-confirm-job" onClose={onClose}>
-      {isOpen && <div className="grid animate-rise-in gap-4">
+    <dialog ref={dialog} data-slot="autofill-confirm" open={presentation === "shortcut" ? true : undefined}
+      className={presentation === "shortcut" ? `relative w-full ${DIALOG_SURFACE}` : DIALOG}
+      aria-labelledby="autofill-confirm-title" aria-describedby="autofill-confirm-job" onClose={onClose}
+      onKeyDown={(event) => {
+        if (presentation === "shortcut" && event.key === "Escape") {
+          event.preventDefault();
+          close();
+        }
+      }}>
+      {presentation && <div className="grid animate-rise-in gap-4">
         <div className="grid justify-items-center gap-2 text-center">
           <span className={MARK} aria-hidden="true">{CHECK}</span>
           <div className="grid gap-0.5">
@@ -66,7 +87,7 @@ export default function MarkApplied({ isPrimary, isSaving, isDisabled, jobLine, 
         </div>
         <div className="grid grid-cols-2 gap-2">
           <button type="button" className={`w-full ${button("secondary", "large")}`} onClick={close}>Cancel</button>
-          <button ref={yesButton} type="button" data-slot="mark-applied-confirm" className={`w-full ${button("primary", "large")}`} disabled={isDisabled || isSaving || isWaiting} onClick={confirm}>Mark applied</button>
+          <button ref={yesButton} type="button" data-slot="mark-applied-confirm" className={`w-full ${button("primary", "large")}`} disabled={!canConfirm} onClick={confirm}>Mark applied</button>
         </div>
       </div>}
     </dialog>

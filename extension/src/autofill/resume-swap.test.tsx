@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from "react";
+import { act, cloneElement } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { getResumeAnswers, getResumeFile, getResumeListing, type ResumeVersion } from "../api";
@@ -7,6 +7,8 @@ import { createFiller } from "../page/fill";
 import { readFields, scanDocument, type Registry } from "../page/scan";
 import { fakeChrome } from "../test/fake-chrome";
 import AutofillPanel from "./AutofillPanel";
+import { finishOwnFile, startOwnFile } from "./own-files";
+import { fillContext } from "./pending-fill";
 import { forgetOpenTabs, forgetTabs } from "./use-autofill";
 
 vi.mock("../api", async (actual) => ({
@@ -38,9 +40,12 @@ it("replaces both document chips through restored uploads and preserves the pick
     { id: "old-base", number: 1, is_active: true, archived_at: null, versions: [version("old", "Senior Analyst")] },
     { id: "new-base", number: 2, is_active: false, archived_at: null, versions: [version("new", "Analytics Engineer")] },
   ], tailored: [] });
-  vi.mocked(getResumeAnswers).mockImplementation(async (_firm, _candidate, id) => [
-    { question: "Email", kind: "CUSTOM", answer: `${id}@example.test` },
-  ]);
+  let finishAnswers!: () => void;
+  const delayedAnswers = new Promise<void>((resolve) => { finishAnswers = resolve; });
+  vi.mocked(getResumeAnswers).mockImplementation(async (_firm, _candidate, id) => {
+    if (id === "new") await delayedAnswers;
+    return [{ question: "Email", kind: "CUSTOM", answer: `${id}@example.test` }];
+  });
   vi.mocked(getResumeFile).mockImplementation(async (_firm, _candidate, id) => ({ mimeType: "application/pdf", data: btoa(id), source: "generated" }));
 
   let registry: Registry | null = null;
@@ -124,7 +129,13 @@ it("replaces both document chips through restored uploads and preserves the pick
     const next = [...shadow.querySelectorAll<HTMLButtonElement>("[data-slot='resume-option']")].find(({ textContent }) => textContent?.includes("Analytics Engineer"))!;
     await act(async () => { next.click(); });
     await advance(100);
-    await advance(10_000);
+    expect(removed).toEqual([]);
+    // Switching away before the new résumé's answers resolve must leave the replacement waiting for this tab.
+    await act(async () => { root.unmount(); });
+    root = createRoot(shadow);
+    await act(async () => { root.render(view); });
+    await act(async () => { finishAnswers(); });
+    for (let step = 0; step < 20; step += 1) await advance(1_000);
     expect(removed).toEqual(["Jane Example - Senior Analyst.pdf"]);
     expect(uploads.map(({ name }) => name)).toEqual(["Jane Example - Senior Analyst.pdf", "First cover letter.pdf", "Jane Example - Analytics Engineer.pdf"]);
     expect(resumeBox.textContent).toContain("Jane Example - Analytics Engineer.pdf");
@@ -150,6 +161,16 @@ it("replaces both document chips through restored uploads and preserves the pick
     expect(shadow.querySelector("[data-slot='resume-picked']")?.textContent).toBe("Analytics Engineer");
     expect(shadow.querySelector("[data-slot='autofill-run']")).toBeNull();
     expect(uploads).toHaveLength(4);
+
+    // The file can be shared by this candidate's panels, but the replacement request belongs only to job A.
+    const local = startOwnFile(connection.candidateId, true, fillContext(connection));
+    await act(async () => { root.unmount(); });
+    root = createRoot(shadow);
+    await act(async () => { root.render(cloneElement(view, { connection: { ...connection, tabId: 8, applicationId: "other-app" } })); });
+    await act(async () => { finishOwnFile(connection.candidateId, local, { name: "Local.pdf", mimeType: "application/pdf", data: btoa("Local") }); });
+    await advance(10_000);
+    expect(uploads).toHaveLength(4);
+    expect(resumeBox.textContent).toContain("Jane Example - Analytics Engineer.pdf");
   } finally {
     await act(async () => { root.unmount(); });
     panel.remove();

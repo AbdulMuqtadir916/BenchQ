@@ -5,12 +5,12 @@ import type { ResumeFile } from "./types";
  * lives here, outside the panel, while the side panel is open: a panel rebuilt when the BDE switches tabs and back finds
  * it again, and every tab and job of that candidate uses it until they remove it (#148's review). Never saved, never
  * sent to BenchQ: it goes when the side panel closes or the BenchQ session ends. `swap`: the pick to put on the form in
- * place of the file BenchQ attached there, once read; whichever panel is open then queues it, and settles it here. */
-export type OwnFile = { file: ResumeFile | null; isReading: boolean; swap: number | null };
+ * place of the file BenchQ attached there, once read; `swapContext` identifies the panel that requested it. */
+export type OwnFile = { file: ResumeFile | null; isReading: boolean; swap: number | null; swapContext: string | null };
 
 type Held = OwnFile & { pick: number };
 
-const NONE: Held = { file: null, isReading: false, swap: null, pick: 0 };
+const NONE: Held = { file: null, isReading: false, swap: null, swapContext: null, pick: 0 };
 const held = new Map<string, Held>();
 const listeners = new Set<() => void>();
 // Every pick and Remove takes the next number, for every candidate and across sessions, so a read still running for an
@@ -31,9 +31,9 @@ export const letterKey = (applicationId: string) => `cover-letter:${applicationI
 
 /** A pick starts being read: nothing fills meanwhile. `swap`: BenchQ's file is on the form, and this one replaces it
  * once read. Each pick and each Remove counts, so the last one wins. */
-export function startOwnFile(candidateId: string, swap = false): number {
+export function startOwnFile(candidateId: string, swap = false, swapContext: string | null = null): number {
   sequence += 1;
-  put(candidateId, { ...heldFor(candidateId), isReading: true, swap: swap ? sequence : null, pick: sequence });
+  put(candidateId, { ...heldFor(candidateId), isReading: true, swap: swap ? sequence : null, swapContext, pick: sequence });
   return sequence;
 }
 
@@ -42,20 +42,20 @@ export function startOwnFile(candidateId: string, swap = false): number {
 export function finishOwnFile(candidateId: string, pick: number, file: ResumeFile | null): boolean {
   const now = heldFor(candidateId);
   if (now.pick !== pick) return false;
-  put(candidateId, { file: file ?? now.file, isReading: false, swap: file ? now.swap : null, pick });
+  put(candidateId, { file: file ?? now.file, isReading: false, swap: file ? now.swap : null, swapContext: now.swapContext, pick });
   return true;
 }
 
-/** The swap for this pick was queued: no panel, rebuilt or not, queues it again. */
+/** The swap has reached the form. A panel rebuilt before then can still pick it up. */
 export function settleSwap(candidateId: string, pick: number) {
   const now = heldFor(candidateId);
-  if (now.swap === pick) put(candidateId, { ...now, swap: null });
+  if (now.swap === pick) put(candidateId, { ...now, swap: null, swapContext: null });
 }
 
 /** The BDE stops using their file for this candidate; a read still running for it is dropped. */
 export function removeOwnFile(candidateId: string) {
   sequence += 1;
-  put(candidateId, { file: null, isReading: false, swap: null, pick: sequence });
+  put(candidateId, { ...NONE, pick: sequence });
 }
 
 /** The BenchQ session ended: no candidate's file stays. */

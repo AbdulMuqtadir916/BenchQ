@@ -120,12 +120,10 @@ chrome.tabs.onRemoved.addListener((tabId) => void removeConnection(tabId));
 
 const SHORTCUTS = new Set<string>(["run-autofill", "mark-applied"] satisfies ShortcutCommand[]);
 
-// The keyboard shortcuts (manifest `commands`): the panel opens on the first press, here and before anything is
-// awaited, since Chrome lets it open only in answer to the key; then the panel hears which key, for which tab.
+// Send the key to the panel if it is there to receive it. Opening or focusing the panel could interrupt the form.
 chrome.commands.onCommand.addListener((command, tab) => {
-  if (!SHORTCUTS.has(command)) return;
-  if (tab) void chrome.sidePanel.open({ windowId: tab.windowId }).catch(() => undefined);
-  const message: ShortcutMessage = { type: "shortcut", command: command as ShortcutCommand, tabId: tab?.id };
+  if (!SHORTCUTS.has(command) || tab?.id === undefined) return;
+  const message: ShortcutMessage = { type: "shortcut", command: command as ShortcutCommand, tabId: tab.id, windowId: tab.windowId };
   void chrome.runtime.sendMessage(message).catch(() => undefined);
 });
 

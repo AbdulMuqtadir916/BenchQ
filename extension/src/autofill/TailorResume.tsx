@@ -1,5 +1,6 @@
 import { useEffect, useId, useState } from "react";
-import { ALERT, button, ICON_BUTTON_QUIET, MOTION, MUTED_TEXT, SOFT_TEXT } from "../ui";
+import { button, ICON_BUTTON_QUIET, MOTION, MUTED_TEXT, SOFT_TEXT } from "../ui";
+import PanelNotice from "../PanelNotice";
 import { CHECK, CROSS_ICON, EXTERNAL_ICON, SPARKLES_ICON, SPINNER_ICON } from "./icons";
 import { stepIndex, stepLabel, TAILORING_STEPS, type Tailoring } from "./use-tailoring";
 
@@ -20,6 +21,8 @@ type TailorResumeProps = {
   isBusy: boolean;
   /** The list couldn't be read again once it finished: Reload resumes reads it again. */
   refreshFailed: boolean;
+  progressUnavailable?: boolean;
+  onCheckProgress?: () => void;
   onStart: () => void;
   onUse: () => void;
   onDismiss: () => void;
@@ -71,7 +74,7 @@ function useNow(isTicking: boolean) {
  * the way back to the form, as the run carries on by itself (BenchQ has no route to stop one). After: the résumé,
  * listed and tagged Tailored, to use with a click, which fills the form from it as any pick does; or why it failed, with
  * Try again when that can help. Nothing changes under the BDE until they use it. */
-export default function TailorResume({ tailoring, from, forJob, isAgain, isReadyListed, isInUse, studioUrl, isBusy, refreshFailed, onStart, onUse, onDismiss, onBack, onReload }: TailorResumeProps) {
+export default function TailorResume({ tailoring, from, forJob, isAgain, isReadyListed, isInUse, studioUrl, isBusy, refreshFailed, progressUnavailable, onCheckProgress, onStart, onUse, onDismiss, onBack, onReload }: TailorResumeProps) {
   const now = useNow(tailoring.status === "running");
   const explainId = useId();
   const isIdle = tailoring.status === "idle" || tailoring.status === "starting";
@@ -124,6 +127,9 @@ export default function TailorResume({ tailoring, from, forJob, isAgain, isReady
           <p className="font-mono text-caption uppercase tracking-widest text-[var(--color-text-3)]" aria-hidden="true">
             Elapsed <span data-slot="tailor-clock" className="tabular-nums">{clock(now - tailoring.startedAt)}</span>
           </p>
+          {progressUnavailable && <PanelNotice title="Can’t check tailoring progress" warning actions={
+            <button type="button" className={button("secondary", "compact")} onClick={onCheckProgress}>Check progress again</button>
+          }>The run may still be active.</PanelNotice>}
         </div>}
 
         {tailoring.status === "completed" && <div data-slot="tailor-done" className="grid w-full justify-items-center gap-2.5">
@@ -132,9 +138,10 @@ export default function TailorResume({ tailoring, from, forJob, isAgain, isReady
           {!isInUse && isReadyListed && <p className={MUTED_TEXT}>Using it fills the form with its answers.</p>}
           {!isInUse && !isReadyListed && !refreshFailed && <p className={MUTED_TEXT} role="status">Adding it to the list…</p>}
           {/* The list couldn't be read again: said, with a way to read it again (PR #140's review). */}
-          {!isInUse && !isReadyListed && refreshFailed && <div data-slot="tailor-reload" role="alert" className={`w-full text-left ${ALERT}`}>
-            <p>BenchQ couldn&apos;t add the new resume to the list.</p>
-            <button type="button" className={`mt-1.5 ${button("secondary", "compact")}`} onClick={onReload}>Reload resumes</button>
+          {!isInUse && !isReadyListed && refreshFailed && <div data-slot="tailor-reload" className="w-full">
+            <PanelNotice title="Couldn’t reload résumés" actions={
+              <button type="button" className={button("secondary", "compact")} onClick={onReload}>Reload resumes</button>
+            }>Your tailored résumé is ready.</PanelNotice>
           </div>}
           <div className="flex flex-wrap items-center justify-center gap-1.5">
             {!isInUse && <button type="button" data-slot="tailor-use" className={button("primary")} disabled={!isReadyListed || isBusy} onClick={onUse}>Use this resume</button>}
@@ -143,12 +150,11 @@ export default function TailorResume({ tailoring, from, forJob, isAgain, isReady
           </div>
         </div>}
 
-        {tailoring.status === "failed" && <div data-slot="tailor-failed" role="alert" className={`w-full text-left ${ALERT}`}>
-          <p className="wrap-anywhere">{tailoring.message}</p>
-          <div className="mt-1.5 flex flex-wrap gap-1.5">
+        {tailoring.status === "failed" && <div data-slot="tailor-failed" className="w-full">
+          <PanelNotice title="Tailoring couldn’t finish" actions={<>
             {tailoring.canRetry && from && <button type="button" data-slot="tailor-retry" className={button("secondary", "compact")} onClick={onStart}>Try again</button>}
             <button type="button" className={button("secondary", "compact")} onClick={onDismiss}>Close</button>
-          </div>
+          </>}>{tailoring.message}</PanelNotice>
         </div>}
       </div>
     </div>

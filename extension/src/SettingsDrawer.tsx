@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef } from "react";
 import type { Session } from "./api";
 import { CROSS_ICON, LOGOUT_ICON } from "./autofill/icons";
 import { ICON_BUTTON_QUIET, MOTION } from "./ui";
+import { ShortcutKeys, ShortcutSettingsButton, useShortcuts } from "./shortcuts";
 
 type SettingsDrawerProps = {
   isOpen: boolean;
@@ -41,6 +42,25 @@ function Setting({ title, text, label, isOn, onToggle }: { title: string; text: 
   </div>;
 }
 
+function KeyboardShortcuts() {
+  const shortcuts = useShortcuts();
+  return <section className="grid gap-2 border-t border-[var(--color-border)] pt-4" aria-labelledby="shortcut-settings-title">
+    <h3 id="shortcut-settings-title" className="text-sm font-[650]">Keyboard shortcuts</h3>
+    {shortcuts.status === "ready" ? (
+      ([["run-autofill", "Autofill"], ["mark-applied", "Mark applied confirmation"]] as const).map(([command, label]) => (
+        <div key={command} className="flex flex-wrap items-start justify-between gap-1.5 text-caption text-[var(--color-text-3)]">
+          <span>{label}</span>
+          {shortcuts.keys[command] ? <ShortcutKeys keys={shortcuts.keys[command]} /> : <span>Not assigned</span>}
+        </div>
+      ))
+    ) : <p role="status" className="text-caption text-[var(--color-text-3)]">
+      {shortcuts.status === "loading" ? "Loading shortcuts…" : "Couldn’t read shortcuts from Chrome."}
+    </p>}
+    <p className="text-caption text-[var(--color-text-3)]">Shortcuts work while the BenchQ panel is open.</p>
+    <ShortcutSettingsButton label="Manage shortcuts in Chrome" />
+  </section>;
+}
+
 /** Account and settings, behind the user button in the top bar: who's signed in, the LinkedIn preview, the theme, and
  * Sign out. A modal drawer: Esc, the close button or a click beside it closes it, and focus goes back to the button. */
 export default function SettingsDrawer({ isOpen, session, isPreviewOn, isDark, onTogglePreview, onToggleTheme, onSignOut, onClose }: SettingsDrawerProps) {
@@ -56,7 +76,7 @@ export default function SettingsDrawer({ isOpen, session, isPreviewOn, isDark, o
   return <dialog ref={dialog} data-slot="settings" className={DRAWER} aria-labelledby="settings-title" onClose={onClose}
     // A click on the backdrop lands on the dialog itself: beside the drawer, it closes it.
     onClick={(event) => { if (event.target === event.currentTarget) dialog.current?.close(); }}>
-    {isOpen && <div className="flex h-full flex-col gap-6 p-5">
+    {isOpen && <div className="flex min-h-full flex-col gap-6 p-5">
       <div className="flex items-center justify-between gap-2">
         <h2 id="settings-title" className="text-h3">Settings</h2>
         <button type="button" className={ICON_BUTTON_QUIET} aria-label="Close settings" onClick={() => dialog.current?.close()}>{CROSS_ICON}</button>
@@ -73,6 +93,7 @@ export default function SettingsDrawer({ isOpen, session, isPreviewOn, isDark, o
         <Setting title="LinkedIn preview" text="Show LinkedIn postings inside BenchQ" label="LinkedIn posting preview" isOn={isPreviewOn} onToggle={onTogglePreview} />
         <Setting title="Dark mode" text="Use the dark navy theme" label="Dark mode" isOn={isDark} onToggle={onToggleTheme} />
       </div>
+      <KeyboardShortcuts />
       <div className="mt-auto border-t border-[var(--color-border)] pt-4">
         <button type="button" data-slot="sign-out" className={SIGN_OUT} onClick={onSignOut}>{LOGOUT_ICON}Sign out</button>
       </div>

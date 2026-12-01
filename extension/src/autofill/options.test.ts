@@ -15,6 +15,12 @@ import type { FieldOption } from "./types";
 
 const options = (...labels: string[]): FieldOption[] => labels.map((label, index) => ({ id: `o${index}`, label }));
 
+it("chooses the first identical city-only option but leaves different places ambiguous", () => {
+  expect(locationOption("Dallas", options("Dallas", "Dallas")).id).toBe("o0");
+  expect(locationOption("Dallas, TX", options("Dallas", "Dallas")).id).toBe("o0");
+  expect(locationOption("Dallas", options("Dallas, TX", "Dallas, OR")).id).toBeNull();
+});
+
 it("picks the first Baltimore option with the saved state, including equivalent abbreviations", () => {
   const places = options("Baltimore, Ohio, United States", "Baltimore, MD, USA", "Baltimore, Maryland", "Baltimore, Maryland, United States");
   expect(locationOption("Baltimore,Maryland", places).id).toBe("o1");

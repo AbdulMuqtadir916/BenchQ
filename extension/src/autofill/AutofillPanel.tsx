@@ -1,12 +1,15 @@
 import {
   useCallback,
   useEffect,
+  useEffectEvent,
   useMemo,
   useRef,
   useState,
   type KeyboardEvent,
 } from "react";
 import { applicationUrl, resumeAutofillUrl, resumeStudioUrl, type Application } from "../api";
+import { ShortcutKeys, useShortcuts } from "../shortcuts";
+import { isVisiblePanelInWindow } from "../panel-window";
 import {
   ALERT,
   button,
@@ -66,6 +69,7 @@ import {
 import { useResumes, type ApplicationContextStatus } from "./use-resumes";
 import TailorResume from "./TailorResume";
 import { useTailoring } from "./use-tailoring";
+import { fillContext, pendingPicks, type PendingFill } from "./pending-fill";
 
 type AutofillPanelProps = {
   connection: Connection;
@@ -84,6 +88,7 @@ type AutofillPanelProps = {
   candidateName: string;
   applying: boolean;
   isApplied: boolean;
+  shortcutsBlocked?: boolean;
   /** Marks the job applied with the form as it stands and the résumé the answers came from, the one sent. */
   onApply?: (form: AppliedForm, resumeId: string | null) => void;
   onDisconnect: () => void;
@@ -108,7 +113,7 @@ const REQUIRED_LEFT =
 const LOOK_EVERY_MS = 150;
 const LOOKS_AFTER_RUN = 12;
 
-function scrollToResult(card: HTMLElement | null, isLastLook = true): boolean {
+function scrollToResult(card: HTMLElement | null, isLastLook: boolean, focusResult: boolean): boolean {
   const list = card?.querySelector<HTMLElement>("#autofill-fields-list");
   if (!list || list.hidden) return true;
   const behavior = window.matchMedia?.("(prefers-reduced-motion: reduce)")
@@ -128,26 +133,17 @@ function scrollToResult(card: HTMLElement | null, isLastLook = true): boolean {
     needed ??
     list.querySelector<HTMLElement>("[data-slot='autofill-done']");
   if (target && revealReviewRow(target, "start", behavior)) {
-    needed
-      ?.querySelector<HTMLElement>("[data-slot='review-needed-title']")
-      ?.focus({ preventScroll: true });
+    if (focusResult) {
+      needed
+        ?.querySelector<HTMLElement>("[data-slot='review-needed-title']")
+        ?.focus({ preventScroll: true });
+    }
     return true;
   }
   if (!isLastLook) return false;
   list.scrollTo?.({ top: 0, behavior });
   return true;
 }
-
-/** A fill waiting for its résumé's review: which application it's for and which résumé answers it. */
-/** `isFileSwap`: a file to put in place of the one on the form, which runs Autofill though no answer is left to fill:
- * taking the old file off is what brings the upload back for the new one (#148's review). */
-type PendingFill = {
-  context: string;
-  resumeId: string | null;
-  isFileSwap?: boolean;
-  isCoverLetterSwap?: boolean;
-  isResumePick?: boolean;
-};
 
 /** The connected tab's job and its form, top to bottom: the job, the résumé the answers come from, Autofill, the run as
  * it goes, the résumé and the cover letter, then the rest of the form. The form stays theirs to submit. */
@@ -231,6 +227,7 @@ export default function AutofillPanel({
   candidateName,
   applying,
   isApplied,
+  shortcutsBlocked = false,
   onApply,
   onDisconnect,
   onSessionExpired,
@@ -257,6 +254,10 @@ export default function AutofillPanel({
   );
   // Once the form is filled the fields list can fold to its heading.
   const [isFieldsFolded, setIsFieldsFolded] = useState(false);
+  const [isStartingAutofill, setIsStartingAutofill] = useState(false);
+  const startingAutofill = useRef(false);
+  const keepRunFocus = useRef(false);
+  const markAppliedShortcut = useRef<(() => boolean) | null>(null);
   // The tab moved on to another job's page on the job's own site, and the BDE hasn't said to keep it connected there:
   // the panel asks first, and nothing fills, on its own or queued, until they answer (PR #140's review).
   const [verified, setVerified] = useState<{
@@ -357,11 +358,21 @@ export default function AutofillPanel({
     attachedShown,
     step,
   } = state;
-  const context = `${connection.candidateId}:${connection.applicationId}`;
+  const context = fillContext(connection);
+  const shortcuts = useShortcuts();
+  const shortcut = shortcuts.status === "ready" ? shortcuts.keys["run-autofill"] : "";
+  const panelLive = useRef(false);
+  useEffect(() => {
+    panelLive.current = true;
+    return () => { panelLive.current = false; };
+  }, []);
   // A pick, or another application linked to this tab, waits for its own résumé's review, then fills the form so
   // nothing of the last one stays (07 Q24). The panel is busy until that fill ends, unless the review failed: then the
   // BDE can pick again, and Try again picks the fill up.
-  const [pendingFill, setPendingFill] = useState<PendingFill | null>(null);
+  const [pendingFill, setPendingFill] = useState<PendingFill | null>(() => pendingPicks.get(context) ?? null);
+  if (pendingFill?.swap !== undefined && pendingFill.swap !== (pendingFill.isCoverLetterSwap ? letter.swap : own.swap)) {
+    setPendingFill(null);
+  }
   // The application the panel was last ready for, as state, so a new one is seen in the render that shows it.
   const [readyContext, setReadyContext] = useState<string | null>(null);
   if (
@@ -381,7 +392,7 @@ export default function AutofillPanel({
   const isRefillingResume = filling && isResumeTransition;
   if (isRefillingResume && isFieldsFolded) setIsFieldsFolded(false);
   // A run is busy from its first step (taking the old file off) to its last fill.
-  const isWorking = filling || Boolean(step) || isSelectionSyncing;
+  const isWorking = isStartingAutofill || filling || Boolean(step) || isSelectionSyncing;
   // A review is this application's, this résumé's and this file's: one for an earlier pick from the computer isn't (#148).
   const reviewMatches =
     canReview &&
@@ -398,11 +409,13 @@ export default function AutofillPanel({
   );
   const pickResume = (id: string) => {
     // A résumé selected in the picker supplies both the answers and the attachment.
-    if (own.file) {
+    if (own.file || own.isReading) {
       forgetOwnFile(connection.candidateId);
       setOwnFileError(null);
     }
-    setPendingFill({ context, resumeId: id, isResumePick: true });
+    const next = { context, resumeId: id, isResumePick: true };
+    pendingPicks.set(context, next);
+    setPendingFill(next);
     pick(id);
   };
   // A file picked while BenchQ's is on the form takes its place at once, as a résumé pick does (07 Q24): once the read
@@ -412,7 +425,7 @@ export default function AutofillPanel({
   // the BDE's file is the one on the form, known by its identity: it goes on under the résumé's file name (#148's review).
   const takeOwnFile = async (chosen: File) => {
     const candidateId = connection.candidateId;
-    const pick = startOwnFile(candidateId, Boolean(state.attachedFile));
+    const pick = startOwnFile(candidateId, Boolean(state.attachedFile), context);
     const read = await readOwnFile(chosen).catch(
       () => "That file couldn't be read. Pick it again.",
     );
@@ -426,36 +439,33 @@ export default function AutofillPanel({
   // Queued once the résumés are in: one queued while they load would wait for a résumé that never comes (#148's review).
   if (
     own.swap !== null &&
+    own.swapContext === context &&
     !own.isReading &&
     own.file &&
     own.swap !== queuedSwap &&
+    !pendingFill &&
     canReview &&
     resumeId !== undefined
   ) {
     setQueuedSwap(own.swap);
-    setPendingFill({ context, resumeId, isFileSwap: true });
+    setPendingFill({ context, resumeId, isFileSwap: true, swap: own.swap });
   }
-  useEffect(() => {
-    if (own.swap !== null && own.swap === queuedSwap)
-      settleSwap(connection.candidateId, own.swap);
-  }, [own.swap, queuedSwap, connection.candidateId]);
   const [queuedLetterSwap, setQueuedLetterSwap] = useState<number | null>(null);
-  if (letter.swap !== null && !letter.isReading && letter.file && letter.swap !== queuedLetterSwap && canReview && resumeId !== undefined) {
+  if (letter.swap !== null && letter.swapContext === context && !letter.isReading && letter.file && letter.swap !== queuedLetterSwap && !pendingFill && canReview && resumeId !== undefined) {
     setQueuedLetterSwap(letter.swap);
-    setPendingFill({ context, resumeId, isCoverLetterSwap: true });
+    setPendingFill({ context, resumeId, isCoverLetterSwap: true, swap: letter.swap });
   }
-  useEffect(() => {
-    if (letter.swap !== null && letter.swap === queuedLetterSwap)
-      settleSwap(coverLetterKey, letter.swap);
-  }, [letter.swap, queuedLetterSwap, coverLetterKey]);
   const removeOwnFile = () => {
     const isOnForm = Boolean(
       pickedFile && state.holdsFile(fileKey(pickedFile)),
     );
     forgetOwnFile(connection.candidateId);
     setOwnFileError(null);
-    if (isOnForm && resumeId !== undefined)
-      setPendingFill({ context, resumeId, isFileSwap: true });
+    if (isOnForm && resumeId !== undefined) {
+      const next = { context, resumeId, isFileSwap: true };
+      pendingPicks.set(context, next);
+      setPendingFill(next);
+    }
   };
   // Tailor for this job: the connected job as BenchQ holds it for the candidate, once its record is confirmed.
   const jobPostingId =
@@ -468,6 +478,8 @@ export default function AutofillPanel({
     tailoring,
     start: tailor,
     dismiss: dismissTailoring,
+    checkProgress,
+    progressUnavailable,
   } = useTailoring({
     firmId,
     candidateId: connection.candidateId,
@@ -498,6 +510,8 @@ export default function AutofillPanel({
         studioUrl={tailoredId ? studioUrl(tailoredId) : null}
         isBusy={isWorking}
         refreshFailed={refreshFailed}
+        progressUnavailable={progressUnavailable}
+        onCheckProgress={checkProgress}
         onStart={() => tailor(source?.resumeId ?? null)}
         onUse={() => {
           if (tailoredId) pickResume(tailoredId);
@@ -523,8 +537,11 @@ export default function AutofillPanel({
     if (
       !wanted ||
       movedAway ||
+      needsConfirmation ||
       isReadingOwnFile ||
       isReadingLetter ||
+      state.needsAccess ||
+      step ||
       startedFill.current === wanted ||
       wanted.context !== context ||
       wanted.resumeId !== resumeId ||
@@ -550,11 +567,18 @@ export default function AutofillPanel({
         ? (replace ? autofill(wanted.isCoverLetterSwap ? "cover-letter" : undefined, replace)
           : wanted.isCoverLetterSwap ? autofill("cover-letter") : autofill())
         : undefined;
-    void Promise.resolve(fill).finally(() =>
-      setPendingFill((now) => (now === wanted ? null : now)),
-    );
+    void Promise.resolve(fill).finally(() => {
+      if (!panelLive.current) return;
+      if (pendingPicks.get(context) === wanted) pendingPicks.delete(context);
+      if (wanted.swap !== undefined) settleSwap(wanted.isCoverLetterSwap ? coverLetterKey : connection.candidateId, wanted.swap);
+      setPendingFill((now) => (now === wanted ? null : now));
+    });
   }, [
     pendingFill,
+    coverLetterKey,
+    connection.candidateId,
+    state.needsAccess,
+    step,
     movedAway,
     isReadingOwnFile,
     isReadingLetter,
@@ -579,40 +603,13 @@ export default function AutofillPanel({
   if (
     state.resumeQueued &&
     !isResumeTaken &&
+    !pendingFill &&
     readyContext === context &&
     resumeId !== undefined
   ) {
     setIsResumeTaken(true);
     setPendingFill({ context, resumeId });
   }
-  // The keyboard shortcuts (background.ts), for this tab's job: each clicks its button, so it does nothing when the
-  // button couldn't be clicked. Mark applied opens its dialog with Yes focused, so Enter confirms.
-  useEffect(() => {
-    const onShortcut = (
-      message: unknown,
-      sender: { id?: string; tab?: ChromeTab },
-    ) => {
-      const shortcut = message as Partial<ShortcutMessage> | null;
-      if (
-        sender.id !== chrome.runtime.id ||
-        sender.tab ||
-        shortcut?.type !== "shortcut" ||
-        shortcut.tabId !== tabId
-      )
-        return false;
-      const slot = {
-        "run-autofill": "autofill-run",
-        "mark-applied": "mark-applied",
-      }[shortcut.command ?? "run-autofill"];
-      setView("autofill");
-      card.current
-        ?.querySelector<HTMLButtonElement>(`[data-slot='${slot}']`)
-        ?.click();
-      return false;
-    };
-    chrome.runtime.onMessage.addListener(onShortcut);
-    return () => chrome.runtime.onMessage.removeListener(onShortcut);
-  }, [tabId]);
   const [isCollecting, setIsCollecting] = useState(false);
   const [applyCheckFailed, setApplyCheckFailed] = useState(false);
   const card = useRef<HTMLElement>(null);
@@ -626,12 +623,13 @@ export default function AutofillPanel({
     if (filling) wasResumeTransition.current = isResumeTransition;
     const hasEnded = wasFilling.current && !filling;
     wasFilling.current = filling;
-    if (!hasEnded || wasResumeTransition.current || scrollToResult(card.current, false)) return;
+    const focusResult = !keepRunFocus.current;
+    if (!hasEnded || wasResumeTransition.current || scrollToResult(card.current, false, focusResult)) return;
     // The form is read again after a run, so its Needs you list can show a moment later: look for it briefly.
     let looks = 0;
     const timer = setInterval(() => {
       looks += 1;
-      if (scrollToResult(card.current, looks >= LOOKS_AFTER_RUN))
+      if (scrollToResult(card.current, looks >= LOOKS_AFTER_RUN, focusResult))
         clearInterval(timer);
     }, LOOK_EVERY_MS);
     return () => clearInterval(timer);
@@ -643,7 +641,7 @@ export default function AutofillPanel({
   const hasForm = currentRows !== null && currentRows.length > 0;
   // Simplify's flow: before a run, the big Autofill and the résumé, with only how many fields it fills; once a run has
   // filled the form, or there's nothing BenchQ can fill, the fields themselves, in a section that takes the room left.
-  const stage = filling
+  const stage = filling || isStartingAutofill
     ? "during"
     : isResumeTransition || outcome || (hasForm && !hasFillsLeft)
       ? "after"
@@ -704,7 +702,7 @@ export default function AutofillPanel({
   // on with Autofill. One that can't be read leaves the one before.
   const takeLetter = async (chosen: File) => {
     const isAttached = Boolean(letterUpload?.field.current || letterUpload?.field.isGone || (letter.file && state.holdsFile(fileKey(letter.file))));
-    const pick = startOwnFile(coverLetterKey, Boolean(stage === "after" || isAttached));
+    const pick = startOwnFile(coverLetterKey, Boolean(stage === "after" || isAttached), context);
     const read = await readOwnFile(chosen).catch(() => "That file couldn't be read. Pick it again.");
     if (!finishOwnFile(coverLetterKey, pick, typeof read === "string" ? null : read)) return;
     setLetterError(typeof read === "string" ? read : null);
@@ -755,6 +753,36 @@ export default function AutofillPanel({
     ) : null;
   // A question about the tab comes first, in Autofill.
   const shown = isOpen ? view : "autofill";
+  const showAutofill = hasFillsLeft && !isResumeTransition;
+  const canStartAutofill = showAutofill && !isWorking && reviewMatches && !scanning && fillCount > 0 && !needsConfirmation;
+  const startAutofill = (keepFocus: boolean) => {
+    if (!canStartAutofill || startingAutofill.current) return;
+    startingAutofill.current = true;
+    keepRunFocus.current = keepFocus;
+    setView("autofill");
+    setIsFieldsFolded(false);
+    setIsStartingAutofill(true);
+    void Promise.resolve(autofill()).finally(() => {
+      startingAutofill.current = false;
+      if (panelLive.current) setIsStartingAutofill(false);
+    });
+  };
+  const onShortcut = useEffectEvent((message: unknown, sender: { id?: string; tab?: ChromeTab }) => {
+    const request = message as Partial<ShortcutMessage> | null;
+    if (sender.id !== chrome.runtime.id || sender.tab || request?.type !== "shortcut" || request.tabId !== tabId ||
+      shortcutsBlocked || !isVisiblePanelInWindow(request.windowId) || !isOpen || isDetailsShown || isApplied ||
+      card.current?.querySelector("dialog[open]")) return;
+    if (request.command === "run-autofill") startAutofill(true);
+    else if (request.command === "mark-applied" && markAppliedShortcut.current?.()) setView("autofill");
+  });
+  useEffect(() => {
+    const listener = (message: unknown, sender: { id?: string; tab?: ChromeTab }) => {
+      onShortcut(message, sender);
+      return false;
+    };
+    chrome.runtime.onMessage.addListener(listener);
+    return () => chrome.runtime.onMessage.removeListener(listener);
+  }, []);
   // The views as tabs: the arrow keys, Home and End move between them, as tabs do.
   const onViewKey = (event: KeyboardEvent<HTMLDivElement>) => {
     const at = VIEWS.findIndex(({ id }) => id === shown);
@@ -787,8 +815,8 @@ export default function AutofillPanel({
       ? "ready"
       : posting.status === "loading"
         ? "loading"
-        : posting.status === "error"
-          ? "error"
+        : posting.status === "error" || posting.status === "missing"
+          ? posting.status
           : "ready";
     return (
       <div data-slot="autofill" className="flex min-h-0 flex-1 flex-col">
@@ -899,23 +927,14 @@ export default function AutofillPanel({
               hidden={isSheetUp}
             >
               {/* Simplify's big button, right under the job: Autofill, and how many fields it fills. */}
-              {hasFillsLeft && !isResumeTransition && (
+              {showAutofill && (
                 <div data-slot="autofill-cta" className="grid flex-none gap-1">
                   <button
                     type="button"
                     data-slot="autofill-run"
                     className={`${CTA} ${isWorking ? SPIN : ""}`}
-                    disabled={
-                      isWorking ||
-                      !reviewMatches ||
-                      scanning ||
-                      fillCount === 0 ||
-                      needsConfirmation
-                    }
-                    onClick={() => {
-                      setIsFieldsFolded(false);
-                      void state.autofill();
-                    }}
+                    disabled={!canStartAutofill}
+                    onClick={() => startAutofill(false)}
                   >
                     {isWorking ? (
                       <>{SPINNER_ICON}Filling…</>
@@ -923,6 +942,11 @@ export default function AutofillPanel({
                       <>{SPARKLES_ICON}Autofill this page</>
                     )}
                   </button>
+                  {shortcut && (
+                    <p className="flex flex-wrap items-center justify-center gap-1 text-caption text-[var(--color-text-3)]">
+                      Press <ShortcutKeys keys={shortcut} />
+                    </p>
+                  )}
                   {reviewMatches && !filling && fillCount > 0 && (
                     <p data-slot="autofill-ready" className="sr-only">
                       Ready to fill {fillCount} field
@@ -1039,7 +1063,7 @@ export default function AutofillPanel({
                     className="flex w-full min-w-0 items-start gap-2 rounded-[var(--radius-sm)] text-left focus-visible:outline-2 focus-visible:outline-[var(--color-focus-ring)]"
                     aria-expanded={isSheetUp}
                     aria-controls="autofill-fields-list"
-                    disabled={filling || isResumeTransition}
+                    disabled={filling || isStartingAutofill || isResumeTransition}
                     onClick={() => setIsFieldsFolded((now) => !now)}
                   >
                     <span data-slot="fields-status" role="status" aria-atomic="true" className="min-w-0 flex-1">
@@ -1053,6 +1077,8 @@ export default function AutofillPanel({
                         )
                       ) : isResumeTransition ? (
                         "Updating résumé…"
+                      ) : isStartingAutofill ? (
+                        "Autofilling…"
                       ) : error ? (
                         "Autofill needs attention"
                       ) : !hasForm ? (
@@ -1087,7 +1113,7 @@ export default function AutofillPanel({
                         of {run.total}
                       </span>
                     )}
-                    {!filling && (
+                    {!filling && !isStartingAutofill && (
                       <span
                         className={`${ACCORDION_MARK} ${isSheetUp ? "" : "[&_svg]:-rotate-90"}`}
                         aria-hidden="true"
@@ -1330,12 +1356,14 @@ export default function AutofillPanel({
           )}
         {!movedAway && onApply && canApply && (!filling || isResumeTransition) && (
           <MarkApplied
+            shortcutRef={markAppliedShortcut}
             isPrimary={isResumeTransition || !hasFillsLeft}
             isSaving={applying || isCollecting}
             isDisabled={
               isWorking ||
               scanning ||
               !reviewMatches ||
+              needsConfirmation ||
               unreadableForm ||
               Boolean(state.needsAccess)
             }

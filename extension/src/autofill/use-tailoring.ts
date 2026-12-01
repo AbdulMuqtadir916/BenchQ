@@ -122,14 +122,23 @@ export function useTailoring({ firmId, candidateId, jobId, onSessionExpired, onT
 
   // A running one is read again every TAILORING_POLL_MS until it finishes. A read that fails is tried again.
   const runId = tailoring.status === "running" ? tailoring.runId : null;
+  const [unavailableRun, setUnavailableRun] = useState<string | null>(null);
+  const [pollAttempt, setPollAttempt] = useState(0);
+  const checkProgress = useCallback(() => {
+    setUnavailableRun(null);
+    setPollAttempt((attempt) => attempt + 1);
+  }, []);
   useEffect(() => {
     if (!firmId || !runId || !context) return;
     let isCurrent = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let failures = 0;
     const settle = (next: Tailoring) => setState((now) => (now.context === context ? { context, tailoring: next } : now));
     const read = () => {
       getTailoring(firmId, candidateId, runId).then((run) => {
         if (!isCurrent) return;
+        failures = 0;
+        setUnavailableRun(null);
         if (run.status === "completed" && run.resume_id) {
           finished.current.add(runId);
           settle({ status: "completed", resumeId: run.resume_id });
@@ -146,15 +155,19 @@ export function useTailoring({ firmId, candidateId, jobId, onSessionExpired, onT
         if (!isCurrent) return;
         if (isSessionExpired(error)) latest.current.onSessionExpired();
         else if ((error as { status?: number }).status === 404) settle({ status: "failed", message: "BenchQ no longer has this tailoring.", canRetry: true });
-        else timer = setTimeout(read, TAILORING_POLL_MS);
+        else {
+          failures += 1;
+          if (failures >= 3) setUnavailableRun(runId);
+          timer = setTimeout(read, TAILORING_POLL_MS * (failures >= 3 ? 3 : 1));
+        }
       });
     };
-    timer = setTimeout(read, TAILORING_POLL_MS);
+    timer = setTimeout(read, pollAttempt ? 0 : TAILORING_POLL_MS);
     return () => {
       isCurrent = false;
       clearTimeout(timer);
     };
-  }, [firmId, candidateId, runId, context]);
+  }, [firmId, candidateId, runId, context, pollAttempt]);
 
   /** Tailor `resumeId` (a base's version 1) for the job; none: the active base's. */
   const start = useCallback((resumeId: string | null) => {
@@ -177,5 +190,5 @@ export function useTailoring({ firmId, candidateId, jobId, onSessionExpired, onT
   }, [firmId, candidateId, jobId, context]);
 
   const dismiss = useCallback(() => setState({ context, tailoring: IDLE }), [context]);
-  return { tailoring, start, dismiss };
+  return { tailoring, start, dismiss, checkProgress, progressUnavailable: !!runId && unavailableRun === runId };
 }

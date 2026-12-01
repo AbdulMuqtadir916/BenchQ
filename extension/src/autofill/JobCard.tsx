@@ -15,7 +15,7 @@ type JobCardProps = {
 };
 
 const BAR =
-  "flex min-w-0 flex-none flex-wrap items-center gap-x-3 gap-y-2 rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-surface-2)] px-3 py-2.5";
+  "flex min-w-0 flex-none flex-wrap items-center gap-x-3 gap-y-1.5 rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-surface-2)] px-3 py-2";
 const TITLE =
   "truncate text-caption font-[700] leading-snug text-[var(--color-text)]";
 const WHO =

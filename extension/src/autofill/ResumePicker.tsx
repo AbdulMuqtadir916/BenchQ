@@ -59,7 +59,7 @@ type ResumePickerProps = {
 const CARD = "grid flex-none gap-2";
 const HEAD = "flex min-w-0 items-center gap-2";
 const LABEL =
-  "flex-none text-caption font-[700] uppercase tracking-widest text-[var(--color-text-3)]";
+  "flex-none text-caption-sm font-[700] uppercase tracking-widest text-[var(--color-text-3)]";
 const FOLD = `grid size-[var(--control-sm)] flex-none place-items-center rounded-[var(--radius-sm)] text-[var(--color-text-3)] transition-[background,color] ${MOTION} hover:bg-[var(--color-surface-2)] hover:text-[var(--color-text)] [&_svg]:size-[var(--icon-md)] [&_svg]:transition-transform aria-expanded:[&_svg]:rotate-180 motion-reduce:[&_svg]:transition-none`;
 /** The résumé in use and its eye, joined in one box, as Simplify's row. */
 const BOX =

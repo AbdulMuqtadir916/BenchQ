@@ -32,6 +32,8 @@ import {
   reloadIfManifestIsStale,
 } from "./autofill/manifest-check";
 import { forgetTabs } from "./autofill/use-autofill";
+import { fillContext, pendingPicks } from "./autofill/pending-fill";
+import PanelNotice from "./PanelNotice";
 import { forgetPostings } from "./autofill/use-posting";
 import AddJobCard, { forgetJobDrafts } from "./autofill/AddJobCard";
 import { useTabConnection } from "./autofill/use-tab-connection";
@@ -77,7 +79,7 @@ const LIST =
   "relative -mx-3 min-h-32 flex-1 overflow-y-auto overscroll-contain px-3 pt-0.5 pb-3 [scrollbar-color:var(--color-border-strong)_transparent] [scrollbar-width:thin]";
 const CANDIDATE_LOCK = "candidate-lock";
 /** A saved or applied job: its logo, what it is and where, its facts as badges, and Open job across the foot. */
-const JOB_CARD = `min-w-0 rounded-[var(--radius-xl)] border border-[var(--color-border)] bg-[var(--color-surface)] p-4 shadow-[var(--shadow-xs)] transition-[border-color,box-shadow,transform] ${MOTION} hover:-translate-y-px hover:border-[var(--color-primary)] hover:shadow-[var(--shadow-sm)] motion-reduce:hover:translate-y-0`;
+const JOB_CARD = `min-w-0 rounded-[var(--radius-xl)] border border-[var(--color-border)] bg-[var(--color-surface)] p-4 shadow-[var(--shadow-xs)] transition-[border-color,box-shadow] ${MOTION} hover:border-[var(--color-primary)] hover:shadow-[var(--shadow-sm)]`;
 const BADGE =
   "rounded-[var(--radius-sm)] border border-[var(--color-border)] bg-[var(--color-surface-2)] px-2 py-0.5 text-caption font-[550] text-[var(--color-text-2)]";
 const APPLIED_BADGE =
@@ -176,6 +178,7 @@ function App() {
     tab: activeBrowserTab,
     connection,
     sourceCandidateId,
+    sourceRedirectId,
     checkingSource,
   } = useTabConnection(session?.principal.user_id ?? null);
   const appliedHere =
@@ -187,9 +190,11 @@ function App() {
       : null;
   // The tab the BDE is on now, for an add that finishes after they moved on (Q10).
   const latestTab = useRef(activeBrowserTab);
+  const latestContext = useRef({ candidateId: selectedCandidateId, userId: session?.principal.user_id, connection });
   useEffect(() => {
     latestTab.current = activeBrowserTab;
-  }, [activeBrowserTab]);
+    latestContext.current = { candidateId: selectedCandidateId, userId: session?.principal.user_id, connection };
+  }, [activeBrowserTab, selectedCandidateId, session?.principal.user_id, connection]);
   const tabCandidateId = connection?.candidateId ?? sourceCandidateId;
   const linkedJob =
     jobs.find(
@@ -259,10 +264,11 @@ function App() {
   const connectedTabId = connection?.tabId ?? null;
   const connectedJobId = connection?.applicationId ?? null;
   const disconnectTab = useCallback(() => {
+    if (connection) pendingPicks.delete(fillContext(connection));
     if (connectedTabId !== null)
       void sendToBackground({ type: "disconnect-tab", tabId: connectedTabId });
     if (connectedJobId !== null) forgetForm(connectedJobId);
-  }, [connectedTabId, connectedJobId]);
+  }, [connectedTabId, connectedJobId, connection]);
   const candidateAccessLost = useCallback(() => {
     disconnectTab();
     setError(
@@ -317,26 +323,31 @@ function App() {
       setSelectedCandidateId(candidateId);
       if (candidateId) {
         localStorage.setItem("benchq-selected-candidate", candidateId);
-        await loadJobs(candidateId);
+        try {
+          await loadJobs(candidateId);
+        } catch (error) {
+          if (isSessionExpired(error)) throw error;
+          if (generation === sessionGeneration.current) setError("Could not load jobs for this candidate. Refresh and try again.");
+        }
       } else {
         localStorage.removeItem("benchq-selected-candidate");
         setJobs([]);
       }
     } catch (e) {
       if (generation !== sessionGeneration.current) return;
+      if (isSessionExpired(e)) {
+        expireSession();
+        return;
+      }
       setSession(null);
       setCandidates([]);
       setSelectedCandidateId("");
       setJobs([]);
-      setError(
-        isSessionExpired(e)
-          ? "Your BenchQ session expired. Sign in and retry."
-          : "Could not reach BenchQ. Check the app connection and retry.",
-      );
+      setError("Could not reach BenchQ. Check the app connection and retry.");
     } finally {
       if (generation === sessionGeneration.current) setLoading(false);
     }
-  }, [loadJobs]);
+  }, [expireSession, loadJobs]);
   const chooseCandidate = useCallback(
     async (candidateId: string) => {
       setSelectedCandidateId(candidateId);
@@ -402,6 +413,12 @@ function App() {
           current.principal.role !== session.principal.role ||
           current.principal.firm_id !== session.principal.firm_id
         ) {
+          sessionGeneration.current += 1;
+          latestJobsLoad.current += 1;
+          forgetTabs();
+          forgetJobDrafts();
+          forgetPostings();
+          setAppliedResult(null);
           await refresh();
         }
       } catch (e) {
@@ -555,10 +572,13 @@ function App() {
   const selectedCandidate =
     candidates.find((candidate) => candidate.id === selectedCandidateId) ??
     null;
+  const redirectedJob = !connection && !loadingJobs && sourceRedirectId && sourceCandidateId === selectedCandidate?.id
+    ? jobs.find((job) => job.id === sourceRedirectId && job.candidate_id === sourceCandidateId && job.status === "saved") : null;
+  const addGeneration = sessionGeneration.current;
   // A job on the page the BDE is looking at, not yet one of the candidate's: added and Saved, then this tab connects, as
   // the BDE is already on the form (Q10), with no tab of its own.
   const addJobCard =
-    !connection &&
+    !connection && !redirectedJob &&
     !checkingSource &&
     selectedCandidate &&
     (!sourceCandidateId || sourceCandidateId === selectedCandidate.id) &&
@@ -575,11 +595,15 @@ function App() {
         onPageTitle={showPageTitle}
         onShown={setIsAddJobShown}
         onDetailsShown={setIsAddJobDetailsShown}
+        onSessionExpired={expireSession}
         onUseTab={(known) => {
           const job = jobs.find(({ id }) => id === known.id);
           if (job?.status === "saved") void connectThisTab(job);
         }}
         onAdded={(application) => {
+          const current = latestContext.current;
+          if (addGeneration !== sessionGeneration.current || current.userId !== session?.principal.user_id
+            || current.candidateId !== selectedCandidate.id) return;
           loadJobs(selectedCandidate.id).catch(() => undefined);
           // This tab, while it still shows the page the job was added from; if it moved on meanwhile, the job opens in
           // a tab of its own, so no other page is connected to it.
@@ -590,6 +614,7 @@ function App() {
             now.id === activeBrowserTab.id &&
             now.url === activeBrowserTab.url,
           );
+          if (current.connection) return;
           void (isSamePage
             ? connectThisTab(application)
             : openJob(application));
@@ -598,6 +623,11 @@ function App() {
     ) : null;
   const jobsArea = (
     <>
+      {redirectedJob && <PanelNotice title="Confirm the redirected job" warning actions={
+        <button type="button" className={button("secondary", "compact")} onClick={() => void connectThisTab(redirectedJob)}>Use this tab</button>
+      }>
+        BenchQ opened {redirectedJob.title || "a saved job"} for {selectedCandidate?.full_name}. Confirm this page is the same job.
+      </PanelNotice>}
       {addJobCard}
       {/* On a job's page the panel adds that job: the candidate and the job alone, no Saved or Applied under them. */}
       {!(isAddJobShown && addJobCard) && (
@@ -938,6 +968,7 @@ function App() {
                 }
                 applying={busy === connection.applicationId}
                 isApplied={linkedJob?.status === "applied"}
+                shortcutsBlocked={isSettingsOpen}
                 onApply={
                   linkedJob?.status === "saved"
                     ? (form, resumeId) => void apply(linkedJob, form, resumeId)

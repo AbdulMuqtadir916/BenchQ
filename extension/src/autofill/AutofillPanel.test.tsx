@@ -5,7 +5,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { applicationUrl, type Application } from "../api";
 import { installDialog } from "../test/dialog";
 import { fakeChrome, type FakeChrome } from "../test/fake-chrome";
+import { answerPanelWindow } from "../panel-window";
 import AutofillPanel from "./AutofillPanel";
+import { pendingPicks } from "./pending-fill";
 import { forgetOwnFiles } from "./own-files";
 import type { AppliedForm, Connection, ReviewRow, TabField } from "./types";
 import { useAutofill } from "./use-autofill";
@@ -198,6 +200,7 @@ function show(
     source,
   });
   vi.mocked(useTailoring).mockReturnValue({
+    checkProgress: vi.fn(), progressUnavailable: false,
     tailoring,
     start: tailorStart,
     dismiss: tailorDismiss,
@@ -252,6 +255,7 @@ function update(state: State, resumes: Resumes) {
     source,
   });
   vi.mocked(useTailoring).mockReturnValue({
+    checkProgress: vi.fn(), progressUnavailable: false,
     tailoring,
     start: tailorStart,
     dismiss: tailorDismiss,
@@ -307,6 +311,7 @@ afterEach(() => {
   refreshFailed = false;
   // The BDE's own file outlives the panel while the side panel is open: each test starts without one.
   forgetOwnFiles();
+  pendingPicks.clear();
   vi.clearAllMocks();
 });
 
@@ -1813,6 +1818,7 @@ describe("the résumé the answers come from", () => {
     );
     expect(autofill).toHaveBeenCalledTimes(2);
     // A rebuilt panel doesn't swap the same pick again.
+    await act(async () => {});
     act(() => {
       root!.unmount();
     });
@@ -2100,14 +2106,16 @@ describe("the summary a run leaves", () => {
 });
 
 describe("the keyboard shortcuts", () => {
+  const registerPanel = () => act(async () => { answerPanelWindow(); });
   const press = (
     command: string,
     tabId = 7,
     sender: object = { id: "extension-id" },
+    windowId = 1,
   ) =>
     act(async () => {
       fake.runtime.onMessage.fire(
-        { type: "shortcut", command, tabId },
+        { type: "shortcut", command, tabId, windowId },
         sender,
         () => undefined,
       );
@@ -2115,40 +2123,108 @@ describe("the keyboard shortcuts", () => {
 
   it("run Autofill on its key, for this tab's job", async () => {
     show({ fillCount: 1, rows: [row("Email", true)] });
+    await registerPanel();
     await press("run-autofill");
     expect(autofill).toHaveBeenCalledTimes(1);
   });
 
+  it("shows the default or custom Autofill binding and keeps setup off the Autofill page", async () => {
+    show({ fillCount: 1, rows: [row("Email", true)] });
+    await act(async () => {});
+    const action = host.querySelector("[data-slot='autofill-cta']")!;
+    expect(action.querySelector("kbd")).toBeNull();
+    expect(action.textContent).not.toContain("Set shortcut");
+    fake.commands.getAll.mockResolvedValue([{ name: "run-autofill", shortcut: "Alt+Shift+F" }]);
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    expect(action.querySelector("kbd")?.textContent).toBe("Alt + Shift + F");
+    fake.commands.getAll.mockResolvedValue([{ name: "run-autofill", shortcut: "Alt+Shift+J" }]);
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    expect(action.querySelector("kbd")?.textContent).toBe("Alt + Shift + J");
+    expect(action.textContent).not.toContain("Set shortcut");
+    update({ fillCount: 0, rows: [row("Email", true)] }, oneResume);
+    expect(host.querySelector("[data-slot='autofill-cta'] kbd")).toBeNull();
+  });
+
   it("do nothing when Autofill couldn't be clicked", async () => {
     show({ fillCount: 0, rows: [row("Email", true)], scanning: true });
+    await registerPanel();
     await press("run-autofill");
     expect(autofill).not.toHaveBeenCalled();
   });
 
   it("leave another tab's key alone, and a message that isn't the worker's", async () => {
     show({ fillCount: 1, rows: [row("Email", true)] });
+    await registerPanel();
     await press("run-autofill", 8);
     await press("run-autofill", 7, {
       id: "extension-id",
       tab: { id: 7, windowId: 1 },
     });
     await press("run-autofill", 7, { id: "another-extension" });
+    await press("run-autofill", 7, { id: "extension-id" }, 2);
     expect(autofill).not.toHaveBeenCalled();
   });
 
-  it("open Mark applied on its key, with Yes ready for Enter", async () => {
+  it("ignores both shortcuts in a hidden panel or a standalone extension tab", async () => {
+    const onApply = vi.fn();
+    show({ fillCount: 1, rows: [row("Email", false)] }, { onApply });
+    await registerPanel();
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    try {
+      await press("run-autofill");
+      await press("mark-applied");
+    } finally {
+      visibility.mockRestore();
+    }
+    fake.tabs.getCurrent.mockResolvedValue({ id: 15 });
+    await registerPanel();
+    await press("run-autofill");
+    await press("mark-applied");
+    expect(autofill).not.toHaveBeenCalled();
+    expect(host.querySelector("dialog[open]")).toBeNull();
+  });
+
+  it("opens the Autofill fields immediately and keeps focus before, during, and after a shortcut run", async () => {
+    let finish!: () => void;
+    autofill.mockReturnValueOnce(new Promise<void>((resolve) => { finish = resolve; }));
+    const rows = [row("Email", true, ""), row("Phone", true)];
+    show({ fillCount: 1, rows });
+    await registerPanel();
+    const employerInput = document.createElement("input");
+    document.body.append(employerInput);
+    employerInput.focus();
+    try {
+      await press("run-autofill");
+      expect(host.querySelector("[data-slot='fields-fold']")?.getAttribute("aria-expanded")).toBe("true");
+      expect(host.querySelector("[data-slot='fields-status']")?.textContent).toBe("Autofilling…");
+      expect(document.activeElement).toBe(employerInput);
+      update({ fillCount: 1, rows, filling: true }, oneResume);
+      await act(async () => { finish(); });
+      update({ fillCount: 0, rows, outcome: { filled: 1, handedBack: 1, stopped: false } }, oneResume);
+      expect(host.querySelector("[data-slot='review-needed-title']")).not.toBeNull();
+      expect(document.activeElement).toBe(employerInput);
+    } finally {
+      employerInput.remove();
+    }
+  });
+
+  it("opens Mark applied without focusing Yes or applying until confirmed", async () => {
     const onApply = vi.fn();
     show({ fillCount: 0 }, { onApply });
-    await press("mark-applied");
-    expect(
-      host
-        .querySelector("dialog[data-slot='autofill-confirm']")!
-        .hasAttribute("open"),
-    ).toBe(true);
-    expect(document.activeElement).toBe(
-      host.querySelector("[data-slot='mark-applied-confirm']"),
-    );
-    expect(onApply).not.toHaveBeenCalled();
+    await registerPanel();
+    const employerInput = document.createElement("input");
+    document.body.append(employerInput);
+    employerInput.focus();
+    try {
+      await press("mark-applied");
+      expect(host.querySelector("dialog[data-slot='autofill-confirm'][open]")).not.toBeNull();
+      expect(document.activeElement).toBe(employerInput);
+      expect(onApply).not.toHaveBeenCalled();
+      await act(async () => { host.querySelector<HTMLButtonElement>("[data-slot='mark-applied-confirm']")!.click(); });
+      expect(onApply).toHaveBeenCalledOnce();
+    } finally {
+      employerInput.remove();
+    }
   });
 });
 
@@ -3044,7 +3120,7 @@ describe("Tailor for this job", () => {
     show({ fillCount: 1 }, { details: job }, twoResumes);
     expect(
       tailor()!.querySelector("[data-slot='tailor-reload']")!.textContent,
-    ).toContain("couldn't add the new resume to the list");
+    ).toContain("Couldn’t reload résumés");
     expect(tailor()!.textContent).not.toContain("Adding it to the list");
     await click("Reload resumes");
     expect(refresh).toHaveBeenCalled();

@@ -29,7 +29,7 @@ export function fakeChrome() {
       sendMessage: vi.fn<(message: unknown) => Promise<unknown>>(async () => ({ ok: true })), reload: vi.fn(),
     },
     sidePanel: { setPanelBehavior: vi.fn(async () => undefined), open: vi.fn(async () => undefined) },
-    commands: { onCommand: new FakeEvent() },
+    commands: { onCommand: new FakeEvent(), getAll: vi.fn<() => Promise<Array<{ name: string; shortcut: string }>>>(async () => []) },
     tabs: {
       create: vi.fn(async () => {
         nextTab += 1;

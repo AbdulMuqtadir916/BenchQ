@@ -4,6 +4,7 @@ import { accepts, documentOf, DOCX_MIME, fileKey, fitsUpload, formatFor, PDF_MIM
 import { locationSearch } from "./options";
 import { appliedForm, cannotVerifyForm, fieldLabel, forgetForms, formOf, needsRequiredAnswer, rememberRows } from "./form-memory";
 import { forgetOwnFiles } from "./own-files";
+import { pendingPicks } from "./pending-fill";
 import { ownOptions, writeFor } from "./choices";
 import { checkJob, confirmationKey, hostOf } from "./job-check";
 import { withJobSite } from "./job-site";
@@ -205,6 +206,7 @@ export function forgetOpenTabs() {
 
 export function forgetTabs() {
   tabMemory.clear();
+  pendingPicks.clear();
   void forgetStoredMemory();
   forgetForms();
   forgetOwnFiles();
@@ -365,7 +367,7 @@ export function useAutofill({ connection, firmId, resumeId, fileName = null, pic
   // What the run is doing before it fills (taking the old file off, attaching, waiting for the page), for the panel.
   const [step, setStep] = useState<string | null>(null);
   // The last file BenchQ attached on this page (07 Q53).
-  const [attachedFile, setAttachedFile] = useState<string | null>(() => [...memoryOf(connection).attached.values()].at(-1) ?? null);
+  const [attachedFile, setAttachedFile] = useState<string | null>(() => uploadedResume(memoryOf(connection)));
   const [filling, setFilling] = useState(false);
   const [outcome, setOutcome] = useState<Outcome | null>(null);
   const [run, setRun] = useState<AutofillRun | null>(null);

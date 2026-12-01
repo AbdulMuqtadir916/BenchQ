@@ -473,6 +473,17 @@ describe("taking a file off through the page's own control (07 Q51)", () => {
     expect(document.querySelector("#mine")).toBeNull();
     expect(document.querySelector("#r")).toBe(upload);
   });
+
+  it("prevents form submission when a tracked attachment's Remove button defaults to submit", async () => {
+    const filler = await attached(`<form>${UPLOAD.replace('type="button" aria-label="Remove file"', "")}</form>`);
+    const remove = element<HTMLButtonElement>("#mine");
+    remove.setAttribute("aria-label", "Remove file");
+    remove.addEventListener("click", () => queueMicrotask(() => remove.parentElement?.remove()));
+    const submit = vi.fn((event: Event) => expect(event.defaultPrevented).toBe(true));
+    document.querySelector("form")!.addEventListener("submit", submit);
+    expect(await filler.removeFile(NAME)).toBe(true);
+    expect(submit).toHaveBeenCalledOnce();
+  });
 });
 
 describe("taking back a fill another résumé made (07 Q24)", () => {

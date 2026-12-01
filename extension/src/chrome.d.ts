@@ -28,7 +28,10 @@ declare const chrome: {
     setPanelBehavior(options: { openPanelOnActionClick: boolean }): Promise<void>;
     open(options: { windowId: number }): Promise<void>;
   };
-  commands: { onCommand: ChromeEvent<(command: string, tab?: ChromeTab) => void> };
+  commands: {
+    onCommand: ChromeEvent<(command: string, tab?: ChromeTab) => void>;
+    getAll?(): Promise<Array<{ name?: string; shortcut?: string }>>;
+  };
   tabs: {
     create(options: { url: string; windowId?: number; active?: boolean }): Promise<ChromeTab>;
     query(info: { active?: boolean; currentWindow?: boolean; url?: string }): Promise<ChromeTab[]>;

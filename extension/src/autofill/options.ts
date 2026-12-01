@@ -319,17 +319,24 @@ export const locationSearch = (answer: string) => locationParts(answer).cityLabe
 
 /** Match an actual city label. Equivalent city and region results keep the dropdown's order. */
 export function locationOption(answer: string, options: FieldOption[]) {
+  const listed = new Set<string>();
+  const unique = options.filter(({ label }) => {
+    const key = canonical(label);
+    if (listed.has(key)) return false;
+    listed.add(key);
+    return true;
+  });
   const wanted = locationParts(answer);
-  const cities = options.map((option) => ({ option, ...locationParts(option.label) })).filter(({ city, country }) =>
+  const cities = unique.map((option) => ({ option, ...locationParts(option.label) })).filter(({ city, country }) =>
     city === wanted.city && (!wanted.country || !country || country === wanted.country));
   const regionMatches = wanted.region ? cities.filter(({ region }) => region === wanted.region) : [];
   if (regionMatches.length) {
     const countries = new Set(regionMatches.map(({ country }) => country).filter(Boolean));
     return { id: countries.size > 1 ? null : regionMatches[0]!.option.id, reason: LOCATION_AMBIGUOUS };
   }
-  const exact = options.filter(({ label }) => canonical(label) === canonical(answer));
-  if (exact.length) return { id: only(exact), reason: LOCATION_AMBIGUOUS };
-  const country = countryFor(answer, options);
+  const exact = unique.find(({ label }) => canonical(label) === canonical(answer));
+  if (exact) return { id: exact.id, reason: LOCATION_AMBIGUOUS };
+  const country = countryFor(answer, unique);
   if (country) return { id: country, reason: LOCATION_NOT_FOUND };
   const matching = (wanted.region ? cities.filter(({ region }) => !region) : cities).map(({ option }) => option);
   return { id: only(matching), reason: matching.length > 1 ? LOCATION_AMBIGUOUS : LOCATION_NOT_FOUND };

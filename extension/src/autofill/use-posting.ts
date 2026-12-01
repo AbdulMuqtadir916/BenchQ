@@ -7,6 +7,7 @@ export type Posting =
   | { status: "none" }
   | { status: "loading" }
   | { status: "error" }
+  | { status: "missing" }
   | { status: "ready"; posting: BenchqJob };
 
 /** Postings read while the panel is open, by firm, candidate and posting: the details page opens again at once. */
@@ -38,7 +39,7 @@ export function usePosting(firmId: string | null, userId: string, candidateId: s
       (error: unknown) => {
         if (!isCurrent || generation !== sessionGeneration) return;
         if (isSessionExpired(error)) expired.current();
-        setResult({ key, posting: { status: "error" } });
+        setResult({ key, posting: { status: (error as { status?: number })?.status === 404 ? "missing" : "error" } });
       },
     );
     return () => { isCurrent = false; };

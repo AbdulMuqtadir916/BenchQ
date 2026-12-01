@@ -1,8 +1,14 @@
+let panelWindow: number | undefined;
+
+export function isVisiblePanelInWindow(windowId: number | undefined) {
+  return windowId !== undefined && panelWindow === windowId && document.visibilityState === "visible";
+}
+
 /** The panel's answer to "is BenchQ open in this window?", which the job page's launcher asks (assistant.ts,
  * `assistant-visible`). Chrome's getContexts reports a side panel's window as -1, so the panel answers for itself. A
  * panel in another window stays silent: the first answer wins, so a "no" from it could hide this window's own panel. */
 export function answerPanelWindow() {
-  let panelWindow: number | undefined;
+  panelWindow = undefined;
   let isKnown = false;
   // index.html opened as a tab is not the side panel.
   const known = Promise.all([chrome.windows.getCurrent(), chrome.tabs.getCurrent()])

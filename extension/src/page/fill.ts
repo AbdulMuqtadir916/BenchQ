@@ -370,6 +370,17 @@ function listed(entry: Entry, found: HTMLElement[]): ChoiceList {
 
 /** Writes one field at a time for the panel. Prior values stay here in the page, so undo ends with the page and
  * nothing the BDE typed leaves it. */
+function clickWithoutSubmitting(control: HTMLElement) {
+  const form = control instanceof HTMLButtonElement ? control.form : null;
+  const preventSubmit = (event: Event) => event.preventDefault();
+  form?.addEventListener("submit", preventSubmit, true);
+  try {
+    control.click();
+  } finally {
+    form?.removeEventListener("submit", preventSubmit, true);
+  }
+}
+
 export function createFiller(registry: () => Registry | null, canWrite: (context: WriteContext) => Promise<boolean> = async () => true) {
   let filled: Filled[] = [];
   // A search box may temporarily show our query instead of its saved selection.
@@ -387,7 +398,7 @@ export function createFiller(registry: () => Registry | null, canWrite: (context
         .filter(element => isVisible(element) && !element.matches(":disabled") && REMOVE_CONTROL.test(controlWords(element)));
       if (controls.length > 1) return false;
       if (controls.length === 0) continue;
-      controls[0]!.click();
+      clickWithoutSubmitting(controls[0]!);
       for (let waited = 0; waited < FILE_WAIT_MS; waited += FILE_STEP_MS) {
         if (!chip.isConnected || !isVisible(chip) || !namesFile(textOf(chip), name)) return true;
         await pause(FILE_STEP_MS);
@@ -614,14 +625,7 @@ export function createFiller(registry: () => Registry | null, canWrite: (context
       const filename = entry && currentAttachment(entry, name);
       if (!entry || !filename) return false;
       const control = entry.controls[0]!;
-      const form = control instanceof HTMLButtonElement ? control.form : null;
-      const preventSubmit = (event: Event) => event.preventDefault();
-      form?.addEventListener("submit", preventSubmit, true);
-      try {
-        control.click();
-      } finally {
-        form?.removeEventListener("submit", preventSubmit, true);
-      }
+      clickWithoutSubmitting(control);
       for (let waited = 0; waited < FILE_WAIT_MS; waited += FILE_STEP_MS) {
         if (!filename.isConnected || !isVisible(filename) || readCurrent(entry) !== name) return true;
         await pause(FILE_STEP_MS);

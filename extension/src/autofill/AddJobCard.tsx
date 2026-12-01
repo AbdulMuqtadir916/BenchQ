@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { addJob, BENCHQ_URL, getCandidateJob, type Application, type BenchqJob } from "../api";
-import { ALERT, button, MOTION, MUTED_TEXT, SOFT_TEXT } from "../ui";
+import { addJob, BENCHQ_URL, getCandidateJob, isSessionExpired, type Application, type BenchqJob } from "../api";
+import { button, MOTION, MUTED_TEXT, SOFT_TEXT } from "../ui";
+import PanelNotice from "../PanelNotice";
 import { CompanyLogo } from "./CompanyLogo";
 import { CHECK, SPINNER_ICON } from "./icons";
 import { readSourceJob } from "./connection-store";
@@ -37,6 +38,7 @@ type AddJobCardProps = {
   knownJobs?: readonly KnownJob[];
   onPageTitle?: (id: string, title: string) => void;
   onAdded: (application: Application) => void;
+  onSessionExpired?: () => void;
   /** Connects this tab to the saved job it shows (#130): offered instead of adding it again. */
   onUseTab?: (job: KnownJob) => void;
   /** Whether the card shows a job (to add, to use, or to allow reading): the panel is then the page that adds it. */
@@ -169,7 +171,7 @@ export default function AddJobCard(props: AddJobCardProps) {
   return <CaptureCard key={JSON.stringify([props.userId, props.firmId, props.candidateId, props.tab?.id, props.tab?.url])} {...props} />;
 }
 
-function CaptureCard({ userId, tab, firmId, candidateId, candidateName, knownUrls, knownJobs = [], onAdded, onUseTab, onPageTitle, onShown, onDetailsShown }: AddJobCardProps) {
+function CaptureCard({ userId, tab, firmId, candidateId, candidateName, knownUrls, knownJobs = [], onAdded, onSessionExpired, onUseTab, onPageTitle, onShown, onDetailsShown }: AddJobCardProps) {
   // Re-read only legacy placeholders whose saved URL identifies this exact posting.
   const legacy = knownJobs.find(known => tab && known.url === tab.url
     && placeholderTitle(known.title, jobIdsOf(tab.url)));
@@ -210,12 +212,13 @@ function CaptureCard({ userId, tab, firmId, candidateId, candidateName, knownUrl
       (error: unknown) => {
         // A 404 is a job this candidate doesn't have, so the page's reading is what gets saved. Anything else is said.
         if (isLive) setLookup({ tabId, candidateId, firmId, job: null });
-        if (isLive && (error as { status?: number }).status !== 404) {
+        if (isLive && isSessionExpired(error)) onSessionExpired?.();
+        else if (isLive && (error as { status?: number }).status !== 404) {
           setState({ status: "error", text: "Couldn't check whether BenchQ already has this job. Saving uses what the page shows." });
         }
       });
     return () => { isLive = false; };
-  }, [tabId, firmId, candidateId]);
+  }, [tabId, firmId, candidateId, onSessionExpired]);
   // The site, while BenchQ may not read it: the page is read once the BDE allows it (`allowed` counts the grants).
   const [access, setAccess] = useState<SiteAccess | null>(null);
   const [isDenied, setIsDenied] = useState(false);
@@ -290,13 +293,13 @@ function CaptureCard({ userId, tab, firmId, candidateId, candidateName, knownUrl
         To add it to {candidateName}&apos;s Saved jobs, BenchQ needs to read <strong className="font-[550]">{access.host}</strong>.
         Choose Allow when Chrome asks.
       </p>
-      {isDenied && <p role="alert" className={ALERT}>Not allowed. BenchQ can&apos;t read {access.host}, so it can&apos;t add this job from here.</p>}
+      {isDenied && <PanelNotice title="Site access wasn’t granted" warning>Allow access to {access.host} to read this posting.</PanelNotice>}
       <button type="button" data-slot="add-job-allow" className={`w-full ${button("primary", "large")}`} disabled={isAsking} onClick={() => void allow()}>
         {isDenied ? "Ask again" : `Allow on ${access.host}`}
       </button>
     </section> };
   }
-  if (tabId === null || !job) return { node: state.status === "error" ? <p className={ALERT} role="alert">{state.text}</p> : null, isJob: false };
+  if (tabId === null || !job) return { node: state.status === "error" ? <PanelNotice title="Couldn’t read this job">{state.text}</PanelNotice> : null, isJob: false };
 
   // Still the page of the job BenchQ has (not one the tab moved on to): show BenchQ's details, not the page's reading.
   const sameKnown = known?.url && isSameJob(job.url, known.url) ? known : null;
@@ -310,8 +313,8 @@ function CaptureCard({ userId, tab, firmId, candidateId, candidateName, knownUrl
   const isBusy = state.status === "adding";
   const editFields = !sameKnown && !isAdded && (editing || missing);
   const details = detailsOf(shown);
+  const errorNotice = state.status === "error" && <PanelNotice title="Couldn’t add this job">{state.text}</PanelNotice>;
   const add = async () => {
-    setIsDetailsShown(false);
     setState({ status: "adding" });
     try {
       const fresh = await readJobPage(tabId);
@@ -319,19 +322,24 @@ function CaptureCard({ userId, tab, firmId, candidateId, candidateName, knownUrl
       if (!isSamePosting(fresh, job)) {
         // The card shows what the page shows now. The BDE's edits stay with this posting's link (`drafts`): another
         // job's page starts from its own reading, and the same one again has them back.
+        setIsDetailsShown(false);
         setJob(fresh?.isJobPage ? fresh : null);
         setState({ status: "error", text: "The posting changed. Review its current details before saving." });
         return;
       }
       const application = await (sameKnown ? addJob(candidateId, shown, sameKnown) : addJob(candidateId, shown));
-      if (!mounted.current) return;
       // Saved: the edits are the job's now. The card keeps showing them until the tab connects to it.
       drafts.delete(key);
-      setState({ status: "added", text: sameKnown ? `Saved to ${candidateName}'s jobs.`
-        : application.application_created ? `Added to ${candidateName}'s Saved jobs.` : `Already in ${candidateName}'s jobs.` });
+      if (mounted.current) {
+        setIsDetailsShown(false);
+        setState({ status: "added", text: sameKnown ? `Saved to ${candidateName}'s jobs.`
+          : application.application_created ? `Added to ${candidateName}'s Saved jobs.` : `Already in ${candidateName}'s jobs.` });
+      }
       onAdded(application);
     } catch (error) {
-      setState({ status: "error", text: `Couldn't add this job. ${error instanceof Error ? error.message : "Try again."}` });
+      if (!mounted.current) return;
+      if (isSessionExpired(error) && onSessionExpired) onSessionExpired();
+      else setState({ status: "error", text: isSessionExpired(error) ? "Sign in to BenchQ again." : error instanceof Error ? error.message : "Try again." });
     }
   };
 
@@ -342,7 +350,7 @@ function CaptureCard({ userId, tab, firmId, candidateId, candidateName, knownUrl
     // The design's Job Details page, for the job as the card has it (the BDE's edits too), with Save at its foot.
     const facts = factsOf({ title: shown.title || "Job on this page", company: shown.company, location: shown.location,
       logoUrl: shown.logoUrl, description: shown.description }, shown);
-    return { isJob: true, isDetails: true, node: <JobDetails job={facts} onBack={() => setIsDetailsShown(false)} actions={<>
+    return { isJob: true, isDetails: true, node: <JobDetails job={facts} onBack={() => setIsDetailsShown(false)} actionNotice={errorNotice} actions={<>
       <button type="button" data-slot="add-job-details-back" className={button("secondary", "large")} onClick={() => setIsDetailsShown(false)}>Back</button>
       {save}
     </>} /> };
@@ -378,9 +386,9 @@ function CaptureCard({ userId, tab, firmId, candidateId, candidateName, knownUrl
         </div>)}
       </dl>}
     </section>
+    {errorNotice}
     {save}
     {isAdded && <p role="status" className={`flex items-center justify-center gap-1 ${MUTED_TEXT} [&_svg]:size-[var(--icon-sm)]`}>{CHECK}{state.text}</p>}
-    {state.status === "error" && <p role="alert" className={ALERT}>{state.text}</p>}
     <div className="flex flex-wrap items-center justify-center gap-x-5 gap-y-1">
       {!sameKnown && !isAdded && !isBusy && (editFields
         ? !missing && <button type="button" data-slot="add-job-done" className={QUIET_ACTION} onClick={() => setEditing(false)}>Done editing</button>

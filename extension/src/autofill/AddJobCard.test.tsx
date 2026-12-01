@@ -120,6 +120,22 @@ describe("adding the job on this page", () => {
     expect(host.querySelector("[role='status']")?.textContent).toBe("Added to Priya's Saved jobs.");
   });
 
+  it("keeps the details open on failure and reports a subsequent save after the card unmounts", async () => {
+    vi.mocked(readJobPage).mockResolvedValue(page);
+    let finish!: (app: Awaited<ReturnType<typeof addJob>>) => void;
+    vi.mocked(addJob).mockRejectedValueOnce(new Error("Request timed out."))
+      .mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    const onAdded = await show();
+    await click("add-job-more");
+    await click("add-job-run");
+    expect(host.querySelector("[data-slot='job-details'] [role='alert']")?.textContent).toContain("Request timed out");
+    await click("add-job-run");
+    await act(async () => { root!.unmount(); });
+    root = null;
+    await act(async () => { finish({ id: "app-1", status: "saved", application_created: true } as Awaited<ReturnType<typeof addJob>>); });
+    expect(onAdded).toHaveBeenCalledOnce();
+  });
+
   it("shows the captured employer logo and lets the recruiter complete a partial job", async () => {
     vi.mocked(readJobPage).mockResolvedValue({ ...page, logoUrl: "https://acme.example/logo.png", description: "" });
     await show();
@@ -230,7 +246,7 @@ describe("a site BenchQ may not read yet (#126)", () => {
     vi.mocked(requestAccess).mockResolvedValue(false);
     await show(vi.fn(), [], [], careers);
     await click("add-job-allow");
-    expect(host.querySelector("[role='alert']")?.textContent).toContain("Not allowed");
+    expect(host.querySelector("[role='status']")?.textContent).toContain("Site access wasn’t granted");
     expect(host.querySelector("[data-slot='add-job-allow']")?.textContent).toBe("Ask again");
     expect(readJobPage).not.toHaveBeenCalled();
   });

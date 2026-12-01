@@ -112,15 +112,16 @@ function SectionView({ section }: { section: Section }) {
 type JobDetailsProps = {
   job: JobFacts;
   /** Whether the description is still being read from BenchQ, or couldn't be (`onRetry` reads it again). */
-  descriptionStatus?: "ready" | "loading" | "error";
+  descriptionStatus?: "ready" | "loading" | "error" | "missing";
   onRetry?: () => void;
   onBack: () => void;
   actions?: ReactNode;
+  actionNotice?: ReactNode;
 };
 
 /** The job's own page in the panel (the design's Job Details): the job at the top with its facts as badges, its
  * description in sections, its pay and posting facts, and actions fixed at the foot. Back returns to where the BDE was. */
-export default function JobDetails({ job, descriptionStatus = "ready", onRetry, onBack, actions }: JobDetailsProps) {
+export default function JobDetails({ job, descriptionStatus = "ready", onRetry, onBack, actions, actionNotice }: JobDetailsProps) {
   const sections = sectionsOf(job.description);
   const facts: Array<[ReactNode, string | null | undefined]> = [[PIN_ICON, job.location], [CLOCK_ICON, job.employmentType], [HOME_ICON, job.workMode]];
   const badges = facts.filter((badge): badge is [ReactNode, string] => Boolean(badge[1]));
@@ -147,12 +148,16 @@ export default function JobDetails({ job, descriptionStatus = "ready", onRetry, 
             <p className={ALERT} role="alert">Could not load the job&apos;s description.</p>
             {onRetry && <button type="button" className={TEXT_BUTTON} onClick={onRetry}>Try again</button>}
           </div>
+            : descriptionStatus === "missing" ? <p className={ALERT} role="alert">This posting is no longer available for the candidate.</p>
             : sections.length > 0 ? sections.map((section, index) => <SectionView key={index} section={section} />)
               : <p className={TEXT}>This posting gives no description.</p>}
         <Facts title="Compensation" rows={[["Base salary", job.pay]]} />
         <Facts title="Posting" rows={[["Posted", job.posted], ["Job ID", job.requisitionId]]} />
       </div>
     </div>
-    {actions && <div data-slot="job-details-actions" className="flex flex-none gap-3 border-t border-[var(--color-border)] bg-[var(--color-surface)] p-3 *:flex-1">{actions}</div>}
+    {actions && <div className="grid flex-none gap-2 border-t border-[var(--color-border)] bg-[var(--color-surface)] p-3">
+      {actionNotice}
+      <div data-slot="job-details-actions" className="flex gap-3 *:flex-1">{actions}</div>
+    </div>}
   </section>;
 }

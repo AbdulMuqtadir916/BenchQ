@@ -73,20 +73,31 @@ describe("opening a job", () => {
 });
 
 describe("the keyboard shortcuts", () => {
-  it("open the panel and pass the key on, with the tab it was pressed on", () => {
+  it("passes the key to a live panel without opening or focusing it, or queuing the action", async () => {
+    fake.runtime.sendMessage.mockRejectedValueOnce(new Error("No receiver"));
     fake.commands.onCommand.fire("run-autofill", { id: 7, windowId: 3 });
-    expect(fake.sidePanel.open).toHaveBeenCalledWith({ windowId: 3 });
-    expect(fake.runtime.sendMessage).toHaveBeenCalledWith({ type: "shortcut", command: "run-autofill", tabId: 7 });
+    await settle();
+    expect(fake.sidePanel.open).not.toHaveBeenCalled();
+    expect(fake.windows.update).not.toHaveBeenCalled();
+    expect(fake.tabs.update).not.toHaveBeenCalled();
+    expect(fake.runtime.sendMessage).toHaveBeenCalledExactlyOnceWith({ type: "shortcut", command: "run-autofill", tabId: 7, windowId: 3 });
+    expect(fake.storage.session.set).not.toHaveBeenCalled();
   });
 
   it("pass Mark applied on the same way", () => {
     fake.commands.onCommand.fire("mark-applied", { id: 9, windowId: 1 });
-    expect(fake.runtime.sendMessage).toHaveBeenCalledWith({ type: "shortcut", command: "mark-applied", tabId: 9 });
+    expect(fake.runtime.sendMessage).toHaveBeenCalledWith({ type: "shortcut", command: "mark-applied", tabId: 9, windowId: 1 });
+    expect(fake.sidePanel.open).not.toHaveBeenCalled();
   });
 
   it("leave any other command alone", () => {
     fake.commands.onCommand.fire("_execute_action", { id: 7, windowId: 1 });
     expect(fake.sidePanel.open).not.toHaveBeenCalled();
+    expect(fake.runtime.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it("ignores a command when Chrome did not identify the tab", () => {
+    fake.commands.onCommand.fire("run-autofill", { windowId: 1 });
     expect(fake.runtime.sendMessage).not.toHaveBeenCalled();
   });
 });

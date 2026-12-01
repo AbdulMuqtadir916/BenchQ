@@ -16,7 +16,7 @@ export const SOURCE_JOB_PREFIX = "source-job:";
 export const SOURCE_CANDIDATE_PREFIX = "source-candidate:";
 export const sourceJobKey = (tabId: number) => `${SOURCE_JOB_PREFIX}${tabId}`;
 export const sourceCandidateKey = (tabId: number) => `${SOURCE_CANDIDATE_PREFIX}${tabId}`;
-export type SourceCandidate = { candidateId: string; url: string };
+export type SourceCandidate = { candidateId: string; url: string; redirect?: { url: string; applicationId: string; userId: string } };
 export async function readSourceJob(tabId: number): Promise<string | null> {
   const value = (await chrome.storage.session.get(sourceJobKey(tabId)))[sourceJobKey(tabId)];
   return typeof value === "string" ? value : null;
