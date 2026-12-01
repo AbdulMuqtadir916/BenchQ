@@ -16,6 +16,8 @@ if (scope.__benchqAutofill?.version !== __PAGE_BUILD__) {
   // This page load, as the panel remembers it: one closed and opened again on the same page takes up what it knew,
   // and a reload starts afresh.
   const loadId = globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`;
+  // What the panel knew of this page, by connection (use-autofill.ts `saveMemory`), in memory only: it goes with the page.
+  const memories = new Map<string, unknown>();
 
   scope.__benchqAutofill = {
     version: __PAGE_BUILD__,
@@ -30,6 +32,8 @@ if (scope.__benchqAutofill?.version !== __PAGE_BUILD__) {
     readJob: () => readJob(document),
     readJobForSave: () => readJobForSave(document),
     addEntry: (kind) => addEntry(document, kind),
+    keepMemory: (key, memory) => { memories.set(key, memory); },
+    recallMemory: (key) => memories.get(key) ?? null,
     ...createFiller(() => registry, async context => {
       const allowed = await chrome.runtime.sendMessage({ type: "benchq-check-fill", ...context }).catch(() => false);
       return allowed === true;

@@ -13,7 +13,7 @@ import { buildReview, isLocationChoice, suggestedRow, typeOf, withHistory } from
 import { builtAnswers, saveOffer, shownAnswers } from "./save-answer";
 import { missingAccess, requestAccess, type SiteAccess } from "./site-access";
 import {
-  addEntryIn, chooseChoice, fileShownOnPage, fillChoice, fillField, flaggedFields, focusField, listChoices, readTab, rejectedFields, removeDetectedAttachment, removeFileOnPage, scanTab, takeBackField, undoCount, undoFills,
+  addEntryIn, chooseChoice, fileShownOnPage, fillChoice, fillField, flaggedFields, focusField, keepPageMemory, listChoices, readTab, recallPageMemory, rejectedFields, removeDetectedAttachment, removeFileOnPage, scanTab, takeBackField, undoCount, undoFills,
   type TabScan,
 } from "./tab-bridge";
 import type {
@@ -158,29 +158,29 @@ function memoryOf({ tabId, applicationId }: Connection): TabMemory {
   return fresh;
 }
 
-/** The tab memory, kept in the browser session for the page load it's about (`TabScan.loadId`): the panel's own
- * memory goes when it closes, and a panel opened again on the same page takes up what BenchQ filled there, so its
- * own fills (the résumé's file among them) aren't taken for someone else's. A reload of the page starts afresh. */
+/** The tab memory, kept for the page load it's about (`TabScan.loadId`) by BenchQ's own script on the page, in memory
+ * only (`keepPageMemory`): the panel's own memory goes when it closes, and a panel opened again on the same page takes
+ * up what BenchQ filled there, so its own fills (the résumé's file among them) aren't taken for someone else's. A
+ * reload of the page starts afresh, and closing the tab drops it. It holds the form's answers, so none of it goes into
+ * Chrome storage (docs/team/arbaz.md, `form_data`; PR #169's review). */
 type Stored<T> = T extends Map<infer K, infer V> ? [K, V][] : T extends Set<infer V> ? V[] : T;
 type StoredMemory = { [K in keyof TabMemory]: Stored<TabMemory[K]> } & { loadId: string };
-const STORED_PREFIX = "autofill-memory:";
-const storedKey = ({ tabId, applicationId }: Pick<Connection, "tabId" | "applicationId">) => `${STORED_PREFIX}${tabId}:${applicationId}`;
-const sessionStore = () => (typeof chrome !== "undefined" ? chrome.storage?.session : undefined);
+type MemoryOwner = Pick<Connection, "tabId" | "applicationId" | "userId">;
+/** By the BDE and the application: another BDE signed in on this browser never takes it up. */
+const memoryKey = ({ applicationId, userId }: MemoryOwner) => `${userId}:${applicationId}`;
 
-function saveMemory(connection: Pick<Connection, "tabId" | "applicationId">, memory: TabMemory, loadId: string | null | undefined) {
-  const store = sessionStore();
-  if (!store || !loadId) return;
+function saveMemory(owner: MemoryOwner, memory: TabMemory, loadId: string | null | undefined) {
+  if (!loadId) return;
   const stored = { ...Object.fromEntries(Object.entries(memory).map(([name, value]) =>
     [name, value instanceof Map || value instanceof Set ? [...value] : value])), loadId };
-  void store.set({ [storedKey(connection)]: stored }).catch(() => undefined);
+  void Promise.resolve().then(() => keepPageMemory(owner.tabId, memoryKey(owner), stored)).catch(() => undefined);
 }
 
 /** The memory kept for this page load, put into `memory`: whether there was one. */
-async function restoreMemory(connection: Pick<Connection, "tabId" | "applicationId">, memory: TabMemory, loadId: string | null | undefined) {
-  const store = sessionStore();
-  if (!store || !loadId) return false;
-  const key = storedKey(connection);
-  const stored = (await store.get(key).catch(() => ({} as Record<string, unknown>)))[key] as StoredMemory | undefined;
+async function restoreMemory(owner: MemoryOwner, memory: TabMemory, loadId: string | null | undefined) {
+  if (!loadId) return false;
+  const stored = await Promise.resolve().then(() => recallPageMemory(owner.tabId, memoryKey(owner)))
+    .catch(() => null) as StoredMemory | null;
   if (!stored || stored.loadId !== loadId) return false;
   Object.assign(memory, {
     lastScan: stored.lastScan, autoSteps: stored.autoSteps, settled: new Map(stored.settled), handedBack: new Map(stored.handedBack),
@@ -191,15 +191,7 @@ async function restoreMemory(connection: Pick<Connection, "tabId" | "application
   return true;
 }
 
-async function forgetStoredMemory() {
-  const store = sessionStore();
-  if (!store) return;
-  const all = await store.get(null).catch(() => ({} as Record<string, unknown>));
-  const keys = Object.keys(all).filter((key) => key.startsWith(STORED_PREFIX));
-  if (keys.length > 0) await store.remove(keys).catch(() => undefined);
-}
-
-/** What closing the panel loses: the memory of the tabs it had open. What the session keeps stays. */
+/** What closing the panel loses: the memory of the tabs it had open. What their pages keep stays. */
 export function forgetOpenTabs() {
   tabMemory.clear();
 }
@@ -207,7 +199,6 @@ export function forgetOpenTabs() {
 export function forgetTabs() {
   tabMemory.clear();
   pendingPicks.clear();
-  void forgetStoredMemory();
   forgetForms();
   forgetOwnFiles();
 }
@@ -337,7 +328,7 @@ export function useAutofill({ connection, firmId, resumeId, fileName = null, pic
   useEffect(() => { held.current = isHeld; });
   // Whether the rows on show came from a look begun or ended while held, which may have read another job's page.
   const heldLook = useRef(false);
-  const { tabId, applicationId, candidateId, job, confirmedHosts } = connection;
+  const { tabId, applicationId, candidateId, job, confirmedHosts, userId } = connection;
   // The résumé and application context the review in hand answers from; selection changes wait for this exact scan.
   const [answeredFrom, setAnsweredFrom] = useState<string | null | undefined>(undefined);
   const [reviewedFor, setReviewedFor] = useState<{ applicationId: string; candidateId: string; resumeId: string | null; fileId: string | null; letterFileId: string | null } | null>(null);
@@ -504,8 +495,8 @@ export function useAutofill({ connection, firmId, resumeId, fileName = null, pic
       return value === undefined ? [] : [[row.key, value] as const];
     }));
     rememberRows(formOf(applicationId), next, autofilled);
-    saveMemory({ tabId, applicationId }, memory.current, loadOf.current);
-  }, [applicationId, job, showRows, tabId]);
+    saveMemory({ tabId, applicationId, userId }, memory.current, loadOf.current);
+  }, [applicationId, job, showRows, tabId, userId]);
 
   const scan = useCallback(async (justFilled?: ReadonlySet<string>, reuseBank = false) => {
     // The résumés are still loading: there's nothing to answer from yet.
@@ -530,7 +521,7 @@ export function useAutofill({ connection, firmId, resumeId, fileName = null, pic
     // résumé's file among them, and nothing reads as another résumé's (`restoreMemory`).
     if (page && !restoreTried.current && memory.current.lastScan === 0) {
       restoreTried.current = true;
-      if (await restoreMemory({ tabId, applicationId }, memory.current, page.loadId) && isCurrent()) {
+      if (await restoreMemory({ tabId, applicationId, userId }, memory.current, page.loadId) && isCurrent()) {
         setAttachedFile(uploadedResume(memory.current));
         setIsFollowingSteps(memory.current.autoSteps);
         setResumeQueued(memory.current.resumeRun);
@@ -610,7 +601,7 @@ export function useAutofill({ connection, firmId, resumeId, fileName = null, pic
       isScanRunning.current = false;
       setScanning(false);
     }
-  }, [applicationId, candidateId, resumeId, pickedFile, tabId, loadAnswers, loadFile, loadCoverLetter, readPage, review]);
+  }, [applicationId, candidateId, resumeId, pickedFile, tabId, userId, loadAnswers, loadFile, loadCoverLetter, readPage, review]);
   // The scan for the current résumé, for a click that started before the résumé changed (Allow, while Chrome asks).
   const currentScan = useRef(scan);
   useEffect(() => { currentScan.current = scan; }, [scan]);
@@ -889,7 +880,7 @@ export function useAutofill({ connection, firmId, resumeId, fileName = null, pic
     busy.current = true;
     // Until the run ends here: a panel that leaves the page meanwhile goes on with it once it's back (`resumeRun`).
     memory.current.resumeRun = true;
-    saveMemory({ tabId, applicationId }, memory.current, loadOf.current);
+    saveMemory({ tabId, applicationId, userId }, memory.current, loadOf.current);
     setOutcome(null);
     setUndoNote("");
     setRun({ total: first.length, items: [] });
@@ -964,11 +955,11 @@ export function useAutofill({ connection, firmId, resumeId, fileName = null, pic
       memory.current.resumeRun = false;
       setResumeQueued(false);
     }
-    saveMemory({ tabId, applicationId }, memory.current, loadOf.current);
+    saveMemory({ tabId, applicationId, userId }, memory.current, loadOf.current);
     setFilling(false);
     setRun(null);
     setOutcome(total);
-  }, [applicationId, fillPass, needsConfirmation, scan, settle, shouldStop, tabId, track]);
+  }, [applicationId, fillPass, needsConfirmation, scan, settle, shouldStop, tabId, track, userId]);
 
   /** Takes back BenchQ's fills from another résumé that the picked one doesn't answer, as Undo would, so the form holds
    * nothing of the old résumé; a field the BDE has changed since stays as it is. */

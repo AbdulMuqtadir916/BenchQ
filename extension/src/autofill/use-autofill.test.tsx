@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getResumeAnswers, getResumeFile, saveResumeAnswers } from "../api";
 import { fakeChrome, type FakeChrome } from "../test/fake-chrome";
 import { confirmationKey } from "./job-check";
-import { fileShownOnPage, fillChoice, fillField, flaggedFields, focusField, readTab, rejectedFields, removeDetectedAttachment, removeFileOnPage, scanTab, takeBackField, undoCount, undoFills, type TabScan } from "./tab-bridge";
+import { fileShownOnPage, fillChoice, fillField, flaggedFields, focusField, keepPageMemory, readTab, recallPageMemory, rejectedFields, removeDetectedAttachment, removeFileOnPage, scanTab, takeBackField, undoCount, undoFills, type TabScan } from "./tab-bridge";
 import type { AppliedForm, Connection, FieldKind, FillResult, PageSignals, ResumeFile, TabField } from "./types";
 import { forgetOpenTabs, forgetTabs, useAutofill } from "./use-autofill";
 
@@ -13,6 +13,7 @@ vi.mock("../api", async (actual) => ({ ...await actual<typeof import("../api")>(
 vi.mock("./tab-bridge", () => ({
   scanTab: vi.fn(), readTab: vi.fn(), fillField: vi.fn(), fillChoice: vi.fn(), rejectedFields: vi.fn(), flaggedFields: vi.fn(), focusField: vi.fn(),
   undoFills: vi.fn(), undoCount: vi.fn(), takeBackField: vi.fn(), removeDetectedAttachment: vi.fn(), removeFileOnPage: vi.fn(), fileShownOnPage: vi.fn(),
+  keepPageMemory: vi.fn(), recallPageMemory: vi.fn(),
 }));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -94,6 +95,10 @@ beforeEach(() => {
   vi.mocked(readTab).mockResolvedValue({ values: new Map(), moved: false });
   vi.mocked(removeFileOnPage).mockResolvedValue(false);
   vi.mocked(fileShownOnPage).mockResolvedValue(false);
+  // The page's own script holds the panel's memory of it, as a message to the page carries it.
+  const pageMemory = new Map<string, unknown>();
+  vi.mocked(keepPageMemory).mockImplementation(async (tabId, key, memory) => { pageMemory.set(`${tabId}|${key}`, JSON.parse(JSON.stringify(memory))); });
+  vi.mocked(recallPageMemory).mockImplementation(async (tabId, key) => pageMemory.get(`${tabId}|${key}`) ?? null);
 });
 
 afterEach(async () => {
@@ -1355,6 +1360,10 @@ describe("the picked résumé's file (07 Q49–Q52)", () => {
     expect(statuses()).toEqual([["r", "same"], ["a", "same"]]);
     expect(hook.fillCount).toBe(0);
     expect(hook.attachedFile).toBe(NAME);
+    // The page held it, not Chrome storage: no answer goes there (PR #169's review).
+    expect(recallPageMemory).toHaveBeenCalledWith(7, "user-1:app-1");
+    expect(JSON.stringify([...fake.session])).not.toContain("priya@example.test");
+    expect([...fake.session.keys()].filter((key) => key.startsWith("autofill-memory:"))).toEqual([]);
     // The page loads again: a new form, and what BenchQ knew of the old one is gone.
     await close();
     loadId = "load-2";

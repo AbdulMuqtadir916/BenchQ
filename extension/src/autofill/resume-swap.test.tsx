@@ -50,8 +50,12 @@ it("replaces both document chips through restored uploads and preserves the pick
 
   let registry: Registry | null = null;
   let scans = 0;
+  // The page's script holds the panel's memory of it (page/index.ts), so a panel opened again takes it up.
+  const memories = new Map<string, unknown>();
   vi.stubGlobal("__benchqAutofill", {
     ...createFiller(() => registry),
+    keepMemory: (key: string, memory: unknown) => { memories.set(key, memory); },
+    recallMemory: (key: string) => memories.get(key) ?? null,
     scan: () => {
       const result = scanDocument(document, ++scans, false);
       registry = result.registry;

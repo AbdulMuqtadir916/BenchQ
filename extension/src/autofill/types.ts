@@ -146,6 +146,10 @@ export type PageApi = {
   removeAttachment(target: FieldTarget & { name: string }): Promise<boolean>;
   undo(): Promise<UndoResult>;
   undoCount(): number;
+  /** What the panel knew of this page load, by connection, held by this script in memory only: a panel opened again on
+   * the page takes it up, and it goes with the page. It holds the form's answers, so never Chrome storage. */
+  keepMemory(key: string, memory: unknown): void;
+  recallMemory(key: string): unknown;
 };
 
 /** `source`: where BenchQ found the job (`jobs.source`: `jobspy_linkedin`, `direct`…), for "How did you hear about

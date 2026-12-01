@@ -284,6 +284,18 @@ export async function undoFills(tabId: number): Promise<UndoResult> {
   }), { restored: 0, kept: 0, skipped: 0 });
 }
 
+/** Hands the panel's memory of the tab's page to BenchQ's script in its top frame, which holds it in memory for this
+ * page load only: never Chrome storage, as it holds the form's answers (PR #169's review). */
+export async function keepPageMemory(tabId: number, key: string, memory: unknown): Promise<void> {
+  await inFrames({ tabId, frameIds: [MAIN_FRAME] }, "keepMemory", [key, memory]);
+}
+
+/** The memory the tab's page holds for `key` (`keepPageMemory`), or null. */
+export async function recallPageMemory(tabId: number, key: string): Promise<unknown> {
+  const [found] = await inFrames<unknown>({ tabId, frameIds: [MAIN_FRAME] }, "recallMemory", [key]);
+  return found?.result ?? null;
+}
+
 export async function undoCount(tabId: number): Promise<number> {
   const answers = await inFrames<number>({ tabId, allFrames: true }, "undoCount", []);
   return answers.reduce((total, { result }) => total + result, 0);
