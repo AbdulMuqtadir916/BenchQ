@@ -431,17 +431,21 @@ async def use_version(preset_id: uuid.UUID, body: UseVersionBody, principal: Pri
                        and ((model, effort) != (current.model_id, current.effort or "")
                             or (module.request == "decision" and prompts != stored)))
         key = _key_or_refuse(db) if needs_check else ""
-        was_active, based_on = preset.is_active, current.version
+        was_active, based_on, chosen_id = preset.is_active, current.version, chosen.id
         db.commit()
-        return module, model, effort, prompts, needs_check, key, was_active, based_on
+        return module, model, effort, prompts, needs_check, key, was_active, based_on, chosen_id
 
-    module, model, effort, prompts, needs_check, key, was_active, based_on = await asyncio.to_thread(prepare)
+    module, model, effort, prompts, needs_check, key, was_active, based_on, chosen_id = await asyncio.to_thread(prepare)
     if needs_check:
         await _check_all(key, [(module, model, effort, prompts)], body.force)
 
     def write() -> dict:
         preset = _locked_preset(db, preset_id)
-        if preset.is_active != was_active or preset.current_version != based_on:
+        # The version checked above, still numbered as chosen: a delete while the check ran renumbers the rest, and
+        # the number alone would then make another version the one in use (Abdul's review on #175).
+        still = db.get(AiPresetVersion, chosen_id)
+        if (preset.is_active != was_active or preset.current_version != based_on or still is None
+                or still.preset_id != preset.id or still.version != body.version):
             raise HTTPException(status_code=409, detail="This preset just changed. Reload and try again.")
         if preset.current_version != body.version:
             preset.current_version = body.version
@@ -565,7 +569,7 @@ async def test_preset(preset_id: uuid.UUID, body: SampleBody, principal: Princip
         key = _key_or_refuse(db)
         cfg = AiConfig(module=preset.module, provider=row.provider, model=version.model_id, api_key=key,
                        effort=version.effort or "", prompts=dict(version.prompts or {}), preset_id=preset.id,
-                       preset_version=version.version)
+                       preset_version=version.version, preset_version_id=version.id)
         db.commit()
         return cfg
 

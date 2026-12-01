@@ -75,3 +75,17 @@ def test_the_copy_never_prints_a_bullet_twice_or_a_skill_the_resume_lacks(monkey
     assert copy["skills"]["Data"] == "Python"
     report = copy["_focused_report"]
     assert report["repeated_bullets_dropped"] == 1 and {"item": "Azure SQL", "now": ""} in report["competency_changes"]
+
+
+def test_a_skill_and_its_parts_in_brackets_stay_when_the_resume_states_them():
+    """Abdul's review on #175: "AWS (EC2, S3)" was searched as "aws ec2 s3", missed its own source and went."""
+    resume = "SKILLS LIST: AWS (EC2, S3), SQL Server (T-SQL), ASP.NET Core (MVC, Web API)"
+    plain = competency_gate._plain(resume)
+    for item in ("AWS (EC2, S3)", "SQL Server (T-SQL)", "ASP.NET Core (MVC, Web API)"):
+        assert competency_gate.checked_item(item, plain) == item
+    assert competency_gate.checked_item("AWS (EC2, Lambda)", plain) == ""         # a part the résumé doesn't name
+    draft = {"core_competencies": [{"label": "Cloud", "text": "AWS (EC2, S3)"},
+                                   {"label": "Data", "text": "SQL Server (T-SQL), ASP.NET Core (MVC, Web API)"}]}
+    draft, changes = competency_gate.checked_competencies(draft, resume)
+    assert changes == [] and [c["text"] for c in draft["core_competencies"]] == [
+        "AWS (EC2, S3)", "SQL Server (T-SQL), ASP.NET Core (MVC, Web API)"]

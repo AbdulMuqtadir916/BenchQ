@@ -47,6 +47,9 @@ class AiConfig:
     # The preset and version this setup came from: a run records them (08 Q5).
     preset_id: object = None
     preset_version: int | None = None
+    # The version's own id: the call log numbers the version when it writes the row, so a version deleted and the
+    # rest renumbered while the call ran is still recorded right (Abdul's review on #175).
+    preset_version_id: object = None
 
     def prompt(self, name: str) -> str:
         """A prompt of this module; an empty one is a setup error, never a silent empty prompt."""
@@ -65,7 +68,7 @@ def _preset_config(module: str, db) -> AiConfig:
     preset, version = found
     return AiConfig(module=module, provider=provider, model=version.model_id, api_key=store.shared_key(db),
                     effort=version.effort or "", prompts=dict(version.prompts or {}), preset_id=preset.id,
-                    preset_version=version.version)
+                    preset_version=version.version, preset_version_id=version.id)
 
 
 def ai_config(module: str, db=None) -> AiConfig:

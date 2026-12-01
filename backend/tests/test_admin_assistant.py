@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from backend.assistant import agent
-from backend.assistant.privacy import Firms, firm_placeholder
+from backend.assistant.privacy import Firms, firm_placeholder, redact_phones
 from backend.assistant.tools import TOOLS, run_tool
 from backend.models.db import LlmCallLog
 from backend.tests.ai_support import set_up_ai
@@ -280,3 +280,72 @@ def test_totals_across_firms_are_given_so_the_model_never_adds_them_up(test_db, 
     assert list(audit["by_record_type"].values()) == sorted(audit["by_record_type"].values(), reverse=True)
     described = {name: spec["function"]["description"] for name, (_, spec) in TOOLS.items()}
     assert "team_summary" in described["list_firms"] and "LOGIN" in described["audit_summary"]
+
+
+# ── Abdul's review on #175 ───────────────────────────────────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("said,sent", [
+    ("Call 4155550199 2026-11-01", "Call [phone] 2026-11-01"),
+    ("Call 4155550199 6505550123", "Call [phone] [phone]"),
+    ("Call 2026-11-01 4155550199", "Call 2026-11-01 [phone]"),
+    ("Call +1 (415) 555-0199 today", "Call [phone] today"),
+    ("Call +91 98765 43210 or 9876543210", "Call [phone] or [phone]"),
+    ("On 2026-11-01 we made 1234 calls", "On 2026-11-01 we made 1234 calls"),
+])
+def test_each_phone_number_goes_and_a_date_or_number_beside_it_stays(said, sent):
+    """P1: a phone beside a date or another phone was sent whole, the run judged as one number."""
+    assert redact_phones(said) == sent
+
+
+def test_a_firm_with_a_two_letter_name_is_swapped_and_stops_no_question(test_db, accounts):
+    """P2: a valid firm named "AB" has no name form of three letters, and building `Firms` failed for every question."""
+    short = make_firm(test_db, make_plan(test_db, name="Plan AB"), slug="abfirm", name="AB")
+    firms = Firms(test_db)
+    placeholder = firm_placeholder(short.id)
+    assert firms.scrub("What did AB spend?") == f"What did {placeholder} spend?"
+    assert firms.scrub("ABC and ab testing") == "ABC and ab testing"          # only the name itself, as written
+
+
+def test_the_candidate_limit_counts_only_working_candidates_assigned_to_a_bde(test_db, accounts):
+    """P2: Q45 counts a candidate assigned to a BDE and on bench, interviewing or at offer, as the admin page does."""
+    from backend.models.candidates import Candidate
+    firm = make_firm(test_db, make_plan(test_db, name="Plan One", candidate_limit=1), slug="one-firm", name="One Firm")
+    manager = make_user(test_db, firm, email="m@one.test", role="MANAGER")
+    bde = make_user(test_db, firm, email="b@one.test", role="BDE")
+    candidate = Candidate(firm_id=firm.id, manager_id=manager.id, created_by_user_id=manager.id, work_auth="H1B")
+    test_db.add(candidate)
+    test_db.flush()
+    firms = Firms(test_db)
+    placeholder = firms.placeholder(firm.id)
+
+    def at_limit():
+        out = run_tool(test_db, firms, "plans_summary", "{}")
+        return [row["firm"] for row in out["firms_at_or_over_candidate_limit"]]
+
+    assert placeholder not in at_limit()                                          # unassigned
+    candidate.bde_id = bde.id
+    test_db.flush()
+    assert placeholder in at_limit()                                              # assigned and on bench
+    candidate.status = "PLACED"
+    test_db.flush()
+    assert placeholder not in at_limit()
+    row = next(r for r in run_tool(test_db, firms, "list_firms", "{}")["firms"] if r["firm"] == placeholder)
+    assert (row["candidates"], row["candidates_in_limit"]) == (1, 0)
+
+
+def test_a_provider_error_that_echoes_the_question_is_logged_by_its_type_only(test_db, accounts, monkeypatch):
+    """P2: the call log kept the provider's message, so a message echoing the question saved the chat's text."""
+    class Refusing:
+        def __init__(self):
+            self.chat = SimpleNamespace(completions=SimpleNamespace(create=self.create))
+
+        async def create(self, **request):
+            raise RuntimeError("Provider rejected message: How much did we spend on December 1?")
+
+    monkeypatch.setattr(agent, "_client", lambda key: Refusing())
+    with pytest.raises(agent.AssistantUnavailable):
+        import asyncio
+        asyncio.run(agent.answer(test_db, _config(test_db), [agent.Turn("user", "How much did we spend on December 1?")]))
+    test_db.expire_all()
+    rows = test_db.query(LlmCallLog).filter(LlmCallLog.purpose == "admin_assistant").all()
+    assert len(rows) == 1 and rows[0].success is False and rows[0].error == "RuntimeError"

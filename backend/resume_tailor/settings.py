@@ -106,6 +106,7 @@ class Setup:
     effort: str = ""
     preset_id: object = None
     preset_version: int | None = None
+    preset_version_id: object = None
 
     def format(self, step: str) -> dict:
         """The request's format for a step; revise answers in the draft's, under its own name."""
@@ -138,4 +139,5 @@ def read_setup(db) -> Setup:
             raise TailorSetupError(f"the {name} prompt {why}")
     return Setup(model=cfg.model, api_key=cfg.api_key, prompts={name: cfg.prompts[name] for name in DEFAULT_PROMPTS},
                  formats={step: response_format(step) for step in FORMAT_STEPS}, effort=cfg.effort,
-                 preset_id=cfg.preset_id, preset_version=cfg.preset_version)
+                 preset_id=cfg.preset_id, preset_version=cfg.preset_version,
+                 preset_version_id=cfg.preset_version_id)

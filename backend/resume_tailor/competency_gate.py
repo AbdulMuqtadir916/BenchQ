@@ -48,18 +48,27 @@ def _states(resume: str, phrase: str) -> bool:
 
 
 def _runs(item: str) -> list:
-    """The runs of consecutive named words in `item`, each as a list of words."""
+    """The runs of consecutive named words in `item`, each as a list of words. Punctuation ends a run: "AWS (EC2, S3)"
+    is AWS, EC2 and S3, each as the résumé may print it, never "AWS EC2 S3" (Abdul's review on #175)."""
     runs, current = [], []
+
+    def close():
+        nonlocal current
+        if current:
+            runs.append(current)
+        current = []
+
     for token in _TOKEN.findall(item):
+        if token[:1] in "([{":
+            close()
         word = token.strip(_EDGE).rstrip(".")      # a line's closing full stop, never ".NET"'s leading one
         if word and _NAMED.search(word):
             current.append(word)
         else:
-            if current:
-                runs.append(current)
-            current = []
-    if current:
-        runs.append(current)
+            close()
+        if token.rstrip(".")[-1:] in ",;:)]}":
+            close()
+    close()
     return runs
 
 

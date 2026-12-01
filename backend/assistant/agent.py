@@ -45,10 +45,13 @@ async def _call(client, cfg, messages: list, *, tools: bool) -> object:
     extra = {"provider": {"require_parameters": True},
              "reasoning": {"effort": cfg.effort} if cfg.effort else {"enabled": False}}
     async with track_llm_call(PURPOSE, "openrouter", cfg.model, preset_id=cfg.preset_id,
-                              preset_version=cfg.preset_version) as tracker:
+                              preset_version=cfg.preset_version, preset_version_id=cfg.preset_version_id) as tracker:
         kwargs = {"tools": SPECS, "tool_choice": "auto"} if tools else {}
-        response = await client.chat.completions.create(model=cfg.model, messages=messages, max_tokens=MAX_TOKENS,
-                                                        extra_body=extra, **kwargs)
+        try:
+            response = await client.chat.completions.create(model=cfg.model, messages=messages, max_tokens=MAX_TOKENS,
+                                                            extra_body=extra, **kwargs)
+        except Exception as e:  # the provider's message may echo the question: the call log keeps its type only
+            raise AssistantUnavailable(type(e).__name__) from None
         usage = response.usage
         tracker.record({"usage": {"input_tokens": getattr(usage, "prompt_tokens", 0) or 0,
                                   "output_tokens": getattr(usage, "completion_tokens", 0) or 0,

@@ -205,7 +205,8 @@ async def read_resume(text: str, kind: str, db, firm_id=None) -> dict:
         # At most `resume_parse_max_concurrent` parses at once per backend process; the rest wait here.
         async with get_limiter("resume_parse"):
             async with track_llm_call("resume_parse", "openrouter", cfg.model, firm_id=firm_id,
-                                      preset_id=cfg.preset_id, preset_version=cfg.preset_version) as tracker:
+                                      preset_id=cfg.preset_id, preset_version=cfg.preset_version,
+                                      preset_version_id=cfg.preset_version_id) as tracker:
                 response = await call_llm(prompt=prompt, system=system, max_tokens=MAX_OUTPUT_TOKENS,
                                           provider="openrouter", model=cfg.model, api_key=cfg.api_key,
                                           effort=cfg.effort, response_format=json.loads(DEFAULT_RESPONSE_FORMAT),

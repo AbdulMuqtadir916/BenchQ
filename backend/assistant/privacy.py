@@ -18,6 +18,8 @@ PREFIX = "FIRM-"
 PLACEHOLDER = re.compile(r"\bFIRM-[0-9A-F]{6}\b")
 EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 PHONE = re.compile(r"(?<![\w-])\+?\d[\d\s().-]{7,}\d(?![\w-])")
+CHUNK = re.compile(r"\S+")
+MASKED_DAY = re.compile(r"\x00(\d+)\x00")
 DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
 SHORTEST_NAME = 3
 WORD = re.compile(r"[\w'&.]+")
@@ -86,9 +88,42 @@ def _is_slug_like(slug: str | None) -> bool:
     return bool(slug) and any(ch == "-" or ch.isdigit() for ch in slug)
 
 
-def _is_phone(match: str) -> bool:
-    digits = sum(ch.isdigit() for ch in match)
-    return 10 <= digits <= 15 and not DAY.search(match)
+def _digits(text: str) -> int:
+    return sum(ch.isdigit() for ch in text)
+
+
+def _phones_in(run: str) -> str:
+    """A run of digits, spaces and separators with each phone number in it replaced, the rest kept: a number of 10 to
+    15 digits, alone or in space-separated parts ("+91 98765 43210"). Two numbers side by side are two phones, so the
+    run is taken part by part, longest number first, rather than judged as one (Abdul's review on #175)."""
+    chunks = list(CHUNK.finditer(run))
+    out, done, at = [], 0, 0
+    while at < len(chunks):
+        end, total, best = at, 0, None
+        while end < len(chunks) and total + _digits(chunks[end].group(0)) <= 15:
+            total += _digits(chunks[end].group(0))
+            end += 1
+            if total >= 10:
+                best = end
+        if best is None:
+            at += 1
+            continue
+        out += [run[done:chunks[at].start()], "[phone]"]
+        done, at = chunks[best - 1].end(), best
+    return "".join(out) + run[done:]
+
+
+def redact_phones(content: str) -> str:
+    """`content` with every phone number as "[phone]". Dates are set aside first, so a date beside a number is neither
+    taken for part of it nor makes the number look like a date."""
+    days: list[str] = []
+
+    def aside(match) -> str:
+        days.append(match.group(0))
+        return f"\x00{len(days) - 1}\x00"
+
+    masked = PHONE.sub(lambda m: _phones_in(m.group(0)), DAY.sub(aside, content))
+    return MASKED_DAY.sub(lambda m: days[int(m.group(1))], masked)
 
 
 class Firms:
@@ -98,8 +133,14 @@ class Firms:
         rows = db.execute(text("SELECT id, name, slug FROM firms")).mappings().all()
         self._by_placeholder = {firm_placeholder(row["id"]): row for row in rows}
         # Each firm's name as words, without its legal suffix, for a shortened mention ("hyderabad tech llc").
-        self._name_words = [(placeholder, [w.lower() for w in WORD.findall(min(name_forms(row["name"], None), key=len))])
-                            for placeholder, row in self._by_placeholder.items() if row["name"]]
+        # A firm whose name has no form of three letters ("AB") has no words here: it is swapped exactly (`_short`).
+        self._name_words = [(placeholder, [w.lower() for w in WORD.findall(min(forms, key=len))])
+                            for placeholder, row in self._by_placeholder.items()
+                            if (forms := name_forms(row["name"], None))]
+        # A name too short for the forms (a valid firm may be named "AB"): swapped only as itself, case and all, as a
+        # whole word, so its letters inside other words are left alone.
+        self._short = [((row["name"] or "").strip(), placeholder) for placeholder, row in self._by_placeholder.items()
+                       if (row["name"] or "").strip() and len((row["name"] or "").strip()) < SHORTEST_NAME]
         # Longest first, so "Acme Staffing" is swapped before "Acme".
         # A name in every form people write it (name_forms); a slug only when it is plainly a slug (a hyphen or a
         # digit), so a firm whose slug is an everyday word ("default") doesn't turn that word into its placeholder.
@@ -124,11 +165,12 @@ class Firms:
 
     def scrub(self, content: str) -> str:
         """`content` with firm names and slugs as placeholders and emails and phone numbers removed."""
-        content = EMAIL.sub("[email]", content or "")
-        content = PHONE.sub(lambda m: "[phone]" if _is_phone(m.group(0)) else m.group(0), content)
+        content = redact_phones(EMAIL.sub("[email]", content or ""))
         for word, placeholder in self._words:
             pattern = re.compile(rf"(?<![\w-]){re.escape(word)}(?![\w-])", re.IGNORECASE)
             content = pattern.sub(placeholder, content)
+        for word, placeholder in self._short:
+            content = re.sub(rf"(?<![\w-]){re.escape(word)}(?![\w-])", placeholder, content)
         content = self._shortened(self._misspellings(content))
         return TRAILING_SUFFIX.sub(r"\1", content)          # "FIRM-3A9B1C llc" is the firm: its suffix goes with it
 

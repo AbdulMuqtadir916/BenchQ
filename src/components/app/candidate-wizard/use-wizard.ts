@@ -22,6 +22,24 @@ type Action =
   | { type: "start" }
   | { type: "reset" };
 
+/**
+ * How many entries back leaves the flow: `steps` step entries plus the page it opened on, or null when the browser
+ * can't go that far back (opened in a fresh tab, say) and the flow should go to the candidates list instead.
+ * `index` is the current entry's position in the tab's history (the Navigation API's `currentEntry.index`); without
+ * it, as in a browser lacking that API, there's no telling, so null. `history.length` counts forward entries too, so it
+ * can't say this (Abdul's review on #175).
+ */
+export function stepsBackToLeave(steps: number, index: number | null | undefined): number | null {
+  return typeof index === "number" && index - steps >= 1 ? steps + 1 : null;
+}
+
+/** The current entry's position in the tab's history, where the browser says (the Navigation API). */
+export function historyIndex(): number | null {
+  const navigation = (window as Window & { navigation?: { currentEntry?: { index: number } | null } }).navigation;
+  const index = navigation?.currentEntry?.index;
+  return typeof index === "number" && index >= 0 ? index : null;
+}
+
 /** How many step entries this flow has added to the browser's history, kept in the entry's own state. */
 const DEPTH_KEY = "benchqWizardStepDepth";
 export function stepDepth(): number {

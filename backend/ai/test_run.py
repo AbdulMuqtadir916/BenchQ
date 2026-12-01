@@ -25,7 +25,8 @@ def _need(sample: dict, *names: str) -> list[str]:
 
 async def _strict(cfg: AiConfig, prompt: str, system: str, response_format: dict, max_tokens: int) -> dict:
     async with track_llm_call(f"preset_test:{cfg.module}", cfg.provider, cfg.model, preset_id=cfg.preset_id,
-                              preset_version=cfg.preset_version) as tracker:
+                              preset_version=cfg.preset_version,
+                     preset_version_id=cfg.preset_version_id) as tracker:
         response = await call_llm(prompt=prompt, system=system, max_tokens=max_tokens, provider=cfg.provider,
                                   model=cfg.model, api_key=cfg.api_key, effort=cfg.effort,
                                   response_format=response_format, reasoning_off=not cfg.effort, use_fallback=False,
@@ -65,14 +66,16 @@ async def _classify(cfg: AiConfig, sample: dict) -> dict:
         result = await asyncio.to_thread(classify, subject, body, cfg)
     except DeciderError as error:
         log_llm_call("preset_test:email_classification", cfg.provider, cfg.model, {}, success=False, error=error.code,
-                     preset_id=cfg.preset_id, preset_version=cfg.preset_version)
+                     preset_id=cfg.preset_id, preset_version=cfg.preset_version,
+                     preset_version_id=cfg.preset_version_id)
         raise
     usage = result.usage or {}
     log_llm_call("preset_test:email_classification", cfg.provider, cfg.model,
                  {"input_tokens": int(usage.get("prompt_tokens") or 0),
                   "output_tokens": int(usage.get("completion_tokens") or 0)},
                  cost_usd=usage.get("cost") if isinstance(usage.get("cost"), (int, float)) else None,
-                 preset_id=cfg.preset_id, preset_version=cfg.preset_version)
+                 preset_id=cfg.preset_id, preset_version=cfg.preset_version,
+                     preset_version_id=cfg.preset_version_id)
     return {"category": result.category, "confidence": result.confidence, "probabilities": result.probabilities}
 
 

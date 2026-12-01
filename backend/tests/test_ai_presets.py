@@ -566,3 +566,52 @@ def test_only_the_version_in_use_is_kept_and_a_used_ones_runs_keep_their_cost(ap
     row = test_db.query(LlmCallLog).filter(LlmCallLog.preset_id == uuid.UUID(active["id"])).one()
     assert row.preset_version is None and row.cost_usd == 0.001                 # the run's cost stays; its version goes
     assert api_client.delete(f"{url}/versions/9").status_code == 404
+
+
+# ── Abdul's review on #175 ───────────────────────────────────────────────────────────────────────────────────────────
+
+def test_a_version_renumbered_while_its_switch_is_tested_is_never_made_the_one_in_use(api_client, test_db, ai,
+                                                                                      monkeypatch):
+    """P2: with v1 in use, choose v2 on another model; while its test runs, v2 is deleted and v3 becomes v2. The switch
+    then made the former v3 the one in use, a version nobody chose or tested."""
+    api_client.post("/api/admin/ai/models", json={"model_id": "anthropic/claude-sonnet-5"})
+    active = next(p for p in _module(_setup(api_client), "search_titles")["presets"] if p["is_active"])
+    url = f"/api/admin/ai/presets/{active['id']}"
+    api_client.patch(url, json={"model_id": "anthropic/claude-sonnet-5"})                          # v2
+    api_client.patch(url, json={"prompts": {"prompt": "Third wording for {target_role}"}})         # v3
+    assert api_client.post(f"{url}/use-version", json={"version": 1}).status_code == 200
+
+    async def deleted_meanwhile(key, module, model, effort="", prompts=None):
+        test_db.execute(text("DELETE FROM ai_preset_versions WHERE preset_id = :p AND version = 2"), {"p": active["id"]})
+        test_db.execute(text("UPDATE ai_preset_versions SET version = 2 WHERE preset_id = :p AND version = 3"),
+                        {"p": active["id"]})
+        test_db.commit()
+        return OK
+
+    monkeypatch.setattr(connection, "check_model", deleted_meanwhile)
+    r = api_client.post(f"{url}/use-version", json={"version": 2})
+    assert r.status_code == 409, r.text
+    shown = next(p for p in _module(_setup(api_client), "search_titles")["presets"] if p["id"] == active["id"])
+    assert shown["current"]["version"] == 1
+
+
+def test_a_call_that_began_before_a_delete_is_logged_under_its_versions_new_number(api_client, test_db, ai):
+    """P2: a call reads its version, a version before it is deleted and the rest move down; the call, logged after,
+    is recorded under the new number, and under none when its own version was the one deleted."""
+    from backend.analyzer.llm_logger import log_llm_call
+    active, url = _three_versions(api_client)
+    cfg = ai_config("search_titles", db=test_db)
+    assert cfg.preset_version == 3
+    assert api_client.delete(f"{url}/versions/1").status_code == 200
+    log_llm_call("search_titles", "openrouter", cfg.model, {}, preset_id=cfg.preset_id,
+                 preset_version=cfg.preset_version, preset_version_id=cfg.preset_version_id)
+    test_db.expire_all()
+    assert [row.preset_version for row in test_db.query(LlmCallLog).filter(LlmCallLog.preset_id == cfg.preset_id)] == [2]
+
+    assert api_client.post(f"{url}/use-version", json={"version": 1}).status_code == 200
+    assert api_client.delete(f"{url}/versions/2").status_code == 200            # the version that call read
+    log_llm_call("search_titles", "openrouter", cfg.model, {}, preset_id=cfg.preset_id,
+                 preset_version=cfg.preset_version, preset_version_id=cfg.preset_version_id)
+    test_db.expire_all()
+    assert sorted((row.preset_version for row in test_db.query(LlmCallLog).filter(
+        LlmCallLog.preset_id == cfg.preset_id)), key=lambda v: (v is not None, v)) == [None, None]

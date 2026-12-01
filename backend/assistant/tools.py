@@ -9,9 +9,10 @@ import json
 import logging
 from datetime import date, datetime, timedelta
 
-from sqlalchemy import func, text
+from sqlalchemy import bindparam, func, text
 
 from backend.assistant.privacy import Firms
+from backend.models.candidates import WORKING_STATUSES
 from backend.models.tenancy import ActivityEntry
 from backend.usage.summary import IST, MOST_DAYS, Period, _USE_CASE_SQL, ai_spend, search_usage, tailorings
 
@@ -132,6 +133,8 @@ def _firm_rows(db) -> list:
                (SELECT count(*) FROM invites i WHERE i.firm_id = f.id AND i.status = 'PENDING' AND i.role = 'BDE'
                   AND i.expires_at > now()) AS pending_bde_invites,
                (SELECT count(*) FROM candidates c WHERE c.firm_id = f.id) AS candidates,
+               (SELECT count(*) FROM candidates c WHERE c.firm_id = f.id AND c.bde_id IS NOT NULL
+                  AND c.status IN :working) AS candidates_in_limit,
                p.seat_limit AS plan_seat_limit, p.candidate_limit AS plan_candidate_limit,
                f.primary_timezone, f.client_timezone, f.work_start, f.work_end,
                (now() - f.created_at) > interval '7 days' AS older_than_a_week,
@@ -140,7 +143,8 @@ def _firm_rows(db) -> list:
                   FROM invites i WHERE i.firm_id = f.id AND i.role = 'OWNER' AND i.status = 'PENDING') AS owner_invite,
                (SELECT count(*) FROM users u WHERE u.firm_id = f.id AND u.is_active
                   AND u.last_active_at > now() - interval '7 days') AS users_active_last_7_days
-        FROM firms f LEFT JOIN plans p ON p.id = f.plan_id ORDER BY f.created_at""")).mappings().all()
+        FROM firms f LEFT JOIN plans p ON p.id = f.plan_id ORDER BY f.created_at""").bindparams(bindparam("working", expanding=True)),
+        {"working": list(WORKING_STATUSES)}).mappings().all()
 
 
 def _last_activity(db) -> dict:
@@ -168,7 +172,8 @@ def list_firms(db, firms: Firms, args: dict) -> dict:
         "firm": firms.placeholder(row["id"]), "status": row["status"], "plan": row["plan"],
         "seats_used": row["bdes"] + row["pending_bde_invites"], "seat_limit": row["seat_limit"],
         "bdes": row["bdes"], "pending_bde_invites": row["pending_bde_invites"],
-        "candidates": row["candidates"], "candidate_limit": row["candidate_limit"],
+        "candidates": row["candidates"], "candidates_in_limit": row["candidates_in_limit"],
+        "candidate_limit": row["candidate_limit"],
         "users_by_role": roles.get(row["id"], {}), "created": row["created"].isoformat(),
         "owner": "active" if row["owners"] else (row["owner_invite"] or "none"),
         "custom_limits": (row["seat_limit"], row["candidate_limit"]) != (row["plan_seat_limit"], row["plan_candidate_limit"]),
@@ -369,8 +374,9 @@ def plans_summary(db, firms: Firms, args: dict) -> dict:
              "seat_limit": r["seat_limit"]}
             for r in rows if r["seat_limit"] is not None and r["bdes"] + r["pending_bde_invites"] >= r["seat_limit"]],
         "firms_at_or_over_candidate_limit": [
-            {"firm": firms.placeholder(r["id"]), "candidates": r["candidates"], "candidate_limit": r["candidate_limit"]}
-            for r in rows if r["candidate_limit"] is not None and r["candidates"] >= r["candidate_limit"]],
+            {"firm": firms.placeholder(r["id"]), "candidates_in_limit": r["candidates_in_limit"],
+             "candidate_limit": r["candidate_limit"]}
+            for r in rows if r["candidate_limit"] is not None and r["candidates_in_limit"] >= r["candidate_limit"]],
     }
 
 
@@ -524,7 +530,7 @@ def _spec(name: str, description: str, properties: dict | None = None, required:
 TOOLS = {
     "list_firms": (list_firms, _spec(
         "list_firms", "How many firms in all and by status, then every client firm: its placeholder, status, plan, seats used (active BDEs plus pending BDE "
-        "invites) and limit, candidates and limit, custom limits (yes when they differ from the plan's), users by role, "
+        "invites) and limit, candidates (every one, and those counting toward the limit: assigned to a BDE and on bench, interviewing or at offer) and limit, custom limits (yes when they differ from the plan's), users by role, "
         "users active in the last 7 days, pending invites by role, its owner (active, invite pending, invite expired or "
         "none), last activity, whether onboarding has stalled (onboarding over 7 days), work hours, time zones and "
         "when it was created. Per firm: for counts across every firm (users by role, firms by status) call "

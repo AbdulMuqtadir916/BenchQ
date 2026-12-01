@@ -23,7 +23,7 @@ import { StepResume } from "./step-resume";
 import { StepWorkRate } from "./step-work-rate";
 import { Stepper } from "./stepper";
 import { SummaryCard } from "./summary-card";
-import { stepDepth, useWizard } from "./use-wizard";
+import { historyIndex, stepDepth, stepsBackToLeave, useWizard } from "./use-wizard";
 
 const STATUS_PHRASE: Record<Candidate["status"], string> = { ON_BENCH: "on the bench", INTERVIEWING: "interviewing", OFFER: "at offer", PLACED: "placed", PAUSED: "paused", INACTIVE: "inactive" };
 const phrases = WORKING_STATUSES.map((status) => STATUS_PHRASE[status]);
@@ -68,9 +68,9 @@ export function CandidateWizard() {
   }, [step]);
 
   const leave = useCallback(() => {
-    // Past every step entry this flow added, back to the page the flow was opened from.
-    const steps = stepDepth();
-    if (window.history.length > steps + 1) window.history.go(-(steps + 1));
+    // Past every step entry this flow added, back to the page the flow was opened from, when there is one.
+    const back = stepsBackToLeave(stepDepth(), historyIndex());
+    if (back !== null) window.history.go(-back);
     else router.push(toHref("candidates"));
   }, [router, toHref]);
 

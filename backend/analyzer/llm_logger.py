@@ -12,6 +12,8 @@ from dataclasses import dataclass
 from typing import Optional
 from uuid import UUID
 
+from sqlalchemy import text
+
 from backend.auth import ledger
 from backend.models.db import SessionLocal, LlmCallLog
 from backend.analyzer.llm_cost import calc_cost
@@ -117,6 +119,7 @@ def log_llm_call(
     db=None,
     preset_id: Optional[UUID] = None,
     preset_version: Optional[int] = None,
+    preset_version_id: Optional[UUID] = None,
 ):
     """Insert a row into llm_call_log; swallows DB errors so logging never breaks scoring. usage: {input_tokens, output_tokens, cache_read_tokens, cache_write_tokens}. `firm_id`: the firm the call was for, so AI spend can be split by firm (Q33); an entry point that knows its firm passes it."""
     # `cost_usd` (optional): a known amount, e.g. the provider's own charge, used instead of the price table.
@@ -134,6 +137,12 @@ def log_llm_call(
         )
         db = caller_db if caller_db is not None else SessionLocal()
         try:
+            if preset_version_id is not None:
+                # The version's number now, with its row held until this one is written: deleting a version renumbers
+                # the ones after it and their logged calls (routes_ai_presets.delete_version), so a call that began
+                # before the delete is recorded under the version's new number, or none if that version went.
+                preset_version = db.execute(text("SELECT version FROM ai_preset_versions WHERE id = :id FOR SHARE"),
+                                            {"id": preset_version_id}).scalar()
             row = LlmCallLog(
                 purpose=purpose,
                 provider=provider,
@@ -170,7 +179,7 @@ def log_llm_call(
 
 @asynccontextmanager
 async def track_llm_call(purpose: str, provider: str, model: str, job_id=None, firm_id=None, preset_id=None,
-                         preset_version=None):
+                         preset_version=None, preset_version_id=None):
     """Async context manager that times an LLM call and logs it to llm_call_log; the caller must set tracker.usage (or call tracker.record(resp)) so a fallback dispatch is logged as the model that actually answered."""
     started = time.monotonic()
 
@@ -217,7 +226,8 @@ async def track_llm_call(purpose: str, provider: str, model: str, job_id=None, f
                 success=success,
                 error=error,
                 **({"firm_id": firm_id} if firm_id is not None else {}),
-                **({"preset_id": preset_id, "preset_version": preset_version} if preset_id is not None else {}),
+                **({"preset_id": preset_id, "preset_version": preset_version, "preset_version_id": preset_version_id}
+                   if preset_id is not None else {}),
             )
         except Exception as e:
             logger.warning(f"track_llm_call finally block failed (non-fatal): {e}")
