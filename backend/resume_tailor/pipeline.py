@@ -25,6 +25,7 @@ from backend.analyzer.llm_client import call_llm
 from backend.analyzer.llm_logger import track_llm_call
 from backend.analyzer.model_json import parse_model_json
 from backend.analyzer.prompt_fence import fence
+from backend.candidates import pii
 from backend.resume_tailor import bullet_counts
 from backend.resume_tailor import copy_builder as cb
 from backend.resume_tailor import fact_gate
@@ -46,7 +47,12 @@ async def tailor(base: dict, jd_text: str, title_of_the_job: str = "", *, setup:
     markers, cut to its first 20,000 characters (`stored.prepared_posting`). `on_step(name)`, if given, is awaited as
     each step starts (BenchQ: the run records the step the screens show, decided 2026-11-12, part 3 R2-Q1)."""
     base = base or {}
-    resume = with_the_skills_list_labelled(cb._resume_as_numbered_text(base))
+    # Any name, email, phone or link left in the text (a bullet's GitHub link, the summary naming the candidate) goes
+    # out as a code and comes back in the draft before the code checks run (Zuhair 2026-12-01).
+    masked = pii.Masked()
+    head = base.get("header") if isinstance(base.get("header"), dict) else {}
+    resume = with_the_skills_list_labelled(masked.mask(cb._resume_as_numbered_text(base), name=head.get("name")))
+    note = f"\n\n{pii.NOTE}" if masked.values else ""
     posting = fence(jd_text, "JOB POSTING")
     steps, seconds, usage = {}, {}, {}
 
@@ -54,7 +60,7 @@ async def tailor(base: dict, jd_text: str, title_of_the_job: str = "", *, setup:
         if on_step is not None:
             await on_step(name)
         started = time.monotonic()
-        reply, response = await _ask(setup, prompt, setup.prompts[system_name], name, firm_id)
+        reply, response = await _ask(setup, prompt, setup.prompts[system_name] + note, name, firm_id)
         seconds[name] = round(time.monotonic() - started, 1)
         usage[name] = response.get("usage")
         steps[name] = reply
@@ -78,6 +84,8 @@ async def tailor(base: dict, jd_text: str, title_of_the_job: str = "", *, setup:
     verification = await step("verify", _filled(text["verify"],
                                                 {**fill, "{draft}": cv_as_text(draft, base, with_counts=True)}))
     draft, verified, verify_missed = with_the_edits(draft, verification.get("edits"), resume)
+    # The steps are done: the codes go back to what they stood for, before the checks compare the draft with the résumé.
+    draft, analysis = masked.unmask(draft), masked.unmask(analysis)
     for name, missed in (("review", review_missed), ("verify", verify_missed)):
         if missed:
             logger.warning(f"Mads tailor: {len(missed)} {name} edit(s) could not be applied: "

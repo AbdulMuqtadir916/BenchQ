@@ -16,7 +16,7 @@ def parser(monkeypatch):
     from backend.candidates.base_resume import clean_reply
     calls = []
 
-    async def read_resume(text, kind, db, firm_id=None):
+    async def read_resume(text, kind, db, firm_id=None, name=None):
         calls.append(firm_id)
         return clean_reply({**PARSE, "header": {**PARSE["header"], "title": "Staff Java Engineer"}})
 

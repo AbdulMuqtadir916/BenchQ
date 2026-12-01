@@ -42,7 +42,7 @@ not started. Committed, not pushed.
 |---|---|
 | `run.py` | `tailor_version(content, posting, job_title, setup=, firm_id=)`: the one entry point. A version's content and a posting in; `Tailored(content, counts)` out. Raises `TailorFailed` when a step fails. |
 | `stored.py` | The version into the tailor's base résumé, and the copy back into a version (§4). `prepared_posting`: fake fence markers out, first 20,000 characters. |
-| `pipeline.py` | The five steps, the exact edits (review Part A, verify), `call_model` (§3). From the handoff §5. |
+| `pipeline.py` | The five steps, the exact edits (review Part A, verify), `call_model` (§3). From the handoff §5. Since 2026-12-01 the résumé text has no name, email, phone or link (`copy_builder.resume_as_numbered_text`: the contact line keeps the location and work authorization), and any left elsewhere (a bullet's GitHub link, the summary naming the candidate) goes as a code (`backend/candidates/pii.py`) and comes back in the draft before the fact gate. The saved copy's header is the stored version's (`stored.version_content`), never the reply's. |
 | `fact_gate.py`, `checks.py` | Every bullet against its own role's lines (handoff §6, §7). |
 | `copy_builder.py`, `resume_bits.py` | The copy from the final draft and the résumé's own facts (handoff §8, §9). `resume_bits` uses BenchQ's parser port (`candidates/base_resume.py`) where it has the same function. |
 | `prompts.py`, `schemas.py` | The default prompts and formats, verbatim (handoff §2, §3). |

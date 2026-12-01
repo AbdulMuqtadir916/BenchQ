@@ -380,3 +380,37 @@ def test_a_replay_gives_the_same_copy_and_report(monkeypatch):
     assert first["experience"][0]["bullets"] == ["Built REST APIs with Python on AWS for 40 internal teams.",
                                                  "Provisioned AWS environments with CloudFormation templates.",
                                                  "Built event-driven workers with RabbitMQ."]
+
+
+# ── No contact detail reaches the model (Zuhair 2026-12-01; backend/candidates/pii.py) ───────────────────────────────
+
+PRIVATE_BASE = {**BASE, "header": {
+    "name": "Asha Verma", "title": "Backend Developer",
+    "contact_items": [{"text": "Austin, TX", "url": ""}, {"text": "asha.verma@example.test", "url": "mailto:asha.verma@example.test"},
+                      {"text": "+1 (512) 555-0147", "url": ""}, {"text": "H-1B", "url": ""},
+                      {"text": "github.com/ashav0", "url": "https://github.com/ashav0"},
+                      {"text": "linkedin.com/in/asha-verma-0", "url": "https://linkedin.com/in/asha-verma-0"}],
+    "contact": {"location": "Austin, TX", "email": "asha.verma@example.test", "phone": "+1 (512) 555-0147",
+                "github": "https://github.com/ashav0", "linkedin": "https://linkedin.com/in/asha-verma-0"}},
+    "summary": "Asha Verma: backend developer with 7+ years in Python and AWS.",
+    "experience": [{**BASE["experience"][0], "bullets": BASE["experience"][0]["bullets"] + [
+        "Published the SDK at github.com/ashav0/sdk."]}, BASE["experience"][1]]}
+PRIVATE = ("asha verma", "asha.verma@example.test", "555-0147", "linkedin.com/in/asha", "github.com/ashav0", "ashav0")
+
+
+def test_no_contact_detail_appears_in_any_tailoring_prompt(monkeypatch):
+    """The name, email, phone, GitHub and LinkedIn never leave for OpenRouter, in any of the five steps; the location
+    and work authorization do. A link in a bullet goes as a code and comes back in the copy."""
+    seen = []
+    with_link = {**DRAFT, "experience": [{"role_number": 1, "bullets": [
+        "Built REST APIs with Python on AWS for 40 internal teams.", "Published the SDK at [GITHUB_1]."]},
+        DRAFT["experience"][1]]}
+    _replies_from(monkeypatch, [ANALYSIS, with_link, REVIEW, with_link, VERIFY], seen)
+    copy = _run(PRIVATE_BASE)
+    assert len(seen) == 5
+    for call in seen:
+        sent = (call["prompt"] + call["system"]).lower()
+        assert not [value for value in PRIVATE if value in sent], [value for value in PRIVATE if value in sent]
+    first = seen[0]["prompt"]
+    assert "Contact line: Austin, TX | H-1B" in first and "Name:" not in first
+    assert "Published the SDK at github.com/ashav0/sdk." in copy["experience"][0]["bullets"]

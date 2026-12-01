@@ -338,7 +338,7 @@ async def upload_resume(firm_id: uuid.UUID, candidate_id: uuid.UUID, background:
         if refusal is not None:
             logger.info("resume upload refused candidate=%s check=%s", candidate_id, code)   # ids and a code only
             raise HTTPException(status_code=400, detail=refusal)
-        parse = await read_resume(text, kind, db, firm_id=firm_id)
+        parse = await read_resume(text, kind, db, firm_id=firm_id, name=identity[0])
     kept = await asyncio.to_thread(_keep_upload, db, firm_id, principal, candidate_id, file.filename or "", kind,
                                    content, sha256, parse)
     match_store.rescore_later(background, firm_id, candidate_id)    # a new active résumé (Q34, Q35)

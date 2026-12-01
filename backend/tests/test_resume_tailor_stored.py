@@ -40,11 +40,11 @@ def test_the_version_is_read_as_the_parsers_base_resume():
 
 
 def test_the_model_reads_the_numbered_resume_of_the_handoffs_layout():
-    """§4: the contact line, the skills heading relabelled, ROLE 1 the most recent, every bullet numbered."""
+    """§4: the contact line, the skills heading relabelled, ROLE 1 the most recent, every bullet numbered. No name,
+    email or phone (Zuhair 2026-12-01): only the location and the work authorization of the contact line."""
     text = pipeline.with_the_skills_list_labelled(cb._resume_as_numbered_text(tailor_input(CONTENT).base))
     lines = text.split("\n")
-    assert lines[:3] == ["Name: Candidate", "Headline: Backend Developer",
-                         "Contact line: Austin, TX, US | candidate@example.com | 555-0100 | H-1B"]
+    assert lines[:2] == ["Headline: Backend Developer", "Contact line: Austin, TX, US | H-1B"]
     assert "SKILLS LIST (tool names only: not evidence of work in any role)" in lines
     assert "  1. Languages: Python 3.x, Java 8/11/17, SQL" in lines
     assert "ROLE 1: Developer | Acme | Jan 2021 – Present" in lines
