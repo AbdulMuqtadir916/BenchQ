@@ -1,7 +1,7 @@
 """The Super Admin's AI setup (docs/integration/08-ai-presets.md): one encrypted key, approved models, presets, limits,
 test runs, the upload limit and the migration of an existing database. No network: the checks are stubbed."""
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from sqlalchemy import text
@@ -14,7 +14,7 @@ from backend.candidates import upload_limit
 from backend.inbox.decider import config_identity
 from backend.models.ai_presets import AiModel, AiProvider
 from backend.models.candidates import ResumeParse
-from backend.models.db import LlmCallLog, utcnow
+from backend.models.db import LlmCallLog
 from backend.models.tenancy import ActivityEntry
 from backend.tests.ai_support import edit_active, set_up_ai
 from backend.tests.auth_support import make_user
@@ -291,11 +291,20 @@ def test_five_later_uploads_a_shift_and_the_first_resume_doesnt_count(test_db, a
     candidate = Candidate(firm_id=firm.id, manager_id=manager.id, created_by_user_id=manager.id, work_auth="H1B")
     test_db.add(candidate)
     test_db.flush()
-    now = utcnow()
+    # A fixed time, 2 hours into the 6:30 PM IST shift: with the real clock, the uploads fell before the shift's start
+    # when the test ran in its first half hour, and it failed (CI, 2026-11-30).
+    shift_start = datetime(2026, 11, 24, 13, 0, tzinfo=timezone.utc)
+    now = shift_start + timedelta(hours=2)
     for minutes in range(6):
         _parse(test_db, accounts, candidate.id, manager.id, now - timedelta(minutes=30 - minutes))
     test_db.flush()
     assert upload_limit.uploads_today(test_db, candidate, now) == 5
+    _parse(test_db, accounts, candidate.id, manager.id, shift_start - timedelta(hours=1))
+    test_db.flush()
+    assert upload_limit.uploads_today(test_db, candidate, now) == 6         # the earlier one is now the first résumé
+    _parse(test_db, accounts, candidate.id, manager.id, shift_start - timedelta(minutes=1))     # the shift before
+    test_db.flush()
+    assert upload_limit.uploads_today(test_db, candidate, now) == 6
     with pytest.raises(HTTPException) as refused:
         upload_limit.refuse_past_limit(test_db, candidate, now)
     assert refused.value.status_code == 429 and refused.value.detail.startswith("Upload limit reached. Next upload at ")
