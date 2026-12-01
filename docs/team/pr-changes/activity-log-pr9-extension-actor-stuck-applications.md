@@ -54,3 +54,19 @@ The actor dropdown has **Extension** (`actor_type=EXTENSION`): every entry whose
   Extension), `test_cors.py`.
 - Frontend: `stuck.test.ts`, `timezone.test.ts`, Extension cases in `actor.test.ts`, `rail.test.ts` and
   `use-activity-params.test.ts`; `dashboard-errors.test.ts` knows the BDE's new row.
+
+## Review fixes and main (2026-12-01)
+
+- `main` merged in, with Arbaz's #169: the extension now sends `X-BenchQ-Client: extension` on every call, so its
+  actions reach Activity as "(Extension)".
+- **A BDE gets Extension in the actor filter too** (CodeAnt): every reader's actor types end with `EXTENSION`, a BDE's
+  being only that.
+- **A malformed history date can't break the list** (CodeAnt): a last move whose `at` isn't a timestamp counts as no
+  move (`pg_input_is_valid`, Postgres 16), so the count runs from `applied_at`. The website's DTO mapper already
+  refuses such a date.
+- **Tests** (CodeAnt): the move-back test moves Applied → Screening → Applied and counts from the move back; a new
+  test for a bad history date; the days test is named for what it refuses (not a whole number from 1 to 3650).
+- **Links keep only 1 to 3650 days** (CodeAnt): `?stuck=` in the Applications and dashboard URLs refuses 3651–9999,
+  as the filter does, so a pasted 3651 is dropped instead of kept and ignored.
+- **CI:** the two error lints list old code by line number. The CORS comment now sits on its own line's end, so
+  `main.py` doesn't move; the one leftover in `routes_applications.py` that did (1040 → 1047) is renumbered.

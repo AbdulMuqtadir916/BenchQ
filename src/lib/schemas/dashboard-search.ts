@@ -7,7 +7,7 @@ export const DashboardSearch = z.object({
   manager: z.string().catch(""),
   bde: z.string().catch(""),
   /** "Needs attention": in one status for this many full days or more; blank is the default, 5 (lib/derive/stuck.ts). */
-  stuck: z.string().regex(/^[1-9]\d{0,3}$/).catch(""),
+  stuck: z.string().regex(/^[1-9]\d{0,3}$/).refine((days) => Number(days) <= 3650).catch(""),
 });
 
 export type DashboardSearchState = z.infer<typeof DashboardSearch>;

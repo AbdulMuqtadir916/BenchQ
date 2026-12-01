@@ -21,9 +21,12 @@ STUCK_STATUSES = tuple(sorted(STATUSES - NEVER_STUCK))
 
 
 def entered_status_at():
-    """When the application entered the status it is in now, in SQL (see the module's docstring)."""
+    """When the application entered the status it is in now, in SQL (see the module's docstring). A last move whose
+    `at` isn't a timestamp (old hand-edited history) counts as no move, so one odd row can't break the whole list."""
     last = Application.status_transitions.op("->")(-1)
-    return case((last.op("->>")("to") == Application.status, cast(last.op("->>")("at"), DateTime(timezone=True))),
+    at = last.op("->>")("at")
+    is_time = func.pg_input_is_valid(at, "timestamptz")          # Postgres 16, as every environment runs
+    return case((and_(last.op("->>")("to") == Application.status, is_time), cast(at, DateTime(timezone=True))),
                 else_=Application.applied_at)
 
 

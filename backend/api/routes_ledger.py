@@ -196,8 +196,7 @@ def ledger_people(firm_id: uuid.UUID, filters: Filters = Depends(), principal: P
     bde, manager = own_scope(principal), team_scope(principal)
     picked = filters.actor_id if filters.actor_id is not None and _has_history(db, principal, my_firm, filters.actor_id) else None
     types = [] if bde is not None else [t for t in LEDGER_ACTOR_TYPES if manager is None or t in ("USER", "AGENT")]
-    if types:
-        types.append(EXTENSION)
+    types.append(EXTENSION)          # everyone, a BDE included: what they did in the extension (PR 9 review)
     zone = filters.zone(db.get(Firm, my_firm).primary_timezone)
     return {"timezone": zone, "actor_types": types, "total": entries.count(),
             "matching": _visible(db, principal, my_firm, filters).count(),

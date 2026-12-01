@@ -486,11 +486,11 @@ def test_a_manager_gets_their_team_and_no_system_filter(anonymous_client, world)
     assert body["actor_types"] == ["USER", "AGENT", "EXTENSION"]
 
 
-def test_a_bde_gets_only_themselves_and_no_type_filter(anonymous_client, test_db, world):
+def test_a_bde_gets_only_themselves_and_only_the_extension_filter(anonymous_client, test_db, world):
     _log(test_db, world.bea, "One")
     body, people = _people(anonymous_client, world, world.bea)
     assert list(people) == ["Bea"] and people["Bea"]["actions"] == 1
-    assert body["actor_types"] == []
+    assert body["actor_types"] == ["EXTENSION"]          # their own extension actions (PR 9)
 
 
 def test_someone_who_left_is_a_former_member_only_if_they_have_rows(anonymous_client, test_db, world):

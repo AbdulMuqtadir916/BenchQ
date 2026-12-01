@@ -59,17 +59,43 @@ def test_saved_offer_and_move_on_are_never_stuck(anonymous_client, test_db, worl
     assert _stuck(anonymous_client, world, 5) == []
 
 
+def _ago(days):
+    return (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+
+
 def test_a_move_back_starts_the_count_again(anonymous_client, test_db, world):
-    """Its last move led somewhere else (an older history row): it counts from when it was applied to, as a row with
-    no history does, never from a move to another status."""
+    """Applied 20 days ago, a screening call 10 days ago, back to Applied 2 days ago: 2 days in Applied, not 20."""
     c = _candidate(anonymous_client, world)
-    app = _app(anonymous_client, test_db, world, c, "Moved on and back", "applied", 1)
+    app = _app(anonymous_client, test_db, world, c, "Moved on and back", "applied", 20)
     app.status_transitions = [*app.status_transitions,
-                              {"from": "applied", "to": "screening_call",
-                               "at": (datetime.now(timezone.utc) - timedelta(days=20)).isoformat(), "source": "ui"}]
+                              {"from": "applied", "to": "screening_call", "at": _ago(10), "source": "ui"},
+                              {"from": "screening_call", "to": "applied", "at": _ago(2), "source": "ui"}]
+    test_db.commit()
+    assert _stuck(anonymous_client, world, 5) == []
+    assert _stuck(anonymous_client, world, 1) == ["Moved on and back"]
+
+
+def test_a_last_move_to_another_status_counts_from_when_it_was_applied_to(anonymous_client, test_db, world):
+    """History whose last row led elsewhere (an Undo that put the status back without a row of its own): no move
+    into the current status, so the count runs from applied_at, as for a row with no history."""
+    c = _candidate(anonymous_client, world)
+    app = _app(anonymous_client, test_db, world, c, "Undone", "applied", 1)
+    app.status_transitions = [*app.status_transitions,
+                              {"from": "applied", "to": "screening_call", "at": _ago(20), "source": "ui"}]
     app.applied_at = datetime.now(timezone.utc) - timedelta(days=2)
     test_db.commit()
     assert _stuck(anonymous_client, world, 5) == []
+    assert _stuck(anonymous_client, world, 2) == ["Undone"]
+
+
+def test_a_history_date_that_isnt_a_date_counts_as_no_move(anonymous_client, test_db, world):
+    """Old hand-edited history: the list still answers, counting from applied_at."""
+    c = _candidate(anonymous_client, world)
+    app = _app(anonymous_client, test_db, world, c, "Odd history", "applied", 1)
+    app.status_transitions = [{"from": "saved", "to": "applied", "at": "last tuesday", "source": "ui"}]
+    app.applied_at = datetime.now(timezone.utc) - timedelta(days=9)
+    test_db.commit()
+    assert _stuck(anonymous_client, world, 5) == ["Odd history"]
 
 
 def test_each_reader_sees_only_what_they_already_see(anonymous_client, test_db, world):
@@ -84,5 +110,5 @@ def test_each_reader_sees_only_what_they_already_see(anonymous_client, test_db, 
 
 
 @pytest.mark.parametrize("days", [0, -1, 3651, "five"])
-def test_a_number_of_days_that_isnt_one_or_more_is_refused(anonymous_client, world, days):
+def test_days_that_arent_a_whole_number_from_1_to_3650_are_refused(anonymous_client, world, days):
     assert anonymous_client.get(f"/api/applications?stuck_days={days}", headers=world["as"]["owner"]).status_code == 422

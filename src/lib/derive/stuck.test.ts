@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Application, ApplicationEvent } from "@/lib/schemas/application";
+import { DashboardSearch } from "@/lib/schemas/dashboard-search";
+import { ApplicationsSearch } from "@/lib/schemas/list-search";
 import { filterApplications } from "./list-filters";
 import { daysInStatus, enteredStatusAt, isStuck, parseStuckDays } from "./stuck";
 
@@ -44,5 +46,11 @@ describe("stuck applications (the same rule as backend/applications/stuck.py)", 
     expect([parseStuckDays("5"), parseStuckDays(" 12 "), parseStuckDays(3650)]).toEqual([5, 12, 3650]);
     expect([parseStuckDays(""), parseStuckDays("0"), parseStuckDays("3651"), parseStuckDays("2.5"), parseStuckDays("-1"), parseStuckDays(null)])
       .toEqual([null, null, null, null, null, null]);
+  });
+
+  it("keeps only 1 to 3650 days in a link, so a pasted 3651 isn't kept and then ignored", () => {
+    expect(ApplicationsSearch.parse({ stuck: "3650" }).stuck).toBe("3650");
+    expect([ApplicationsSearch.parse({ stuck: "3651" }).stuck, DashboardSearch.parse({ stuck: "9999" }).stuck, DashboardSearch.parse({ stuck: "05" }).stuck])
+      .toEqual(["", "", ""]);
   });
 });

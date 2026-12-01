@@ -125,6 +125,10 @@ describe("the actor list", () => {
     expect(labels(owner, [], ["USER", "SYSTEM", "AGENT", "PLATFORM_ADMIN", "EXTENSION"]).slice(-3)).toEqual(["AI agent", "System", "Extension"]);
   });
 
+  it("gives a BDE Extension too, for what they did in the extension", () => {
+    expect(labels(bea, [people[4]], ["EXTENSION"])).toEqual(["All actors", "Bea Rao", "AI agent", "Extension"]);
+  });
+
   it("gives a BDE their own name and the AI agent", () => {
     expect(labels(bea, [people[4]], [])).toEqual(["All actors", "Bea Rao", "AI agent"]);
   });
