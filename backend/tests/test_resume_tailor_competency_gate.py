@@ -131,9 +131,29 @@ def test_a_skill_and_its_parts_in_brackets_stay_when_the_resume_states_them():
     ("Java 8, 11 and 17", "Java (8, 11 and 21)", "Java (8, 11)"),
     ("SQL Server 2019, Java 2022", "SQL Server (2019 and 2022)", "SQL Server (2019)"),
     ("SQL Server 2019 and 2022", "SQL Server (2019 & 2022)", "SQL Server (2019 & 2022)"),
-    # A version after a describing word, or with no skill before it, names nothing.
-    ("Java 8, Spring 11", "Java with 11", "Java with"),
+    # A version after a describing word, or with no skill before it, names nothing: the item stops at its last skill.
+    ("Java 8, Spring 11", "Java with 11", "Java"),
+    ("Java 8, Spring 11", "Kafka and Java with 11 or 17", ""),
+    ("Java 8, Kafka", "Java 8 and Kafka on 3 clusters", "Java 8 and Kafka on 3 clusters"),   # a count, not a version
+    ("Java 8, Kafka", "Kafka with 3", "Kafka"),
     ("Java 8, Spring 11", "11", ""),
+    # Both sides read the same joins: "or" in the résumé lists versions as it does in the item (Abdul's fourth review).
+    ("Java 8 or 11", "Java 8 or 11", "Java 8 or 11"),
+    ("Java 8 or 11", "Java (8 or 11)", "Java (8 or 11)"),
+    ("Java 8 & 11", "Java 8/11", "Java 8/11"),
+    ("SQL Server 2019 or 2022", "SQL Server (2019, 2022)", "SQL Server (2019, 2022)"),
+    # A number followed by a named word is part of that skill's name, as it was before the version rule.
+    ("360 Feedback, 24/7 Support, 401(k) Administration", "360 Feedback", "360 Feedback"),
+    ("360 Feedback, 24/7 Support, 401(k) Administration", "24/7 Support", "24/7 Support"),
+    ("360 Feedback, 24/7 Support, 401(k) Administration", "401(k) Administration", "401(k) Administration"),
+    ("Office 365, 24/7 Support", "Office 365 (24/7 Support)", "Office 365 (24/7 Support)"),
+    ("Java 8", "360 Feedback", ""),
+    # A cut takes its join with it, so a kept version never reads as a skill of its own.
+    ("Java 11", "Java 8, 11", "Java 11"),
+    ("Java 11", "Java 8 and 11", "Java 11"),
+    ("Java 11", "Java (8, 11)", "Java (11)"),
+    ("Java 8, 17", "Java 8, 11 and 17", "Java 8 and 17"),
+    ("Java 17", "Java 8, 11 and 17", "Java 17"),
 ])
 def test_a_version_counts_only_where_the_resume_prints_it_after_that_skill(resume, item, now):
     assert competency_gate.checked_item(item, competency_gate._plain(resume)) == now
