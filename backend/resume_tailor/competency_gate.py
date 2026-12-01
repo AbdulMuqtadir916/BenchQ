@@ -57,16 +57,16 @@ _ONE = re.compile(r"v?\d[\w.]*")
 
 
 class _Run:
-    """Consecutive named words, and the versions that belong to them: after them ("OAuth 2.0") or alone in a bracket
-    after them ("OAuth (2.0)", "SQL Server (2019, 2022)"). Each word and version keeps its place in the item."""
+    """Consecutive named words, and the versions that belong to them, however they are joined: "OAuth 2.0",
+    "OAuth (2.0)", "SQL Server (2019 and 2022)", "Java 8, 11 & 17". Each word and version keeps its place in the
+    item."""
 
     def __init__(self):
         self.words: list = []          # (word, start, end)
         self.versions: list = []       # (version, start, end)
 
     def closed(self) -> "_Run":
-        """Its trailing versions apart from its name ("OAuth 2.0" is OAuth, version 2.0); a run of versions alone
-        ("2019") stays a name."""
+        """Its trailing versions apart from its name ("OAuth 2.0" is OAuth, version 2.0)."""
         while len(self.words) > 1 and _VERSION.match(self.words[-1][0]):
             self.versions.insert(0, self.words.pop())
         return self
@@ -80,63 +80,47 @@ def _word(match) -> tuple:
     return word, start + lead, start + lead + len(word)
 
 
-def _runs(item: str) -> list:
-    """The runs of named words in `item`. Punctuation and lowercase words end a run. A bracket's part made only of
-    versions belongs to the run before the bracket ("OAuth (2.0)"); any other part is its own runs, so "AWS (EC2, S3)"
-    is AWS, EC2 and S3, never "AWS EC2 S3" (Abdul's review on #175, both times)."""
-    runs, current = [], _Run()
-    owner, part = None, []             # the run before an open bracket, and the bracket's current part
+# Words and marks that join a skill's versions ("Java 8, 11 and 17", "SQL Server 2019 & 2022", ".NET 8 / 6").
+_JOINS = {"and", "or", "&", "/"}
+
+
+def _runs(item: str) -> tuple:
+    """(the runs of named words in `item`, the versions that belong to no skill). Punctuation and lowercase words end
+    a run, so "AWS (EC2, S3)" is AWS, EC2 and S3, never "AWS EC2 S3". A version never stands alone: one after a run,
+    with nothing but joins between ("8, 11 and 17", "(8 & 11)", "/", brackets), is that run's ("Java (8 and 11)" is
+    Java 8 and Java 11), however it is written; one with no skill before it proves nothing (Abdul's review on #175,
+    three times)."""
+    runs, orphans, current = [], [], _Run()
+    owner = None                       # the last run, while only joins have come since
 
     def close():
-        nonlocal current
+        nonlocal current, owner
         if current.words:
             runs.append(current.closed())
+            owner = runs[-1]
         current = _Run()
 
-    def end_part():
-        if part and owner is not None and all(_VERSION.match(word) for word, _, _ in part):
-            owner.versions += part     # "(2.0)", "(2019, 2022)": the skill's versions
-        else:
-            for word, start, end in part:
-                if word and _NAMED.search(word):
-                    current.words.append((word, start, end))
-                else:
-                    close()
-            close()
-        part.clear()
-
-    depth = 0
     for match in _PIECE.finditer(item):
         piece = match.group(0)
-        if piece in "([{":
-            had = bool(current.words)
+        if piece in ("(", ")", "[", "]", "{", "}", ","):
+            close()                    # a bracket or a comma: a version after it is still the run's
+            continue
+        if piece in (";", ":"):
             close()
-            if depth == 0:
-                owner = runs[-1] if had else None
-            depth += 1
-        elif piece in ")]}":
-            if depth:
-                end_part()
-                depth -= 1
-                owner = owner if depth else None
+            owner = None
+            continue
+        word = _word(match)
+        if word[0].lower() in _JOINS:
             close()
-        elif piece in ",;:":
-            if depth:
-                end_part()
-            else:
-                close()
-        elif depth:
-            part.append(_word(match))
-        else:
-            word = _word(match)
-            if word[0] and _NAMED.search(word[0]):
-                current.words.append(word)
-            else:
-                close()
-    if depth:
-        end_part()
+        elif _VERSION.match(word[0]) and not current.words:
+            (owner.versions if owner is not None else orphans).append(word)
+        elif word[0] and _NAMED.search(word[0]):
+            current.words.append(word)
+        else:                          # a describing word ("on", "with"): what follows isn't the run's
+            close()
+            owner = None
     close()
-    return runs
+    return runs, orphans
 
 
 def _version(text: str) -> str:
@@ -169,8 +153,9 @@ def _versions_after(resume: str, name: str) -> set:
 def checked_item(item: str, resume: str) -> str:
     """`item` as the résumé supports it: as is, with each version it doesn't state for that skill cut out (wherever
     the item prints it), or "" when it names what the résumé doesn't. `resume` is `_plain` text."""
-    cuts = []
-    for run in _runs(_ADJACENT.split(item, 1)[0]):
+    runs, orphans = _runs(_ADJACENT.split(item, 1)[0])
+    cuts = [(start, end, "") for _, start, end in orphans]          # a version of no skill names nothing
+    for run in runs:
         name = _plain(" ".join(word for word, _, _ in run.words))
         if not _states(resume, name):
             return ""
@@ -182,13 +167,23 @@ def checked_item(item: str, resume: str) -> str:
                 cuts.append((start, end, "/".join(kept)))
     for start, end, kept in sorted(cuts, reverse=True):
         item = item[:start] + kept + item[end:]
-    if cuts:
-        item = re.sub(r"\(\s*\)|\[\s*\]|\{\s*\}", "", item)              # a bracket left empty
-        item = re.sub(r"([(\[{])\s*[,;]\s*", r"\1", item)                    # "(, 2019)"
-        item = re.sub(r"\s*[,;]\s*([)\]}])", r"\1", item)                    # "(2019, )"
-        item = re.sub(r"[,;]\s*(?=[,;])", "", item)                          # "2019, , 2022"
-        item = re.sub(r"\s+([.,;:)\]}])", r"\1", re.sub(r"\s{2,}", " ", item))
-    return item.strip()
+    return _tidied(item) if cuts else item.strip()
+
+
+_JOIN = r"(?:,|;|&|/|\band\b|\bor\b)"
+
+
+def _tidied(item: str) -> str:
+    """`item` after cuts, without the joins and brackets they left: "Java (8 and )" is "Java (8)", "SQL Server (,
+    2019)" is "SQL Server (2019)", "8, and 17" is "8 and 17", and "Java ()" is "Java"."""
+    for _ in range(3):
+        item = re.sub(rf"([(\[{{])(?:\s*{_JOIN})+\s*", r"\1", item)              # "( and 2019"
+        item = re.sub(rf"(?:\s*{_JOIN})+\s*([)\]}}])", r"\1", item)             # "8 and )"
+        item = re.sub(rf"(?:\s*{_JOIN})+\s*$", "", item)                       # "Java 8 and"
+        item = re.sub(rf"^\s*(?:{_JOIN}\s*)+", "", item)                       # "and 8"
+        item = re.sub(rf"\s*{_JOIN}\s*(?={_JOIN})", " ", item)                  # "8, and 17"
+        item = re.sub(r"\(\s*\)|\[\s*\]|\{\s*\}", "", item)                   # a bracket left empty
+    return re.sub(r"\s+([.,;:)\]}])", r"\1", re.sub(r"\s{2,}", " ", item)).strip()
 
 
 def _items(text: str) -> list:
@@ -206,6 +201,21 @@ def _items(text: str) -> list:
     return [item for item in items if item]
 
 
+_ONLY_VERSIONS = re.compile(r"(?i)^(?:(?:and|or|&|/)\s+)?v?\d[\d./x]*(?:\s*(?:,|&|/|\band\b|\bor\b)\s*v?\d[\d./x]*)*$")
+
+
+def _with_their_versions(items: list) -> list:
+    """`items` with an item of versions alone put back on the item before it: "Java 8, 11, 17" was split at its
+    commas into "Java 8", "11" and "17", and "11" checked alone matched any 11 in the résumé."""
+    joined: list = []
+    for item in items:
+        if joined and _ONLY_VERSIONS.match(item):
+            joined[-1] = f"{joined[-1]}, {item}"
+        else:
+            joined.append(item)
+    return joined
+
+
 def checked_competencies(draft: dict, resume: str) -> tuple:
     """(the draft with each competency line holding only what the résumé names, each item once, and the changes as
     [{"item", "now"}]: "now" is the cut-back item or "" when it went). `resume` is the résumé as the model read it."""
@@ -215,7 +225,7 @@ def checked_competencies(draft: dict, resume: str) -> tuple:
         if not isinstance(competency, dict):
             continue
         kept = []
-        for item in _items(rs._text(competency.get("text"))):
+        for item in _with_their_versions(_items(rs._text(competency.get("text")))):
             now = checked_item(item, plain)
             if now != item:
                 changes.append({"item": item, "now": now})
