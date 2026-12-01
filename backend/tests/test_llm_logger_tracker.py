@@ -40,7 +40,8 @@ async def test_track_llm_call_logs_success(test_db):
 
 @pytest.mark.asyncio
 async def test_track_llm_call_logs_failure(test_db):
-    """Exception path: success=False + error stored, exception re-raised."""
+    """Exception path: success=False + the error's type stored, exception re-raised. Never its message: a provider's
+    can repeat what it was sent (Abdul's review on #175)."""
     from backend.analyzer.llm_logger import track_llm_call
     from backend.models.db import LlmCallLog
 
@@ -52,7 +53,7 @@ async def test_track_llm_call_logs_failure(test_db):
     assert row is not None
     assert row.purpose == "tailor"
     assert row.success is False
-    assert "boom" in row.error
+    assert row.error == "RuntimeError" and "boom" not in row.error
 
 
 @pytest.mark.asyncio

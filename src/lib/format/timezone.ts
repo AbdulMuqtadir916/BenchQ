@@ -21,6 +21,19 @@ export function formatRelative(iso: string): string {
   return formatDistanceToNow(new Date(iso), { addSuffix: true });
 }
 
+const DAY_MS = 86_400_000;
+
+/**
+ * "today", "1 day ago", "3 days ago": whole days since a job was posted, counted down, never rounded up.
+ * Sources mostly give a date with no time ("2026-11-20", read as midnight UTC), so rounding would add a day
+ * that the posting never had.
+ */
+export function formatPostedAge(iso: string, now: Date = new Date()): string {
+  const days = Math.floor((now.getTime() - new Date(iso).getTime()) / DAY_MS);
+  if (days < 1) return "today";
+  return days === 1 ? "1 day ago" : `${days} days ago`;
+}
+
 /** "Mon, 25 Aug 2025" — used for due-date style columns (local timezone). */
 export function formatDueDate(iso: string): string {
   return formatLocal(iso, "EEE, dd MMM yyyy");

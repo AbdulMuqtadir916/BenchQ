@@ -112,7 +112,9 @@ export function OpenResume({ id, initialMode, isAutofill = false }: { id: string
   const candidate = candidateQuery.data;
   const opened = openedQuery.data;
   const number = opened?.resume.baseResumeId && shelfQuery.data ? baseNumber(shelfQuery.data, opened.resume.baseResumeId) : null;
-  const versionNumber = opened?.resume.versions.find((v) => v.id === opened.versionId)?.versionNumber ?? 1;
+  const openedVersion = opened?.resume.versions.find((v) => v.id === opened.versionId);
+  const versionNumber = openedVersion?.versionNumber ?? 1;
+  const matchScore = opened && !opened.resume.isMaster ? openedVersion?.atsScore ?? null : null;
   // The convention (src/lib/derive/resume-name.ts); until the shelf has loaded, the document's own name.
   const name = !opened ? "" : opened.resume.isMaster
     ? (number ? versionName(baseName(candidate?.fullName, roleOf(opened.resume.name, candidate?.primaryRole), number), versionNumber) : opened.document.name)
@@ -127,6 +129,7 @@ export function OpenResume({ id, initialMode, isAutofill = false }: { id: string
         onSave={onSave}
         isSaving={isSaving}
         isAutofill={isAutofill}
+        matchScore={matchScore}
         hrefs={{ build: toHref("resumes.studio", { id }), view: toHref("resumes.studio", { id }, { mode: "view" }), autofill: toHref("resumes.autofill", { id }) }}
       />
       <UseAsBaseDialog />

@@ -1,6 +1,6 @@
 "use client";
 
-import { Archive, ArchiveRestore, FlaskConical, Pencil, Plus, Sparkles } from "lucide-react";
+import { Archive, ArchiveRestore, FlaskConical, History, Pencil, Plus, Sparkles } from "lucide-react";
 import { useState } from "react";
 import { ApiError } from "@/lib/api/client";
 import { Button } from "@/components/ui/button";
@@ -9,11 +9,14 @@ import { Tag } from "@/components/ui/tag";
 import { useActivateAiPreset, useArchiveAiPreset, useRestoreAiPreset } from "@/lib/hooks/use-ai-presets";
 import type { AiPreset, AiUseCase } from "@/lib/schemas/ai-presets";
 import { errorMessage } from "../admin-dialog";
+import { HistoryDialog } from "./history-dialog";
 import { PresetDialog } from "./preset-dialog";
-import { TestRunDialog } from "./test-run-dialog";
+import { TestRunDialog, hasTestRun } from "./test-run-dialog";
 import { ErrorNote } from "@/components/app/error-note";
 
-type Open = { kind: "new" } | { kind: "edit"; preset: AiPreset } | { kind: "test"; preset: AiPreset } | null;
+// History keeps the preset's id, not a copy: deleting a version renumbers the rest, and the dialog must read the
+// version in use from the refreshed setup (Abdul's review on #175).
+type Open = { kind: "new" } | { kind: "edit"; preset: AiPreset } | { kind: "test"; preset: AiPreset } | { kind: "history"; presetId: string } | null;
 
 /** One AI use case: its presets, one active. Switching applies to new runs only. */
 export function UseCaseCard({ useCase, efforts, canEdit }: { useCase: AiUseCase; efforts: string[]; canEdit: boolean }) {
@@ -27,6 +30,7 @@ export function UseCaseCard({ useCase, efforts, canEdit }: { useCase: AiUseCase;
   const archived = useCase.presets.filter((preset) => preset.archivedAt);
   const hasActive = presets.some((preset) => preset.isActive);
   const error = errorMessage(activate.error) ?? errorMessage(archive.error) ?? errorMessage(restore.error);
+  const historyPreset = open?.kind === "history" ? useCase.presets.find((preset) => preset.id === open.presetId) ?? null : null;
 
   return (
     <SectionCard
@@ -49,14 +53,15 @@ export function UseCaseCard({ useCase, efforts, canEdit }: { useCase: AiUseCase;
                   {preset.current.modelId}{preset.current.effort ? ` · ${preset.current.effort}` : ""}
                 </p>
               </div>
-              {canEdit ? (
-                <span className="inline-flex flex-wrap gap-1">
+              <span className="inline-flex flex-wrap gap-1">
+                <Button variant="ghost" size="sm" aria-label={`History of ${preset.name}`} onClick={() => setOpen({ kind: "history", presetId: preset.id })}><History size={13} aria-hidden /> History</Button>
+                {canEdit ? (<>
                   {!preset.isActive ? <Button variant="secondary" size="sm" disabled={activate.isPending} onClick={() => { setLastActivated(preset.id); activate.mutate({ id: preset.id }); }}>{activate.isPending && lastActivated === preset.id ? "Testing…" : "Make active"}</Button> : null}
-                  <Button variant="ghost" size="sm" onClick={() => setOpen({ kind: "test", preset })}><FlaskConical size={13} aria-hidden /> Test</Button>
+                  {hasTestRun(useCase.key) ? <Button variant="ghost" size="sm" onClick={() => setOpen({ kind: "test", preset })}><FlaskConical size={13} aria-hidden /> Test</Button> : null}
                   <Button variant="ghost" size="sm" onClick={() => setOpen({ kind: "edit", preset })}><Pencil size={13} aria-hidden /> Edit</Button>
                   {!preset.isActive ? <Button variant="ghost" size="sm" disabled={archive.isPending} onClick={() => archive.mutate(preset.id)}><Archive size={13} aria-hidden /> Archive</Button> : null}
-                </span>
-              ) : null}
+                </>) : null}
+              </span>
             </li>
           ))}
         </ul>
@@ -79,6 +84,7 @@ export function UseCaseCard({ useCase, efforts, canEdit }: { useCase: AiUseCase;
         <ErrorNote text={error} />
         {isUnreachable ? <Button variant="secondary" size="sm" disabled={activate.isPending} onClick={() => activate.mutate({ id: lastActivated, force: true })}>Make active anyway</Button> : null}
       </div>
+      {historyPreset ? <HistoryDialog useCase={useCase} preset={historyPreset} canEdit={canEdit} onClose={() => setOpen(null)} /> : null}
       {open?.kind === "test" ? <TestRunDialog useCase={useCase} preset={open.preset} onClose={() => setOpen(null)} /> : null}
       {open?.kind === "new" ? <PresetDialog useCase={useCase} efforts={efforts} preset={null} onClose={() => setOpen(null)} /> : null}
       {open?.kind === "edit" ? <PresetDialog useCase={useCase} efforts={efforts} preset={open.preset} onClose={() => setOpen(null)} /> : null}

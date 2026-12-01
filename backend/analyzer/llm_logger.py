@@ -12,6 +12,8 @@ from dataclasses import dataclass
 from typing import Optional
 from uuid import UUID
 
+from sqlalchemy import text
+
 from backend.auth import ledger
 from backend.models.db import SessionLocal, LlmCallLog
 from backend.analyzer.llm_cost import calc_cost
@@ -103,6 +105,21 @@ def _record_work(purpose: str, model: str, *, success: bool, usage: dict, cost: 
     _log_work(purpose, work)
 
 
+def _version_now(db, preset_id, preset_version_id) -> Optional[int]:
+    """The version's number now. Deleting a version renumbers the ones after it and their logged calls
+    (routes_ai_presets.delete_version), so a call that began before a delete is recorded under its version's new number,
+    or none when that version went. The preset is locked first, as the delete locks it (FOR UPDATE) before it touches a
+    version: the same order on both sides, so the two wait for each other and never deadlock (Abdul's review on #175).
+    KEY SHARE is the lock this row's own preset_id reference takes anyway, so nothing else waits on it."""
+    preset = preset_id or db.execute(text("SELECT preset_id FROM ai_preset_versions WHERE id = :v"),
+                                     {"v": preset_version_id}).scalar()
+    if preset is None:
+        return None
+    db.execute(text("SELECT 1 FROM ai_presets WHERE id = :p FOR KEY SHARE"), {"p": preset})
+    return db.execute(text("SELECT version FROM ai_preset_versions WHERE id = :v AND preset_id = :p"),
+                      {"v": preset_version_id, "p": preset}).scalar()
+
+
 def log_llm_call(
     purpose: str,
     provider: str,
@@ -117,6 +134,7 @@ def log_llm_call(
     db=None,
     preset_id: Optional[UUID] = None,
     preset_version: Optional[int] = None,
+    preset_version_id: Optional[UUID] = None,
 ):
     """Insert a row into llm_call_log; swallows DB errors so logging never breaks scoring. usage: {input_tokens, output_tokens, cache_read_tokens, cache_write_tokens}. `firm_id`: the firm the call was for, so AI spend can be split by firm (Q33); an entry point that knows its firm passes it."""
     # `cost_usd` (optional): a known amount, e.g. the provider's own charge, used instead of the price table.
@@ -132,9 +150,9 @@ def log_llm_call(
             cache_read_tokens=usage.get("cache_read_tokens", 0),
             cache_write_tokens=usage.get("cache_write_tokens", 0),
         )
-        db = caller_db if caller_db is not None else SessionLocal()
-        try:
-            row = LlmCallLog(
+
+        def row_in(session, resolve: bool) -> LlmCallLog:
+            return LlmCallLog(
                 purpose=purpose,
                 provider=provider,
                 model=model,
@@ -149,28 +167,49 @@ def log_llm_call(
                 success=success,
                 error=(error[:500] if error else None),  # truncate long error strings
                 preset_id=preset_id,
-                preset_version=preset_version,
+                preset_version=(_version_now(session, preset_id, preset_version_id) if resolve
+                                else None if preset_version_id is not None else preset_version),
             )
-            if caller_db is not None:
-                with caller_db.begin_nested():
-                    caller_db.add(row)
-                    caller_db.flush()
-                _record_work(purpose, model, success=success, usage=usage, cost=cost)   # for the Super Admin's log
-                return row.id
-            db.add(row)
-            db.commit()
-        finally:
-            if caller_db is None:
+
+        # A paid call keeps its row: with its version's number now (twice, as a lock wait can end in a deadlock), else
+        # with no version, never with the number it read before a delete may have renumbered it.
+        tries = (True, True, False) if preset_version_id is not None else (False,)
+        if caller_db is not None:
+            for attempt, resolve in enumerate(tries, 1):
+                try:
+                    with caller_db.begin_nested():
+                        row = row_in(caller_db, resolve)
+                        caller_db.add(row)
+                        caller_db.flush()
+                    break
+                except Exception as e:
+                    if attempt == len(tries):
+                        raise
+                    logger.warning("llm_call_log: version lookup failed (%s), trying again", type(e).__name__)
+            _record_work(purpose, model, success=success, usage=usage, cost=cost)   # for the Super Admin's log
+            return row.id
+        for attempt, resolve in enumerate(tries, 1):
+            db = SessionLocal()
+            try:
+                db.add(row_in(db, resolve))
+                db.commit()
+                break
+            except Exception as e:
+                db.rollback()
+                if attempt == len(tries):
+                    raise
+                logger.warning("llm_call_log: version lookup failed (%s), trying again", type(e).__name__)
+            finally:
                 db.close()
         _record_work(purpose, model, success=success, usage=usage, cost=cost)
     except Exception as e:
-        logger.warning(f"log_llm_call failed (non-fatal): {e}")
+        logger.warning("log_llm_call failed (non-fatal): %s", type(e).__name__)   # a DB error's text can hold values
     return None
 
 
 @asynccontextmanager
 async def track_llm_call(purpose: str, provider: str, model: str, job_id=None, firm_id=None, preset_id=None,
-                         preset_version=None):
+                         preset_version=None, preset_version_id=None):
     """Async context manager that times an LLM call and logs it to llm_call_log; the caller must set tracker.usage (or call tracker.record(resp)) so a fallback dispatch is logged as the model that actually answered."""
     started = time.monotonic()
 
@@ -196,7 +235,9 @@ async def track_llm_call(purpose: str, provider: str, model: str, job_id=None, f
         yield t
     except Exception as e:
         success = False
-        error = str(e)
+        # Its type only: a provider's message can repeat what it was sent (a question, a résumé), and the log keeps
+        # no text of a call (docs/02 §3.6; Abdul's review on #175, for every module, not only the assistant).
+        error = type(e).__name__
         raise
     finally:
         try:
@@ -217,7 +258,8 @@ async def track_llm_call(purpose: str, provider: str, model: str, job_id=None, f
                 success=success,
                 error=error,
                 **({"firm_id": firm_id} if firm_id is not None else {}),
-                **({"preset_id": preset_id, "preset_version": preset_version} if preset_id is not None else {}),
+                **({"preset_id": preset_id, "preset_version": preset_version, "preset_version_id": preset_version_id}
+                   if preset_id is not None else {}),
             )
         except Exception as e:
             logger.warning(f"track_llm_call finally block failed (non-fatal): {e}")

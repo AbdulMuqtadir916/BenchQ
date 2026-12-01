@@ -25,7 +25,8 @@ def _need(sample: dict, *names: str) -> list[str]:
 
 async def _strict(cfg: AiConfig, prompt: str, system: str, response_format: dict, max_tokens: int) -> dict:
     async with track_llm_call(f"preset_test:{cfg.module}", cfg.provider, cfg.model, preset_id=cfg.preset_id,
-                              preset_version=cfg.preset_version) as tracker:
+                              preset_version=cfg.preset_version,
+                     preset_version_id=cfg.preset_version_id) as tracker:
         response = await call_llm(prompt=prompt, system=system, max_tokens=max_tokens, provider=cfg.provider,
                                   model=cfg.model, api_key=cfg.api_key, effort=cfg.effort,
                                   response_format=response_format, reasoning_off=not cfg.effort, use_fallback=False,
@@ -53,7 +54,8 @@ async def _tailor(cfg: AiConfig, sample: dict) -> dict:
     from backend.resume_tailor.pipeline import MAX_TOKENS, _filled
     from backend.resume_tailor.settings import response_format
     resume, posting = _need(sample, "resume", "posting")
-    prompt = _filled(cfg.prompts["analyse"], {"{resume}": resume, "{posting}": fence(posting, "JOB POSTING")})
+    prompt = _filled(cfg.prompts["analyse"], {"{resume}": fence(resume, "RESUME", note=False),
+                                              "{posting}": fence(posting, "JOB POSTING")})
     return await _strict(cfg, prompt, cfg.prompts["system"], response_format("analyse"), MAX_TOKENS)
 
 
@@ -64,14 +66,16 @@ async def _classify(cfg: AiConfig, sample: dict) -> dict:
         result = await asyncio.to_thread(classify, subject, body, cfg)
     except DeciderError as error:
         log_llm_call("preset_test:email_classification", cfg.provider, cfg.model, {}, success=False, error=error.code,
-                     preset_id=cfg.preset_id, preset_version=cfg.preset_version)
+                     preset_id=cfg.preset_id, preset_version=cfg.preset_version,
+                     preset_version_id=cfg.preset_version_id)
         raise
     usage = result.usage or {}
     log_llm_call("preset_test:email_classification", cfg.provider, cfg.model,
                  {"input_tokens": int(usage.get("prompt_tokens") or 0),
                   "output_tokens": int(usage.get("completion_tokens") or 0)},
                  cost_usd=usage.get("cost") if isinstance(usage.get("cost"), (int, float)) else None,
-                 preset_id=cfg.preset_id, preset_version=cfg.preset_version)
+                 preset_id=cfg.preset_id, preset_version=cfg.preset_version,
+                     preset_version_id=cfg.preset_version_id)
     return {"category": result.category, "confidence": result.confidence, "probabilities": result.probabilities}
 
 
@@ -81,4 +85,7 @@ _RUNNERS = {"resume_parse": _parse, "search_titles": _titles, "resume_tailor": _
 async def run_test(cfg: AiConfig, sample: dict) -> dict:
     if cfg.module not in PRESET_MODULES:
         raise TestRunRefused("This use case has no test run.")
-    return await _RUNNERS[cfg.module](cfg, sample)
+    runner = _RUNNERS.get(cfg.module)
+    if runner is None:          # the admin assistant: tried in the Ask AI panel, not here
+        raise TestRunRefused("This use case has no test run.")
+    return await runner(cfg, sample)

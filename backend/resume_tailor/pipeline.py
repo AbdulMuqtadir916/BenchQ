@@ -6,7 +6,8 @@ through OpenRouter (docs/team/tailoring.md; the tailoring handoff, Part 2 §5).
   3. review   a hiring-manager proxy: grounding audit, Part A exact edits, Part B notes
   4. revise   Part A applied as exact replacements (his Edit tool), then one call for Part B
   5. verify   keyword coverage and his checklist; their edits applied as exact replacements
-  6. gate     in code: every bullet checked against its own role's lines (fact_gate.py)
+  6. gate     in code: every bullet checked against its own role's lines (fact_gate.py), each role brought to its
+              bullet count (bullet_counts.py), and no em dash (dashes.py)
 
 The model writes the copy; code only checks each bullet against its own role, then puts the copy together from the
 final draft with the résumé's own facts (titles, employers, dates, education, contact items).
@@ -27,7 +28,9 @@ from backend.analyzer.model_json import parse_model_json
 from backend.analyzer.prompt_fence import fence
 from backend.candidates import pii
 from backend.resume_tailor import bullet_counts
+from backend.resume_tailor import competency_gate
 from backend.resume_tailor import copy_builder as cb
+from backend.resume_tailor import dashes
 from backend.resume_tailor import fact_gate
 from backend.resume_tailor import resume_bits as rs
 from backend.resume_tailor.settings import PROVIDER, Setup
@@ -51,8 +54,10 @@ async def tailor(base: dict, jd_text: str, title_of_the_job: str = "", *, setup:
     # out as a code and comes back in the draft before the code checks run (Zuhair 2026-12-01).
     masked = pii.Masked()
     head = base.get("header") if isinstance(base.get("header"), dict) else {}
-    resume = with_the_skills_list_labelled(masked.mask(cb._resume_as_numbered_text(base), name=head.get("name")))
-    note = f"\n\n{pii.NOTE}" if masked.values else ""
+    # Both are data: the résumé between <<<RESUME>>> markers as the posting is between its own (the system prompt says so).
+    resume = fence(with_the_skills_list_labelled(masked.mask(cb._resume_as_numbered_text(base), name=head.get("name"))),
+                   "RESUME", note=False)
+    note = f"\n\n{pii.NOTE}" if masked.values else ""      # after the masking: it says what the codes are
     posting = fence(jd_text, "JOB POSTING")
     steps, seconds, usage = {}, {}, {}
 
@@ -77,6 +82,7 @@ async def tailor(base: dict, jd_text: str, title_of_the_job: str = "", *, setup:
                         "review_system")
     draft, applied, review_missed = with_the_edits(draft, review.get("edits"), resume)
     part_b = {key: review.get(key) for key in ("missed_requirements", "reframing", "tone_and_style")}
+    # Revise rewrites the whole CV (back from edits 2026-11-29: edits can't move a bullet, so reordering left repeats).
     revised = await step("revise", _filled(text["revise"], {**fill, "{draft}": json.dumps(draft, ensure_ascii=False),
                                                             "{part_b}": json.dumps(part_b, ensure_ascii=False)}))
     draft = _kept_where_missing(revised, draft)
@@ -94,19 +100,32 @@ async def tailor(base: dict, jd_text: str, title_of_the_job: str = "", *, setup:
     if gated:
         logger.warning(f"Mads tailor: {len(gated)} bullet(s) named what their role does not state: "
                        + "; ".join(sorted({entry['action'] for entry in gated})))
-    # 6, 4, then 3 bullets a role (Zuhair 2026-11-17): a short role gets its own unused résumé bullets.
+    # Competency skills the résumé never names come out, as the fact gate does for bullets (Zuhair 2026-11-29).
+    draft, competency_changes = competency_gate.checked_competencies(draft, resume)
+    if competency_changes:
+        logger.warning(f"Mads tailor: {len(competency_changes)} competency item(s) named what the resume does not")
+    # A bullet repeating an earlier one in its role goes; the count step refills the role (2026-11-29).
+    draft, repeats = bullet_counts.without_repeats(draft)
+    if repeats:
+        logger.warning(f"Mads tailor: {repeats} repeated bullet(s) dropped")
+    # 8 bullets a role (Zuhair 2026-11-26): a short role gets its own unused résumé bullets.
     draft, topped_up = bullet_counts.to_count(
         draft, base, [row.get("keyword") for row in analysis.get("keywords") or [] if isinstance(row, dict)])
+    # No em dash (the writing style's rule 1, kept in code: Zuhair 2026-11-26).
+    draft, dashed = dashes.draft_without_dashes(draft)
+    if dashed:
+        logger.info(f"Mads tailor: em dashes taken out of {dashed} text(s)")
 
     copy = cb.assemble_v2_resume(as_v2_reply(draft, analysis), base, jd_text, title_of_the_job)
     copy[REPORT_KEY].update({
         "checked_by": "reviewer",
         "workflow": "mads",
         "gaps": draft.get("gaps") or [],
-        "stretch_flags": draft.get("stretch_flags") or [],
         "review_edits_applied": applied, "verify_edits_applied": verified,
         "review_edits_missed": review_missed, "verify_edits_missed": verify_missed,
         "fact_gate_changes": gated,
+        "competency_changes": competency_changes,
+        "repeated_bullets_dropped": repeats,
         "bullets_added": topped_up,
         "keyword_coverage": verification.get("keyword_coverage") or [],
         "checklist": verification.get("checklist") or [],
@@ -136,7 +155,8 @@ async def call_model(setup: Setup, prompt: str, system: str, step: str, firm_id=
     reasoning off unless the preset sets an effort, no temperature, no fallback model; 4 attempts for a timeout, a 429 or 5xx, or a reply cut off at
     MAX_TOKENS (call_llm). Logged to llm_call_log under the firm. Returns {"text", "usage"}."""
     async with track_llm_call(PURPOSE, PROVIDER, setup.model, firm_id=firm_id, preset_id=setup.preset_id,
-                              preset_version=setup.preset_version) as tracker:
+                              preset_version=setup.preset_version,
+                              preset_version_id=setup.preset_version_id) as tracker:
         response = await call_llm(prompt=prompt, system=system, max_tokens=MAX_TOKENS, provider=PROVIDER,
                                   model=setup.model, api_key=setup.api_key, effort=setup.effort,
                                   response_format=setup.format(step), reasoning_off=not setup.effort,
@@ -214,14 +234,14 @@ def with_the_edits(draft: dict, edits, resume_text: str = "") -> tuple:
     for edit in edits or []:
         if not isinstance(edit, dict):
             continue
-        old, new = rs._text(edit.get("old_string")), rs._text(edit.get("new_string"))
+        old, new = rs._text(edit.get("old")), rs._text(edit.get("new"))
         if not old or old == new:
             continue
         # Quoted with the list marker or indent the reader saw in front of the bullet.
         old = _without_the_marker(old.strip())
         note = _note_in(new, old)
         if note:
-            missed.append({"old_string": old[:200], "why": f"the replacement is not CV text ({note})"})
+            missed.append({"old": old[:200], "why": f"the replacement is not CV text ({note})"})
             continue
         if "\n" not in old:
             new = _without_the_marker(new)
@@ -235,7 +255,7 @@ def with_the_edits(draft: dict, edits, resume_text: str = "") -> tuple:
         if len(places) != 1 or places[0][0][places[0][1]].count(old) != 1:
             why = ("found more than once in the CV" if places else
                    "quotes the original résumé, not the CV" if old in resume_text else "not in the CV")
-            missed.append({"old_string": old[:200], "why": why})
+            missed.append({"old": old[:200], "why": why})
             continue
         holder, key = places[0]
         holder[key] = holder[key].replace(old, new)

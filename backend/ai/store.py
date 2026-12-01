@@ -34,15 +34,23 @@ def store_key(row: AiProvider, key: str) -> None:
 
 
 def latest_version(db, preset_id) -> AiPresetVersion | None:
+    """The preset's newest version: the number an edit saves after. Not necessarily the one in use."""
     return (db.query(AiPresetVersion).filter(AiPresetVersion.preset_id == preset_id)
             .order_by(AiPresetVersion.version.desc()).first())
+
+
+def version_in_use(db, preset: AiPreset) -> AiPresetVersion | None:
+    """The version the preset runs (`current_version`, 0036): the one last saved or chosen."""
+    row = (db.query(AiPresetVersion).filter(AiPresetVersion.preset_id == preset.id,
+                                            AiPresetVersion.version == preset.current_version).first())
+    return row or latest_version(db, preset.id)
 
 
 def active_preset(db, module: str) -> tuple[AiPreset, AiPresetVersion] | None:
     preset = db.query(AiPreset).filter(AiPreset.module == module, AiPreset.is_active.is_(True)).first()
     if preset is None:
         return None
-    version = latest_version(db, preset.id)
+    version = version_in_use(db, preset)
     return (preset, version) if version is not None else None
 
 

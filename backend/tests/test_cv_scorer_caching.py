@@ -192,7 +192,7 @@ async def test_score_job_caching_enabled_by_default(scorer_db, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_score_job_logs_failure_when_call_llm_raises(scorer_db, monkeypatch):
-    """When call_llm raises, log_llm_call still runs with success=False + error."""
+    """When call_llm raises, log_llm_call still runs with success=False + the error's type, never its message."""
     captured_log = {}
 
     async def fake_call_llm(prompt, system, max_tokens, cached_prefix=None, **kwargs):
@@ -209,7 +209,7 @@ async def test_score_job_logs_failure_when_call_llm_raises(scorer_db, monkeypatc
 
     assert result is None
     assert captured_log.get("success") is False
-    assert "simulated provider outage" in (captured_log.get("error") or "")
+    assert captured_log.get("error") == "RuntimeError"
     assert captured_log.get("purpose") == "score_light"
     assert captured_log.get("job_id") == job.id
 

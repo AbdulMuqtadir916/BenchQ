@@ -446,7 +446,7 @@ async def _score_job_inner(job: Job, cv_texts: dict, db=None, depth="light", pre
         logger.error(f"Failed to parse LLM response as JSON: {e}")
     except Exception as e:
         call_success = False
-        call_error = str(e)
+        call_error = type(e).__name__     # never the provider's text: it can repeat the posting or the résumé
         logger.error(f"LLM call failed: {e}")
     finally:
         duration_ms = int((time.monotonic() - started) * 1000)

@@ -9,6 +9,7 @@ import { useHref } from "@/lib/routes/use-href";
 import { cn } from "@/lib/cn";
 import { Button } from "@/components/ui/button";
 import type { TreeLabels } from "@/components/app/resumes/base-folder";
+import { MatchScore } from "@/components/app/match-score";
 import { DownloadPdfButton } from "./download-pdf";
 import { copyTitle, updatedLine, versionLine } from "./resume-cards";
 
@@ -40,6 +41,7 @@ export function VersionList({ id, versions, title, labels, source, onSaveAsNew, 
         <li key={v.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2">
           <span className="min-w-0 flex-1 text-sm text-[var(--color-text-2)]">{versionLine(v, labels.userName(v.createdByUserId), formatRelative(v.createdAt), source)}</span>
           <span className="flex flex-wrap items-center gap-1">
+            {v.matchScore !== null ? <MatchScore score={v.matchScore} className="mr-1.5" /> : null}
             <Button asChild variant="secondary" size="sm"><Link href={toHref("resumes.studio", { id: v.id }, { mode: "view" })} aria-label={`View version ${v.number} of ${title}`}>View</Link></Button>
             {onSaveAsNew && v.number > 1 ? <Button variant="ghost" size="sm" onClick={() => onSaveAsNew(v)} aria-label={`Save version ${v.number} of ${title} as a new résumé`}>Save as new résumé</Button> : null}
             {onDelete && v.number > 1 && !v.madeByLead ? (
@@ -76,6 +78,7 @@ function JobCopy({ copy, labels, candidateName }: { copy: TreeTailored; labels: 
           <p className="text-caption text-[var(--color-text-2)]">{updatedLine(formatRelative(latest.createdAt), labels.userName(latest.createdByUserId), copy.versions.length)}</p>
         </div>
         <span className="flex flex-wrap items-center gap-1.5">
+          {latest.matchScore !== null ? <MatchScore score={latest.matchScore} className="mr-1.5" /> : null}
           <Button asChild variant="secondary" size="sm"><Link href={toHref("resumes.studio", { id: latest.id }, { mode: "view" })} aria-label={`View the copy for ${title}`}>View</Link></Button>
           <DownloadPdfButton versionId={latest.id} fileName={`${candidateName} · ${title}`} label={`Download the copy for ${title} as PDF`} />
         </span>

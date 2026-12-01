@@ -26,6 +26,7 @@ export function KeyboardHintSheet({ area }: { area: "firm" | "platform" }) {
 
   const shortcuts: ShortcutHint[] = [
     { keys: ["⌘", "K"], label: "Open command palette" },
+    ...(area === "platform" ? [{ keys: ["⌘", "J"], label: "Open or close Ask AI" }] : []),
     ...shortcutsFor(principal, area).map(({ key, route }) => ({ keys: ["g", key], label: `Go to ${route.title}` })),
     { keys: ["?"], label: "Open this shortcut sheet" },
     { keys: ["Esc"], label: "Close panel / clear selection" },

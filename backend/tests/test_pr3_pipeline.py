@@ -35,7 +35,7 @@ def pipeline(test_db, matching_case, monkeypatch):
     monkeypatch.setattr(config, 'CANDIDATE_EMAIL_REAL_MAIL_APPROVED', True)
     monkeypatch.setattr(worker, 'ai_config', lambda *a, **kw: SimpleNamespace(
         provider='openrouter', model='synthetic-test-only', api_key='synthetic-not-real',
-        prompts={}, preset_id=None, preset_version=None))
+        prompts={}, preset_id=None, preset_version=None, preset_version_id=None))
     monkeypatch.setattr(worker, 'wake_worker', lambda: None)
     return app.id, mailbox.id, row.id
 

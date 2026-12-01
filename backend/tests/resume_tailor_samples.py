@@ -33,22 +33,23 @@ ANALYSIS = {"title": "Senior Python Engineer", "role_type": "technical", "outsid
             "keywords": [{"keyword": "Python", "priority": "required"}], "headline_keyword": "Python"}
 DRAFT = {"header": {"location": "", "work_authorization": ""}, "headline": "Backend Developer specializing in Python",
          "profile_statement": "Backend developer with 7+ years building Python REST APIs on AWS for 40 internal teams.",
-         "core_competencies": [{"label": "Python APIs", "text": "REST APIs in Python and FastAPI on AWS."},
+         "core_competencies": [{"label": "Python APIs", "text": "REST APIs in Python on AWS."},
                                {"label": "Infrastructure", "text": "CloudFormation, conceptually aligned with Terraform."}],
          "experience": [{"role_number": 1, "bullets": ["Built REST APIs with Python on AWS for 40 internal teams.",
                                                        "Provisioned AWS environments with CloudFormation templates."]},
                         {"role_number": 2, "bullets": ["Maintained a SQL reporting database."]}],
-         "projects": [], "certifications": [], "awards": [], "gaps": ["Code reviews"],
-         "stretch_flags": [{"bullet": "Provisioned AWS environments with CloudFormation templates.", "why": "adjacent"}]}
-REVIEW = {"edits": [{"old_string": "Backend Developer specializing in Python",
-                     "new_string": "Python Backend Developer specializing in AWS APIs", "reason": "keyword"},
-                    {"old_string": "text the draft never had", "new_string": "anything", "reason": "style"}],
+         "projects": [], "certifications": [], "awards": [], "gaps": ["Code reviews"]}
+REVIEW = {"edits": [{"old": "Backend Developer specializing in Python",
+                     "new": "Python Backend Developer specializing in AWS APIs", "reason": "keyword"},
+                    {"old": "text the draft never had", "new": "anything", "reason": "style"}],
           "missed_requirements": "no issues", "reframing": "Lead the profile with the 40 teams.",
           "tone_and_style": "no issues"}
-VERIFY = {"keyword_coverage": [{"keyword": "Python", "priority": "required", "status": "covered", "note": "bullets"}],
+# Revise rewrites the whole CV (2026-11-29); the samples' revision changes nothing.
+REVISE = DRAFT
+VERIFY = {"keyword_coverage": [{"keyword": "Python", "status": "covered", "note": ""}],
           "checklist": [{"item": "All claims match the resume", "passed": True, "note": ""}],
-          "edits": [{"old_string": "Maintained a SQL reporting database.",
-                     "new_string": "Maintained a SQL reporting database for the reporting team.", "reason": "keyword"}]}
+          "edits": [{"old": "Maintained a SQL reporting database.",
+                     "new": "Maintained a SQL reporting database for the reporting team.", "reason": "keyword"}]}
 
 
 def _bullets(prefix: str, texts: list) -> list:

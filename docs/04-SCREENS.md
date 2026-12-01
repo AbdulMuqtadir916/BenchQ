@@ -1027,8 +1027,54 @@ Super Admin only; `g i`. Rules: [integration/08-ai-presets.md](./integration/08-
 - **One card per use case** (parser, tailoring, search titles, email classification): its presets with version, model and
   an **Active** tag; **Make active**, **Test**, **Edit**, **Archive**, **New preset**, and an **Archived** list with **Restore**. A use case with none active shows
   "Needs setup". The dialog shows each prompt in its own box, locked until that box's pencil is clicked, with its required
-  placeholders. One box is open at a time: opening another locks the last and keeps its unsaved text until Save or Cancel. Email classification's boxes are **State** and **Question**, as JSON.
+  placeholders. **History** lists the versions with an **In use** tag; **Use v2** makes that version the one in use without saving a new one. One box is open at a time: opening another locks the last and keeps its unsaved text until Save or Cancel. Email classification's boxes are **State** and **Question**, as JSON.
 - States: skeleton while loading, an error with retry, and an empty state if no use case exists.
+
+## 14.9b `/admin/usage` — Usage and costs (2026-11-27, Phase S)
+
+Super Admin only; `g u`. Contract: `docs/02` §3.2 (AiUsage, UsageSummary).
+
+- **Filters, in the URL:** firm (**All firms**: client firms only; **Platform**: the platform's own cost, preset tests and
+  the assistant; or one firm) and period (Today, Last 7 days, Last 30 days,
+  This month (default), Last month, Custom range with From and To). Periods are IST days, both ends included.
+- **Totals:** AI cost, AI calls (and how many failed), cost per tailoring (and tailorings completed and failed), job
+  searches (and jobs found).
+- **Tabs, one table each** (the tab in the URL, `tab`): AI cost by firm, By use case, By model, By day, Job search. A tab
+  shows only when it applies; one the view lacks (Job search after choosing Platform) falls back to the first.
+- **AI cost by firm** (All firms only): every client firm's cost for parsing, tailoring, email classification and job
+  search (its AI search titles, search's only cost), its firm total, then an **All firms** row; tokens aren't shown here.
+- **Platform:** AI cost and calls, preset tests (split by what they tested) and the assistant; no tailoring or search.
+- **AI spend** split by use case, by model and by IST day (only for a period longer than one day). Each table shows calls, failed, tokens in and out, cost and share,
+  its Total row last. Spend by preset version is not on the page (the admin assistant answers it).
+- **Job search:** searches, failed, extension captures, jobs found and kept, and a table by source (found, kept, left
+  out). No search source is paid: search costs only its AI search titles, named in the card.
+- States: skeleton tiles and tables while loading, an error with retry, an empty table when the period has nothing,
+  and a prompt for both dates when a custom range is incomplete.
+
+## 14.9c Ask AI — the admin assistant's panel (2026-11-27)
+
+Super Admin only, on every admin page; no page of its own. Contract: `docs/02` §3.6.
+
+- **Ask AI** in the admin top bar, between Search (⌘K) and the notifications bell, opens a panel docked at the right of
+  the frame: the page narrows beside it instead of being covered (full screen on a phone). **⌘J** (Ctrl+J) opens and closes it; **Esc** closes it.
+- **Empty:** centred in the panel, the sparkle, **Ask AI** in bold and, small below it, "Ask about firms, plans, AI
+  spend, tailorings, searches, presets and system health, or pick a question below. Every number is read, never
+  guessed." **Suggestions** sit just above the box as cards in two columns (one on a phone); one click asks one.
+- **Chatting:** the admin's questions on the right, answers on the left with the tools each read ("Read: ai_spend,
+  list_firms"). The suggestions fold behind a small **Suggestions** button above the box. The box is one rounded field
+  with the send arrow inside; it grows to a few lines. Enter asks; Shift+Enter starts a new line. The header holds
+  **New chat** and close. At 30 messages the chat is full and asks for a new one.
+- **An answer** sits in its own box, a shade apart from the panel and the input: the headline figure, what it covers,
+  aligned "label · value · share" rows (the breakdown, the related figures, the previous period and its change), a
+  sentence on what stands out and which admin page to look at, then "From: AI spend". Under the latest answer, two or
+  three **follow-up questions**, each asked in one click.
+- A soft glow in the panel's background, from the primary and violet tones, in both themes.
+- The chat survives moving between admin pages; a refresh, a sign-out or New chat ends it. Nothing is saved.
+- Under the box: "Firm names, people and contact details stay on BenchQ's server; the AI model sees placeholders.
+  Nothing is saved." Answers show firm names, from the placeholders the server sends back with their names.
+- States: "Reading the data…" while it answers; an error with **Try again** (the question is kept); a prompt to ask or
+  pick a question when the chat is empty.
+- Its model and prompt are the **Admin assistant** use case on `/admin/ai-presets` (no Test there: it is tried here).
 
 ## 14.10 Support view
 

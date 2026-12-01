@@ -238,7 +238,9 @@ class Freehire:
             title=clean_str(content.get("title")) or "",
             company=clean_str(content.get("company")) or "",
             description=text,
-            apply_url=safe_url(content.get("url")),
+            # The employer's own link, else freehire.me's redirect to it: its job search leaves `url` empty wherever it
+            # sets `apply_url` (its openapi.yaml, Job; seen in our searches from 2026-11-25).
+            apply_url=safe_url(content.get("url")) or safe_url(content.get("apply_url")),
             location=location,
             countries=tuple(c.lower() for c in _strings(content.get("countries"))),
             posted_at=clean_str(content.get("posted_at")),

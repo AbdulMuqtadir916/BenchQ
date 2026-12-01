@@ -25,7 +25,7 @@ not started. Committed, not pushed.
 | Q1 | A tailoring starts from the candidate's **active base** by default; the BDE may pick any of the candidate's other bases that isn't hidden. It reads that base's **version 1** (resume-versioning.md §4, "the workflow always uses version 1"). A tailored résumé stays identified by base + job. **Changed in part 3 (R3-Q1, §8):** the source may be any of a visible base's versions; a later version becomes a base of its own, not active, when the tailoring succeeds. |
 | Q2 | Tailoring the same base for the same job again adds the **next version** of that tailored résumé; earlier versions, edited ones included, stay in its history. Part 3 asks nothing: the button reads "Tailor again" (§8, Q5). A version an application was sent with is never changed. |
 | Q3, Q3c | Tracking: the **ledger** (who, when, the candidate, the résumé, model and prompt version), **`job_runs`** (every run: status, times, failure reason, the job, the firm), **`llm_call_log`** (each of the five calls: tokens, cost, under the firm) and **counts only** of the tailor's report in `job_runs.meta` (§5). No new table, no migration. |
-| Q4b | The BDE sees only the tailored résumé. The gaps and stretch flags the workflow writes are not shown and not kept. |
+| Q4b | The BDE sees only the tailored résumé. The gaps the workflow writes are not shown and not kept (stretch flags were dropped 2026-11-28: nothing read them). |
 | Q5 | The skills dictionary and its matcher come from JobNavigator unchanged (`backend/analyzer/keyword_match.py`, `data/skills_dictionary.json`, `known_skills.py`, and `clean_job_text` in `job_requirements.py`). |
 | Q6, Q6b | The prompts **and** the response formats are kept in `settings` like the résumé parser's: seeded from code, read through `ai_config("resume_tailor")`, replaceable by a Super Admin. The tailor has its own model rows (OpenRouter, Luna); it never uses the shared model. |
 | Q7 | No cap of our own: the existing concurrency limit for background work. Uzair's per-firm cap on AI routes comes later, sized with Zuhair (one tailoring = 5 paid calls, §6). |
@@ -34,7 +34,7 @@ not started. Committed, not pushed.
 | Q10 | part 2 deletes `backend/analyzer/legacy_tailoring.py` and the old `tailoring` AI module (`cv_tailor_*`, `persona_tailor_prompt`) once nothing reads them. 422 when the posting has no description; 409 when the candidate has no usable base, or the same base and job is already being tailored. |
 | Q11 | Part 1's tests port JobNavigator's (`test_mads_tailor.py`, `test_mads_fact_gate.py`) and add the handoff's §13 list and the mappers. |
 | Q12 | A tailored version may leave out whole printed sections of the base (projects, certifications, awards). The header is the base's but for the title (the tailored headline). Every job stays. **Languages always stay as the base has them** (2026-11-12): they are never printed, and autofill reads them from the version. |
-| Bullets | Decided by Zuhair 2026-11-17 (**replaces the handoff's ranges** 4–6, 3–4, 2–3, under which an older role often got 2): **6 bullets for the most recent role, 4 for the previous one, 3 for each older role**, fewer only when the résumé's role holds fewer. The draft, revise and verify prompts and the draft format ask for the counts (verify cuts a role that is over); `bullet_counts.to_count` runs after the fact gate: a role over its count keeps its first bullets, a short one gets its own unused résumé bullets, those naming more of the posting's keywords first, never one the draft already says in other words. `bullets_added` is kept in the run's counts. A database seeded before gets the new wording on start (`settings.upgrade_stored_defaults`), only where a row still holds the old default. |
+| Bullets | Decided by Zuhair 2026-11-17 (**replaces the handoff's ranges** 4–6, 3–4, 2–3, under which an older role often got 2): **6 bullets for the most recent role, 4 for the previous one, 3 for each older role**, fewer only when the résumé's role holds fewer. The draft, revise and verify prompts and the draft format ask for the counts (verify cuts a role that is over); `bullet_counts.to_count` runs after the fact gate: a role over its count keeps its first bullets, a short one gets its own unused résumé bullets, those naming more of the posting's keywords first, never one the draft already says in other words. `bullets_added` is kept in the run's counts. A database seeded before gets the new wording on start (`settings.upgrade_stored_defaults`), only where a row still holds the old default. **Since 2026-11-26: 8 for every role** (`bullet_counts.PER_ROLE`), and **8 bullets win over the 4-page limit** (2026-11-28): length is kept by tightening wording. From preset v15 (2026-11-28) every step that touches bullets asks for 8, the draft puts a role's most relevant bullets first (the count step keeps the first 8), and verify no longer counts: the code does. |
 
 ## 2. What part 1 holds (`backend/resume_tailor/`)
 
@@ -42,10 +42,13 @@ not started. Committed, not pushed.
 |---|---|
 | `run.py` | `tailor_version(content, posting, job_title, setup=, firm_id=)`: the one entry point. A version's content and a posting in; `Tailored(content, counts)` out. Raises `TailorFailed` when a step fails. |
 | `stored.py` | The version into the tailor's base résumé, and the copy back into a version (§4). `prepared_posting`: fake fence markers out, first 20,000 characters. |
-| `pipeline.py` | The five steps, the exact edits (review Part A, verify), `call_model` (§3). From the handoff §5. Since 2026-12-01 the résumé text has no name, email, phone or link (`copy_builder.resume_as_numbered_text`: the contact line keeps the location and work authorization), and any left elsewhere (a bullet's GitHub link, the summary naming the candidate) goes as a code (`backend/candidates/pii.py`) and comes back in the draft before the fact gate. The saved copy's header is the stored version's (`stored.version_content`), never the reply's. |
+| `pipeline.py` | The five steps, the exact edits (review Part A, verify), `call_model` (§3). From the handoff §5. The résumé and the posting both reach the model between fence markers (`<<<RESUME>>>`, `<<<JOB POSTING>>>`; the résumé's since 2026-11-28), as data. Since 2026-12-01 the résumé text has no name, email, phone or link (`copy_builder.resume_as_numbered_text`: the contact line keeps the location and work authorization), and any left elsewhere (a bullet's GitHub link, the summary naming the candidate) goes as a code (`backend/candidates/pii.py`) and comes back in the draft before the fact gate. The saved copy's header is the stored version's (`stored.version_content`), never the reply's. |
+| `dashes.py` | No em dash in what the tailor writes: an em dash, or a spaced en dash, becomes a spaced hyphen (" - "; a comma until 2026-11-28); a range such as 2019–2021 stays. |
 | `fact_gate.py`, `checks.py` | Every bullet against its own role's lines (handoff §6, §7). |
+| `competency_gate.py` | Every core-competency skill against the résumé (2026-11-29): a named skill the résumé never states goes ("Azure SQL", "LLM APIs"), an unstated version is cut back ("OAuth 2.0" and "OAuth (2.0)" are "OAuth"; a version counts only where the résumé prints it after that same skill, so "SAML 2.0" gives OAuth no 2.0; 2026-12-01), each skill appears once, and "conceptually aligned with <tool>" is allowed, as the CV rules allow it. Lowercase descriptions ("payment processing") aren't checked. |
+| `bullet_counts.without_repeats` | A bullet repeating an earlier one in its role (90% of its content words) is dropped before the count step refills the role from its own unused résumé bullets (2026-11-29). |
 | `copy_builder.py`, `resume_bits.py` | The copy from the final draft and the résumé's own facts (handoff §8, §9). `resume_bits` uses BenchQ's parser port (`candidates/base_resume.py`) where it has the same function. |
-| `prompts.py`, `schemas.py` | The default prompts and formats, verbatim (handoff §2, §3). |
+| `prompts.py`, `schemas.py` | The default prompts and formats (handoff §2, §3). The prompts were rewritten 2026-11-28 as preset v15, measured against v14 on eight résumé-job pairs with two AI judges: a stated priority order (truth, no gap on the CV, 8 bullets, 4 pages, the posting's terms, style), data before instructions, no rule sent twice, calm wording with reasons, and a headline at the candidate's own level. |
 | `settings.py` | The setup rows, their defaults, the save check and `read_setup` (§3). |
 
 Also in part 1: `without_fake_markers` in `backend/analyzer/prompt_fence.py` (now the same file as JobNavigator's), the
@@ -66,7 +69,7 @@ Since 2026-11-22 the tailor runs on its active preset at `/admin/ai-presets` and
 | Provider and key | The one OpenRouter key on the panel. Until it is set, every tailoring fails saying so. |
 | Model | The active preset (`openai/gpt-6-luna` by default) |
 | Two system prompts, writing style, CV rules, five step templates | The preset's prompts. Each step must keep its placeholders (`settings.PLACEHOLDERS`). |
-| The four strict response formats | In code (`schemas.py`). Revise answers in the draft's, named `mads_revise`. |
+| The four strict response formats | In code (`schemas.py`). Revise answers in the draft's, named `mads_revise`: it rewrites the whole CV. For one day (2026-11-28) it answered in edits; edits can't move a bullet, so reordering a role overwrote one bullet with another and left repeats, and it went back 2026-11-29. Since 2026-11-28 the formats ask only for what is read: no stretch flags, a keyword-coverage note only for a keyword verify would add (naming where the résumé states it), checklist rows by the item's name, requirement evidence as numbers, and edits as `old` / `new`. A preset version written for other formats doesn't fit these. |
 | Running at once | `resume_tailor_max_concurrent`, 40 per backend process, editable on the panel |
 
 - **The request** (handoff §1) is BenchQ's `call_llm` with: the strict format and `provider.require_parameters`,
@@ -102,12 +105,13 @@ handoff's base résumé (`build_base_resume`).
 Into `job_runs.meta`, counts only:
 - `gaps`;
 - `fact_gate_changes`;
-- `bullets_added` (2026-11-17): résumé bullets the count step put back to reach 6, 4, then 3;
+- `bullets_added` (2026-11-17): résumé bullets the count step put back to reach 8 a role (6, 4, then 3 until 2026-11-26);
 - `review_edits_applied` and `review_edits_missed`, and the same two for verify;
+- `competency_changes` and `repeated_bullets_dropped` (2026-11-29);
 - `keywords`: covered, synonym only, missing (has it), missing (gap);
 - `seconds` and `tokens` (input, output) per step.
 
-The gaps, stretch flags, checklist and the steps' replies end with the run.
+The gaps, checklist and the steps' replies end with the run.
 
 **Failures** (`pipeline.TailorFailed.code`):
 - `provider_failed`: every attempt of a call failed;

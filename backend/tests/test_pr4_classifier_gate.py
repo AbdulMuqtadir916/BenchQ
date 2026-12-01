@@ -12,7 +12,7 @@ from backend.tests.test_pr3_matching import matching_case, mailbox_case, email  
 from backend.tests.test_pr3_pipeline import decision, pipeline  # noqa: F401 (fixture)
 
 CFG = SimpleNamespace(provider='openrouter', model='synthetic-test-only', api_key='synthetic-not-real',
-                      prompts={}, preset_id=None, preset_version=None)
+                      prompts={}, preset_id=None, preset_version=None, preset_version_id=None)
 
 
 def _row(test_db, message_id):
@@ -43,7 +43,7 @@ def test_classifier_never_borrows_the_primary_provider(test_db):
 def test_missing_configuration_leaves_mail_queued_without_a_claim(test_db, pipeline, monkeypatch):
     _, _, message_id = pipeline
     monkeypatch.setattr(worker, 'ai_config', lambda *a, **kw: SimpleNamespace(
-        provider='claude_api', model='x', api_key='y', prompts={}, preset_id=None, preset_version=None))
+        provider='claude_api', model='x', api_key='y', prompts={}, preset_id=None, preset_version=None, preset_version_id=None))
     calls = []
     assert not worker.process_one(message_id, provider=lambda *a: calls.append(a) or decision())
     assert worker.process_pending() == 0
