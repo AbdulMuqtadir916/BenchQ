@@ -1,7 +1,7 @@
 import type { EngineFieldType } from "../engine/field-types";
-import { callingCodeIn, callingCodeOf, countryNamed, isKnownRegion } from "./countries";
+import { callingCodeIn, callingCodeOf, CANADA_REGIONS, countryNamed, INDIA_REGIONS, isKnownRegion } from "./countries";
 import { minimumYears } from "./match";
-import { isUsState } from "./options";
+import { isUsState, usStateCode, withStateComma, withUsLocationSeparators } from "./options";
 import { canonical, normalize } from "./text";
 import type { BankEntry, ScannedField } from "./types";
 
@@ -30,8 +30,9 @@ const SLASH_DATE = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/;
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 /** A US ZIP code, with or without its four extra digits, a six-digit PIN code or a Canadian postal code ("M5H 2N2"),
  * ending a part of an address. */
-const POSTAL = /(?:^|\s)(\d{5}(?:-\d{4})?|\d{6}|[A-Za-z]\d[A-Za-z] ?\d[A-Za-z]\d)$/;
+const POSTAL = /(?:^|\s)(\d{5}(?:-\d{4})?|\d{6}|[A-Za-z]\d[A-Za-z] ?\d[A-Za-z]\d|[A-Za-z]{1,2}\d[A-Za-z\d]? \d[A-Za-z]{2})$/;
 const ONLY_WORDS = /^[a-z .]*$/i;
+const UNIT_LABEL = /\b(apt|apartment|flat|unit|suite|floor|building|box)\b/i;
 /** A note a saved location carries: "Dallas, TX (open to relocate)". */
 const ASIDE = /\([^)]*\)/g;
 /** Saved locations that aren't a place. */
@@ -63,12 +64,26 @@ const DAYS_IN: Record<string, number> = { day: 1, week: 7, month: 30 };
 /** A part of a place without the postal code after it: "OH 43215" is "OH". */
 const withoutPostal = (part: string) => part.replace(POSTAL, "").trim();
 
-const withoutNotes = (text: string) => text.replace(ASIDE, " ").replace(/\s+/g, " ").trim();
+/** A place without its note, and with the comma a US state was written without: "Dallas TX" is "Dallas, TX". */
+const withoutNotes = (text: string) => withStateComma(withUsLocationSeparators(text.trim().replace(/[\r\n;]+/g, ", "))
+  .replace(ASIDE, " ").replace(/\s+/g, " ").trim());
+
+function regionCountry(text: string, postal = ""): string | null {
+  const region = canonical(text);
+  const places = [
+    isUsState(region) ? "United States" : null,
+    Object.hasOwn(CANADA_REGIONS, region) || Object.values(CANADA_REGIONS).includes(region) ? "Canada" : null,
+    Object.hasOwn(INDIA_REGIONS, region) || Object.values(INDIA_REGIONS).includes(region) ? "India" : null,
+  ].filter(Boolean);
+  if (places.length === 1) return places[0]!;
+  const fromPostal = /^\d{5}(?:-\d{4})?$/.test(postal) ? "United States" : /^\d{6}$/.test(postal) ? "India" : null;
+  return fromPostal && places.includes(fromPostal) ? fromPostal : null;
+}
 
 /** A place without its postal code, which has a field of its own, or a note: "Columbus, OH 43215" is "Columbus, OH". */
 const placeWithoutPostal = (place: string) => withoutNotes(place).split(",").map((part) => withoutPostal(part.trim())).filter(Boolean).join(", ");
 
-type Place = { city: string; region: string };
+type Place = { city: string; region: string; country?: string };
 
 /** The country the last part of a place names: "India", "USA". */
 const countryEnding = (parts: string[]) => (parts.length > 0 ? countryNamed(parts.at(-1)!) : null);
@@ -80,10 +95,10 @@ function placeOf(location: string): Place | null {
   const text = withoutNotes(location);
   if (!text || NOT_A_PLACE.test(text)) return null;
   const parts = text.split(",").map((part) => withoutPostal(part.trim())).filter(Boolean);
-  const hasCountry = parts.length > 1 && countryEnding(parts) !== null;
-  const [city, region = ""] = hasCountry ? parts.slice(0, -1) : parts;
-  if (!city || (!region && !hasCountry)) return null;
-  return { city, region };
+  const country = parts.length > 1 ? countryEnding(parts) : null;
+  const [city, region = ""] = country ? parts.slice(0, -1) : parts;
+  if (!city || (!region && !country)) return null;
+  return { city, region, country: country ?? undefined };
 }
 
 type AddressParts = Place & { street: string; postal: string; country: string };
@@ -98,7 +113,23 @@ function addressParts(address: string): AddressParts | null {
   const parts = withoutNotes(address).split(",").map((part) => part.trim()).filter(Boolean);
   const country = parts.length > 1 ? countryNamed(withoutPostal(parts.at(-1)!)) ?? "" : "";
   if (country) parts.pop();
-  const ownPostal = parts.length > 3 && /^(?:\d{5}(?:-\d{4})?|\d{6})$/.test(parts.at(-1)!) ? parts.pop()! : "";
+  const trailingPostal = parts.at(-1) ?? "";
+  const ownPostal = parts.length > 2 && POSTAL.exec(trailingPostal)?.[1] === trailingPostal ? parts.pop()! : "";
+  const locality = parts.at(-1) ?? "";
+  const localityPostal = POSTAL.exec(locality)?.[1] ?? "";
+  const localityWords = withoutPostal(locality);
+  const combined = withStateComma(locality).split(",");
+  if (combined.length === 1 && (country === "Canada" || country === "India" || ownPostal || localityPostal)) {
+    const [, cityWithCode, code] = /^(\p{L}[\p{L} .'’-]+) ([A-Z]{2})$/u.exec(localityWords) ?? [];
+    const regionCode = code?.toLowerCase();
+    const regions = country === "India" ? INDIA_REGIONS : country === "Canada" ? CANADA_REGIONS : { ...INDIA_REGIONS, ...CANADA_REGIONS };
+    if (cityWithCode && regionCode && Object.hasOwn(regions, regionCode)) combined.splice(0, 1, cityWithCode, [code, localityPostal].filter(Boolean).join(" "));
+  }
+  if (combined.length === 2 && parts.length > 1) parts.splice(parts.length - 1, 1, ...combined);
+  // A UK address can name its city and postcode without a region. Require a postcode and an explicit country.
+  if (country === "United Kingdom" && parts.length === 2 && (ownPostal || localityPostal) && /^\p{L}[\p{L} .'’-]*$/u.test(localityWords)) {
+    return { street: parts.slice(0, -1).join(", "), city: localityWords, region: "", postal: ownPostal || localityPostal, country };
+  }
   if (parts.length < 3) return null;
   const regionPart = parts.pop()!;
   const cityPart = parts.pop()!;
@@ -109,16 +140,19 @@ function addressParts(address: string): AddressParts | null {
   const postal = ownPostal || POSTAL.exec(regionPart)?.[1] || POSTAL.exec(cityPart)?.[1] || "";
   const isRegion = isUsState(canonical(region)) || isKnownRegion(region) || Boolean(ownPostal || POSTAL.test(regionPart));
   if (!isRegion) return null;
-  return { street: parts.join(", "), city, region, postal, country };
+  return { street: parts.join(", "), city, region, postal, country: country || regionCountry(region, postal) || "" };
 }
 
 /** The country a saved location or address is in, as a form's country list names it: the country its last part names,
  * else "United States" for a US state. */
-function countryIn(text: string): string | null {
+export function countryIn(text: string): string | null {
   const address = addressParts(text);
-  if (address) return address.country || (isUsState(canonical(address.region)) ? "United States" : null);
+  if (address) return address.country || null;
   const parts = withoutNotes(text).split(",").map((part) => withoutPostal(part.trim())).filter(Boolean);
-  return countryEnding(parts) ?? (inTheUs(text) ? "United States" : null);
+  const explicit = countryEnding(parts);
+  if (explicit && !(parts.length > 1 && isKnownRegion(parts.at(-1)!))) return explicit;
+  const place = placeOf(text);
+  return place ? regionCountry(place.region, postalCodeIn(text) ?? "") : null;
 }
 
 /** The postal code an address or a location ends a part with: "OH 43215", "43215-1234", "Telangana 500081". Never from
@@ -126,7 +160,9 @@ function countryIn(text: string): string | null {
 function postalCodeIn(text: string): string | null {
   for (const part of withoutNotes(text).split(",").slice(1).map((piece) => piece.trim()).reverse()) {
     const found = POSTAL.exec(part);
-    if (found && ONLY_WORDS.test(part.slice(0, found.index))) return found[1]!;
+    if (!found) continue;
+    const prefix = part.slice(0, found.index);
+    if (ONLY_WORDS.test(prefix) && !UNIT_LABEL.test(prefix)) return found[1]!;
   }
   return null;
 }
@@ -241,7 +277,9 @@ export function shaped(type: EngineFieldType | null, answer: string, asked: Aske
   const { label, kind } = asked;
   const asks = normalize(label);
   if (type === "phone") return phoneFor(answer, asked);
+  if (type === "middle-name" && /\bmiddle initial\b/.test(asks)) return Array.from(answer.trim())[0] ?? "";
   if (type === "city-state") return placeWithoutPostal(answer);
+  if (type === "address-region") return regionAsAsked(answer, asked);
   if (type === "address-line1" && STREET_ONLY.test(asks)) return addressParts(answer)?.street || answer;
   if (HANDLE.test(asks) && PROFILE_URL.test(answer.trim())) return profileHandle(answer.trim());
   if (type !== "start-date") return answer;
@@ -250,6 +288,17 @@ export function shaped(type: EngineFieldType | null, answer: string, asked: Aske
   if (notice !== null) return dateIn(notice);
   const date = isoDate(answer);
   return date && date < isoDate(today())! ? today() : answer;
+}
+
+/** A US state as the box takes it: its two-letter code where the box is too short for the name or asks for a code ("State
+ * code", a two-character box), else as saved. */
+function regionAsAsked(answer: string, { label, maxLength }: Asked): string {
+  const saved = answer.trim();
+  const code = usStateCode(canonical(saved));
+  if (!code) return answer;
+  const wantsCode = /\b(code|abbreviation|abbrev|abbr)\b/.test(normalize(label))
+    || (maxLength !== null && maxLength !== undefined && maxLength >= 2 && maxLength < saved.length);
+  return wantsCode ? code.toUpperCase() : answer;
 }
 
 export function inTheUs(location: string): boolean {
@@ -291,15 +340,18 @@ export function withHomeCode(answer: string, asked: Asked, saved: Saved): string
 
 /** A phone's calling code: the number's own, in any country's (`splitPhone`), else that of the country a saved location
  * or address is in, for a number saved without one (Q8): "Hyderabad, Telangana, India" is +91. +1 is shared, so it's
- * named for the country the candidate lives in when that's one of them ("Canada +1"), and left unnamed when it can't be
- * told: never taken for the US (#148's review). */
+ * named for the country the candidate lives in when that's one of them ("Canada +1"). When no code or country is
+ * available, default this dial-code control to the United States. */
 function phoneCountry(saved: Saved): Derived | null {
   const phone = saved("phone");
   const home = homeCountry(saved);
   const { dial } = splitPhone(phone && home ? withHomeCode(phone.answer, { label: "", kind: "tel" }, saved) : phone?.answer ?? "");
   if (dial && dial !== "1") return { answer: `+${dial}`, source: phone! };
   if (dial) return { answer: home?.code === "1" ? `${home.country} +1` : "+1", source: phone! };
-  if (!home) return null;
+  if (!home) {
+    const digits = phone?.answer.replace(/\D/g, "") ?? "";
+    return !digits || /^\d{10}$|^1\d{10}$/.test(digits) ? { answer: "United States +1", source: phone } : null;
+  }
   return { answer: home.code === "1" ? `${home.country} +1` : `+${home.code}`, source: home.source };
 }
 
@@ -399,9 +451,10 @@ function fullName(saved: Saved): Derived | null {
 
 /** The ZIP or PIN code a saved street address or location ends with, when none is saved on its own. */
 function postalCode(saved: Saved): Derived | null {
-  for (const source of [saved("address-line1"), saved("city-state")]) {
+  for (const type of ["address-line1", "city-state"] as const) {
+    const source = saved(type);
     if (!source) continue;
-    const code = postalCodeIn(source.answer);
+    const code = (type === "address-line1" ? addressParts(source.answer)?.postal : null) || postalCodeIn(source.answer);
     if (code) return { answer: code, source };
   }
   return null;
@@ -424,13 +477,18 @@ function placeIn(saved: Saved): { place: Place; source: BankEntry } | null {
   return fromAddress && address ? { place: fromAddress, source: address } : null;
 }
 
-/** The country of the saved location, else of the saved address (`countryIn`). */
+/** The country of the saved location, else of the saved address (`countryIn`), else the saved country itself. */
 function countryOf(saved: Saved): { country: string; source: BankEntry } | null {
+  const own = saved("address-country");
+  const explicit = own ? countryNamed(own.answer.trim()) : null;
+  if (explicit && own) return { country: explicit, source: own };
   for (const source of [saved("city-state"), saved("address-line1")]) {
     const country = source ? countryIn(source.answer) : null;
     if (country && source) return { country, source };
   }
-  return null;
+  const region = saved("address-region");
+  const country = region ? regionCountry(region.answer, saved("address-postal")?.answer) : null;
+  return country && region ? { country, source: region } : null;
 }
 
 /** A label that asks for a whole preferred name: "Preferred full name", "Preferred first and last name". */
@@ -466,7 +524,11 @@ export function derivedAnswer(type: EngineFieldType, { label, kind }: Asked, sav
     case "address-postal": return postalCode(saved);
     case "address-country": return country ? { answer: country.country, source: country.source } : null;
     // Where the candidate lives, from the saved address when no location is saved: "Hyderabad, Telangana".
-    case "city-state": return fromPlace(found && found.place.region ? `${found.place.city}, ${found.place.region}` : "");
+    case "city-state": {
+      const city = saved("address-city");
+      if (city) return { answer: [city.answer, saved("address-region")?.answer, saved("address-country")?.answer].filter(Boolean).join(", "), source: city };
+      return fromPlace(found ? [found.place.city, found.place.region || found.place.country].filter(Boolean).join(", ") : "");
+    }
     // Only a yes: "Do you live and work in North America?" is the same question, and a Canadian's answer to it isn't no.
     case "lives-in-us": return country?.country === "United States" ? { answer: "Yes", source: country.source } : null;
     case "phone-country-code": return phoneCountry(saved);

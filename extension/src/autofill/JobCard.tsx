@@ -1,8 +1,7 @@
-import type { ReactNode } from "react";
 import type { Application } from "../api";
-import { ICON_BUTTON_QUIET } from "../ui";
-import { CLOCK_ICON, CROSS_ICON, PAY_ICON, PIN_ICON } from "./icons";
-import { foundText, initialOf, payText } from "./job-details";
+import { button, MOTION } from "../ui";
+import { CompanyLogo } from "./CompanyLogo";
+import { CHEVRON_DOWN_ICON } from "./icons";
 import type { JobSummary } from "./types";
 
 type JobCardProps = {
@@ -11,46 +10,60 @@ type JobCardProps = {
   details: Application | null;
   candidateName: string;
   onDisconnect: () => void;
+  /** Opens the job's own page, with everything else about it (`JobDetails`). */
+  onDetails?: () => void;
 };
 
-type Fact = { key: string; icon: ReactNode; text: string; name?: string; isWide?: boolean };
+const BAR =
+  "flex min-w-0 flex-none flex-wrap items-center gap-x-3 gap-y-1.5 rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-surface-2)] px-3 py-2";
+const TITLE =
+  "truncate text-caption font-[700] leading-snug text-[var(--color-text)]";
+const WHO =
+  "truncate text-caption font-[600] tracking-wide text-[var(--color-text-2)]";
+const COMPANY = "mt-0.5 truncate text-caption text-[var(--color-text-3)]";
+/** The design mock's red Disconnect pill: small, and unmistakably the way out. */
+const DISCONNECT = `flex-none rounded-[var(--radius-md)] border border-[color-mix(in_srgb,var(--color-danger-fg)_25%,transparent)] bg-[var(--color-danger-bg)] px-2 py-1 text-caption font-[700] text-[var(--color-danger-fg)] transition-[border-color] ${MOTION} hover:border-[var(--color-danger-fg)]`;
 
-const FACT = "flex min-w-0 items-center gap-1 text-caption text-[var(--color-text-3)] [&_svg]:size-[var(--icon-sm)] [&_svg]:flex-none";
-const TILE = "grid size-[var(--control-sm)] flex-none place-items-center rounded-[var(--radius-sm)] bg-[var(--color-primary-subtle)] text-caption font-[550] text-[var(--color-primary-subtle-fg)]";
-
-function factsOf(details: Application | null): Fact[] {
-  if (!details) return [];
-  const pay = payText(details.salary_min, details.salary_max);
-  const found = foundText(details.discovered_at);
-  const facts: Fact[] = [
-    details.location
-      ? { key: "location", icon: PIN_ICON, text: details.location, name: "Location", isWide: true }
-      : { key: "location", icon: PIN_ICON, text: "Location not listed", isWide: true },
-    pay ? { key: "pay", icon: PAY_ICON, text: pay, name: "Pay" } : { key: "pay", icon: PAY_ICON, text: "Pay not listed" },
-  ];
-  return found ? [...facts, { key: "found", icon: CLOCK_ICON, text: found }] : facts;
-}
-
-/** The linked job at a glance, in little room: what it is, for whom, then where on a row of its own, and its pay and how
- * long BenchQ has known it side by side. */
-export default function JobCard({ job, details, candidateName, onDisconnect }: JobCardProps) {
-  const title = job.title || "Untitled role";
-  const facts = factsOf(details);
-  return <div data-slot="job-card" className="flex items-start gap-2 border-b border-[var(--color-border)] px-3 py-1.5">
-    <span className={TILE} aria-hidden="true">{initialOf(job.company || title)}</span>
-    <div className="min-w-0 flex-1">
-      <h2 id="autofill-title" className="text-body-strong wrap-anywhere">{title}</h2>
-      <p className="truncate text-caption text-[var(--color-text-2)]">{job.company || "Company not listed"} · for {candidateName}</p>
-      {facts.length > 0 && <ul data-slot="job-facts" className="mt-0.5 grid grid-cols-2 gap-x-3">
-        {facts.map(({ key, icon, text, name, isWide }) => <li key={key} className={`${FACT} ${isWide ? "col-span-2" : ""}`} title={text}>
-          {icon}
-          {name && <span className="sr-only">{name}: </span>}
-          <span className="truncate">{text}</span>
-        </li>)}
-      </ul>}
+export default function JobCard({
+  job,
+  details,
+  candidateName,
+  onDisconnect,
+  onDetails,
+}: JobCardProps) {
+  const title = job.title || details?.title || "Untitled role";
+  const company = job.company || details?.company || "";
+  return (
+    <div data-slot="job-card" className={BAR}>
+      <div className="flex min-w-0 grow basis-40 items-center gap-3">
+        <CompanyLogo url={details?.logoUrl} company={company || title} size="md" />
+        <div className="min-w-0 flex-1">
+          <h2 id="autofill-title" className={TITLE} title={title}>{title}</h2>
+          <p data-slot="job-card-candidate" className={WHO} title={candidateName}>{candidateName}</p>
+          {company && <p data-slot="job-card-company" className={COMPANY} title={company}>{company}</p>}
+        </div>
+      </div>
+      <div data-slot="job-card-actions" className="ml-auto flex flex-none items-center gap-2 whitespace-nowrap">
+        {onDetails && (
+          <button
+            type="button"
+            data-slot="job-details-open"
+            className={`${button("secondary", "compact")} [&_svg]:-rotate-90`}
+            onClick={onDetails}
+          >
+            Job details{CHEVRON_DOWN_ICON}
+          </button>
+        )}
+        <button
+          type="button"
+          className={DISCONNECT}
+          onClick={onDisconnect}
+          aria-label="Disconnect this tab from the job"
+          title="Disconnect this tab"
+        >
+          Disconnect
+        </button>
+      </div>
     </div>
-    <button type="button" className={`-mt-1 -mr-1 ${ICON_BUTTON_QUIET}`} onClick={onDisconnect} aria-label="Disconnect this tab from the job" title="Disconnect this tab">
-      {CROSS_ICON}
-    </button>
-  </div>;
+  );
 }

@@ -3,6 +3,7 @@ import { act, useEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getResumeListing, type ResumeListing } from "../api";
+import { fakeChrome } from "../test/fake-chrome";
 import { useResumes } from "./use-resumes";
 
 vi.mock("../api", async (actual) => ({ ...await actual<typeof import("../api")>(), getResumeListing: vi.fn() }));
@@ -47,11 +48,12 @@ async function rerender(options: Options) {
 }
 
 const options: Options = {
-  firmId: "firm-1", candidateId: "candidate-1", applicationId: "application-1", applicationStatus: "loading",
+  firmId: "firm-1", userId: "user-1", candidateId: "candidate-1", applicationId: "application-1", applicationStatus: "loading",
   jobId: null, namedId: null, onSessionExpired, onAccessLost,
 };
 
 beforeEach(() => {
+  vi.stubGlobal("chrome", fakeChrome());
   vi.mocked(getResumeListing).mockResolvedValue(listing);
 });
 
@@ -59,6 +61,7 @@ afterEach(() => {
   act(() => { root?.unmount(); });
   root = null;
   vi.clearAllMocks();
+  vi.unstubAllGlobals();
 });
 
 describe("the résumé selection waits for its linked application", () => {
@@ -91,6 +94,21 @@ describe("the résumé selection waits for its linked application", () => {
 
     await rerender({ ...options, applicationId: "application-2", applicationStatus: "ready", jobId: "job-2", namedId: "hidden-v1" });
     expect(hook.resumes).toMatchObject({ status: "ready", picked: { id: "hidden-v1" } });
+  });
+
+  it("restores the selected version after the panel closes and the user visits another application", async () => {
+    const ready = { ...options, applicationStatus: "ready" } as const;
+    await render(ready);
+    act(() => hook.pick("visible-2-v1"));
+    await act(async () => { root!.unmount(); });
+
+    await render({ ...ready, applicationId: "application-2" });
+    expect(hook.resumes).toMatchObject({ status: "ready", picked: { id: "visible-v1" } });
+    await rerender(ready);
+    expect(hook.resumes).toMatchObject({ status: "ready", picked: { id: "visible-2-v1" } });
+
+    await rerender({ ...ready, userId: "user-2" });
+    expect(hook.resumes).toMatchObject({ status: "ready", picked: { id: "visible-v1" } });
   });
 });
 
