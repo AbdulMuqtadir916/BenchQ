@@ -173,6 +173,63 @@ def test_an_added_job_keeps_what_its_page_stated_and_refuses_what_doesnt_hold(an
         assert refused.status_code == 422, (wrong, refused.text)
 
 
+def test_an_added_job_keeps_its_logo_and_gives_back_what_its_page_stated(anonymous_client, test_db, world):
+    """The page's employer logo (2026-11-28), flat in `content` beside what the page stated: the application gives it
+    back, and the posting gives it with the page's details and description as given, for the extension's details page.
+    A logo that isn't an http(s) link is refused."""
+    candidate = _candidate(anonymous_client, world)
+    logo = "https://boards.example.test/acme/logo.png"
+    stated = {"work_mode": "hybrid", "salary_min": 60, "salary_currency": "USD", "salary_period": "hour",
+              "requisition_id": "R1"}
+    added = _add(anonymous_client, world, candidate, {**JOB, **stated, "logo_url": logo})
+    assert added.status_code == 201, added.text
+    assert added.json()["logo_url"] == logo
+    posting = test_db.query(JobPosting).one()
+    assert posting.content["logo_url"] == logo
+    assert posting_job(posting).logo_url == logo
+    listed = anonymous_client.get(f"/api/applications?status=saved&tracked_only=true&candidate_id={candidate['id']}",
+                                  headers=world["as"]["adnan"])
+    assert [row["logo_url"] for row in listed.json()["applications"]] == [logo]
+    path = f"/api/firms/{world['firm'].id}/candidates/{candidate['id']}/job-postings/{posting.id}"
+    shown = anonymous_client.get(path, headers=world["as"]["adnan"])
+    assert shown.status_code == 200, shown.text
+    body = shown.json()
+    assert {key: body[key] for key in (*stated, "salary_max", "logo_url")} == {
+        **stated, "salary_max": None, "logo_url": logo}
+    assert body["description_html"] == JOB["description"]
+    for wrong in ("javascript:alert(1)", "data:image/png;base64,AAAA", "/logo.png"):
+        refused = _add(anonymous_client, world, candidate, {**JOB, "title": "Other", "logo_url": wrong})
+        assert refused.status_code == 422, (wrong, refused.text)
+
+
+def test_the_applications_list_gives_each_jobs_type_mode_and_posted_date(anonymous_client, test_db, world):
+    """The extension's job cards (2026-11-29) say what each job states besides its title: read from its posting, and
+    null when the source doesn't say."""
+    candidate = _candidate(anonymous_client, world)
+    stated = {"employment_type": "Full-time", "work_mode": "hybrid", "posted_at": "2026-11-10",
+              "salary_min": 5000, "salary_max": 7000, "salary_currency": "EUR", "salary_period": "month"}
+    assert _add(anonymous_client, world, candidate, {**JOB, **stated}).status_code == 201
+    assert _add(anonymous_client, world, candidate, {**JOB, "title": "Other"}).status_code == 201
+    listed = anonymous_client.get(f"/api/applications?status=saved&tracked_only=true&candidate_id={candidate['id']}",
+                                  headers=world["as"]["adnan"])
+    assert listed.status_code == 200, listed.text
+    rows = {row["title"]: row for row in listed.json()["applications"]}
+    assert {key: rows["Senior QA Engineer"][key] for key in stated} == stated
+    assert {key: rows["Other"][key] for key in stated} == dict.fromkeys(stated)
+
+
+def test_a_search_jobs_stated_work_mode_reads_like_an_added_jobs():
+    """A job search source's own word for how the job is done (freehire's `work_mode`, Indeed's labels), else its
+    remote mark: stated, never guessed from the rest of the posting."""
+    content = {"title": "QA Engineer", "company": "Acme", "description": "Test the API.", "location": "Austin, TX",
+               "url": "https://jobs.example.test/1", "work_mode": "hybrid", "enrichment": {"employment_type": "full_time"}}
+    job = read_content("freehire", content)
+    assert (job.work_mode, job.employment_type) == ("hybrid", "full_time")
+    assert read_content("freehire", {**content, "work_mode": None, "location": "Remote - US"}).work_mode == "remote"
+    assert read_content("freehire", {**content, "work_mode": None}).work_mode is None
+    assert read_content("freehire", {**content, "work_mode": None, "location": "Austin, TX (Hybrid)"}).work_mode == "hybrid"
+
+
 def test_adding_a_job_already_applied_to_keeps_its_application(anonymous_client, test_db, world):
     candidate = _candidate(anonymous_client, world)
     first = _add(anonymous_client, world, candidate).json()
