@@ -70,3 +70,12 @@ The actor dropdown has **Extension** (`actor_type=EXTENSION`): every entry whose
   as the filter does, so a pasted 3651 is dropped instead of kept and ignored.
 - **CI:** the two error lints list old code by line number. The CORS comment now sits on its own line's end, so
   `main.py` doesn't move; the one leftover in `routes_applications.py` that did (1040 → 1047) is renumbered.
+
+## CodeRabbit's review (2026-12-01)
+
+- **A name with its own brackets** ("Alex (QA)"): `ledger.agent_person` takes off only the wrapping's closing bracket
+  (", Extension)" or ")"), so "AI agent (Alex (QA), Extension)" gives back "Alex (QA)".
+- **One unreadable history date no longer stops the applications list** on the website: the DTO mapper leaves out a
+  status history row whose time can't be read (`toIsoIfReadable`), as it does for the stage dates. The backend's
+  stuck rule now counts from the last history row with a readable time too, so both sides skip the same rows and the
+  dashboard's count still matches the list.

@@ -83,3 +83,9 @@ def test_the_extension_filter_lists_every_extension_entry_and_nothing_else(anony
     assert agent["on_behalf_of_name"] == adnan.name
     people = anonymous_client.get(f"{url}/people", headers=world["as"]["owner"]).json()
     assert "EXTENSION" in people["actor_types"]
+
+
+def test_a_name_with_its_own_brackets_survives_the_agent_and_extension_wrapping():
+    """CodeRabbit on #176: only the wrapping's one closing bracket comes off, never the name's own."""
+    assert ledger.agent_person("AI agent (Alex (QA), Extension)") == "Alex (QA)"
+    assert ledger.agent_person("AI agent (Alex (QA))") == "Alex (QA)"

@@ -7,7 +7,8 @@ import type { StoredApplicationStatus } from "@/lib/schemas/enums";
  * and the list it opens always agree:
  * - stuck after `days` full days (24 hours each) in the status it is in now,
  * - counted from when it entered that status: its last status change when that change led to the status it has now,
- *   else when it was applied to,
+ *   else when it was applied to (a history row whose time can't be read is already left out of `events`, by the DTO
+ *   mapper, as the backend skips it),
  * - Saved (not applied to yet), Offer and Move on never count, nor do older (legacy) statuses.
  */
 

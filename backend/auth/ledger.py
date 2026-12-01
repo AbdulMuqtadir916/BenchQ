@@ -174,7 +174,11 @@ def record_automated(db: DbSession, *, actor_type: str, actor_name: str, action:
 
 def agent_person(actor_name: str) -> str:
     """The person's name inside an agent's actor name, as it was when the entry was written (`record_agent`)."""
-    return actor_name.removeprefix("AI agent (").removesuffix(EXTENSION_AGENT_SUFFIX).removesuffix(")")
+    person = actor_name.removeprefix("AI agent (")
+    # One closing bracket ends it: ", Extension)" or ")". A name's own bracket ("Alex (QA)") stays (CodeRabbit on #176).
+    if person.endswith(EXTENSION_AGENT_SUFFIX):
+        return person.removesuffix(EXTENSION_AGENT_SUFFIX)
+    return person.removesuffix(")")
 
 
 def extension_actor(actor_name):

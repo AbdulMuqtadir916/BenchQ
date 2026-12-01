@@ -88,6 +88,18 @@ def test_a_last_move_to_another_status_counts_from_when_it_was_applied_to(anonym
     assert _stuck(anonymous_client, world, 2) == ["Undone"]
 
 
+def test_a_last_row_with_an_unreadable_date_is_skipped_as_the_website_skips_it(anonymous_client, test_db, world):
+    """CodeRabbit on #176: the website's mapper leaves out a row whose time can't be read, so the backend counts from
+    the last readable move too: here the move into Applied 8 days ago, not applied_at."""
+    c = _candidate(anonymous_client, world)
+    app = _app(anonymous_client, test_db, world, c, "Odd last row", "applied", 8)
+    app.status_transitions = [*app.status_transitions,
+                              {"from": "applied", "to": "screening_call", "at": "not-a-date", "source": "ui"}]
+    app.applied_at = datetime.now(timezone.utc) - timedelta(days=1)
+    test_db.commit()
+    assert _stuck(anonymous_client, world, 5) == ["Odd last row"]
+
+
 def test_a_history_date_that_isnt_a_date_counts_as_no_move(anonymous_client, test_db, world):
     """Old hand-edited history: the list still answers, counting from applied_at."""
     c = _candidate(anonymous_client, world)
