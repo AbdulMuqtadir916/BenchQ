@@ -1,4 +1,5 @@
-import { connectionKey } from "./autofill/connection-store";
+import { installAssistant } from "./assistant";
+import { CONNECTION_PREFIX, RESUME_PICK_PREFIX, SOURCE_CANDIDATE_PREFIX, SOURCE_JOB_PREFIX, connectionKey, countConnectionWrite, sourceCandidateKey, sourceJobKey } from "./autofill/connection-store";
 import { hostOf, isConfirmedHost } from "./autofill/job-check";
 import { PREVIEW_KEY, setupFrameRules } from "./frame-rules";
 import type { Connection, NewConnection, PanelMessage, PanelReply, ShortcutCommand, ShortcutMessage } from "./autofill/types";
@@ -14,13 +15,20 @@ async function readConnection(tabId: number): Promise<Connection | undefined> {
 }
 
 async function allConnections(): Promise<Connection[]> {
-  return Object.values(await chrome.storage.session.get(READ_ALL)) as Connection[];
+  // Session storage also keeps each source tab's BenchQ job (sourceJobKey): only the connections count here.
+  return Object.entries(await chrome.storage.session.get(READ_ALL))
+    .filter(([key]) => key.startsWith(CONNECTION_PREFIX)).map(([, value]) => value) as Connection[];
 }
 
-const saveConnection = (connection: Connection) =>
-  chrome.storage.session.set({ [connectionKey(connection.tabId)]: connection });
+const saveConnection = (connection: Connection) => {
+  countConnectionWrite(connection.tabId);
+  return chrome.storage.session.set({ [connectionKey(connection.tabId)]: connection });
+};
 
-const removeConnection = (tabId: number) => chrome.storage.session.remove(connectionKey(tabId));
+const removeConnection = (tabId: number) => {
+  countConnectionWrite(tabId);
+  return chrome.storage.session.remove(connectionKey(tabId));
+};
 
 async function focusTab(tabId: number): Promise<boolean> {
   try {
@@ -57,7 +65,8 @@ async function handle(message: PanelMessage): Promise<PanelReply> {
       return { ok: true, tabId: message.tabId };
     }
     case "disconnect-tab":
-      await removeConnection(message.tabId);
+      countConnectionWrite(message.tabId);
+      await chrome.storage.session.remove([connectionKey(message.tabId), sourceCandidateKey(message.tabId), sourceJobKey(message.tabId)]);
       return { ok: true };
     case "disconnect-job": {
       const connected = (await allConnections()).filter(({ applicationId }) => applicationId === message.applicationId);
@@ -71,9 +80,12 @@ async function handle(message: PanelMessage): Promise<PanelReply> {
       }
       return { ok: true };
     }
-    case "clear-connections":
-      await chrome.storage.session.remove((await allConnections()).map(({ tabId }) => connectionKey(tabId)));
+    case "clear-connections": {
+      const keys = Object.keys(await chrome.storage.session.get(READ_ALL));
+      await chrome.storage.session.remove(keys.filter(key =>
+        [CONNECTION_PREFIX, RESUME_PICK_PREFIX, SOURCE_CANDIDATE_PREFIX, SOURCE_JOB_PREFIX].some(prefix => key.startsWith(prefix))));
       return { ok: true };
+    }
   }
 }
 
@@ -90,9 +102,16 @@ chrome.storage.onChanged.addListener((changes, area) => {
 });
 void setupFrameRules();
 
-// Only the side panel talks to this worker. A page script never sends anything, so a tab's message is refused.
+// Only the panel changes connections. An injected frame can verify that its pending fill still has a connection.
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  if (sender.id !== chrome.runtime.id || sender.tab) return false;
+  if (sender.id !== chrome.runtime.id) return false;
+  if (sender.tab) {
+    const request = message as { type?: string; applicationId?: string; userId?: string } | null;
+    if (request?.type !== "benchq-check-fill" || sender.tab.id === undefined) return false;
+    void readConnection(sender.tab.id).then(connection => sendResponse(Boolean(connection
+      && connection.applicationId === request.applicationId && connection.userId === request.userId)), () => sendResponse(false));
+    return true;
+  }
   handle(message as PanelMessage).then(sendResponse, () => sendResponse({ ok: false } satisfies PanelReply));
   return true;
 });
@@ -101,12 +120,10 @@ chrome.tabs.onRemoved.addListener((tabId) => void removeConnection(tabId));
 
 const SHORTCUTS = new Set<string>(["run-autofill", "mark-applied"] satisfies ShortcutCommand[]);
 
-// The keyboard shortcuts (manifest `commands`): the panel opens on the first press, here and before anything is
-// awaited, since Chrome lets it open only in answer to the key; then the panel hears which key, for which tab.
+// Send the key to the panel if it is there to receive it. Opening or focusing the panel could interrupt the form.
 chrome.commands.onCommand.addListener((command, tab) => {
-  if (!SHORTCUTS.has(command)) return;
-  if (tab) void chrome.sidePanel.open({ windowId: tab.windowId }).catch(() => undefined);
-  const message: ShortcutMessage = { type: "shortcut", command: command as ShortcutCommand, tabId: tab?.id };
+  if (!SHORTCUTS.has(command) || tab?.id === undefined) return;
+  const message: ShortcutMessage = { type: "shortcut", command: command as ShortcutCommand, tabId: tab.id, windowId: tab.windowId };
   void chrome.runtime.sendMessage(message).catch(() => undefined);
 });
 
@@ -137,3 +154,5 @@ chrome.webNavigation.onCommitted.addListener(({ tabId, frameId, url, transitionT
     if (host !== hostOf(connection.job.url) && !isConfirmedHost(connection.confirmedHosts, host)) void removeConnection(tabId);
   });
 });
+
+installAssistant();
