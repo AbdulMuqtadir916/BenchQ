@@ -99,6 +99,9 @@ class AddedJob(BaseModel):
     posted_at: Annotated[str, StringConstraints(max_length=10), AfterValidator(_posted)] | None = None
     requisition_id: Annotated[str, StringConstraints(strip_whitespace=True, max_length=60,
                                                     pattern=r"^[A-Za-z0-9][A-Za-z0-9_.#/-]*$")] | None = None
+    # The employer's logo its page shows (2026-11-28): an http(s) link, kept so the extension shows the job with it.
+    logo_url: Annotated[str, StringConstraints(strip_whitespace=True, max_length=2048),
+                        AfterValidator(_http_url)] | None = None
 
     @model_validator(mode="after")
     def _pay_holds_together(self):
@@ -1347,8 +1350,16 @@ def _app_to_dict(a: Application, lookup=None, tailored=None, has_cover_letter=Fa
         "short_id": None,
         # posting details the detail pane shows, so it never has to re-fetch the job
         "location": job.location,
+        "logo_url": job.logo_url,
+        # What the posting states besides (2026-11-29), for the extension's job cards: its employment type, how it is
+        # done and when it was posted. Each is null when the source doesn't say.
+        "employment_type": job.employment_type,
+        "work_mode": job.work_mode,
+        "posted_at": job.posted_at,
         "salary_min": job.salary_min,
         "salary_max": job.salary_max,
+        "salary_currency": job.salary_currency,
+        "salary_period": job.salary_period,
         "source": posting.source if posting else None,
         "has_cached_page": False,
         "discovered_at": posting.discovered_at.isoformat() if (posting and posting.discovered_at) else None,

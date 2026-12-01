@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { documentOf } from "../autofill/documents";
 import { addEntry } from "./entries";
-import { createFiller } from "./fill";
+import { createFiller, namesFile } from "./fill";
 import { readFields, scanDocument, waitForQuiet, type Registry } from "./scan";
 
 /** jsdom has no layout, so everything is "visible" unless a test hides it. */
@@ -23,6 +23,62 @@ function scan(html: string, scanId = 1) {
 }
 
 const labelled = (html: string) => scan(html).scan.fields.map(({ label }) => label);
+
+it("scans both existing document chips and removes only the explicitly targeted attachment", async () => {
+  const { registry, scan: result } = scan(`<form>
+    <div id="resume"><label>Resume/CV *</label><div><span>same.pdf</span><button type="button" aria-label="Remove resume">×</button></div></div>
+    <div id="letter"><label>Cover Letter</label><div><span>same.pdf</span><button type="button">×</button></div></div>
+  </form>`);
+  expect(result.fields).toMatchObject([
+    { label: "Resume/CV", current: "same.pdf", required: true, complete: true, isAttachmentChip: true },
+    { label: "Cover Letter", current: "same.pdf", isAttachmentChip: true },
+  ]);
+  const resume = document.querySelector("#resume")!;
+  const remove = resume.querySelector("button")!;
+  remove.onclick = () => { remove.parentElement!.outerHTML = '<input type="file" aria-label="Resume/CV">'; };
+  const filler = createFiller(() => registry);
+  const target = { scanId: 1, fieldId: result.fields[0]!.id };
+  expect(await filler.removeAttachment({ ...target, name: "stale.pdf" })).toBe(false);
+  expect(await filler.removeAttachment({ ...target, name: "same.pdf" })).toBe(true);
+  expect(document.querySelector("#letter button")).not.toBeNull();
+  expect(readFields(document, registry).moved).toBe(true);
+});
+
+it("finds Greenhouse document attachments labeled by their ARIA groups", async () => {
+  const { registry, scan: result } = scan(`<form>
+    <div class="field-wrapper"><div class="file-upload" role="group" aria-labelledby="upload-label-resume">
+      <div id="upload-label-resume" class="label upload-label">Resume/CV <span class="required">*</span></div>
+      <div class="file-upload__wrapper"><div class="file-upload__filename">
+        <svg></svg><p class="body body__secondary">original résumé.pdf</p>
+        <button type="button" aria-label="Remove file"><svg></svg></button>
+      </div></div>
+    </div></div>
+    <div class="field-wrapper"><div class="file-upload" role="group" aria-labelledby="upload-label-cover_letter">
+      <div id="upload-label-cover_letter" class="label upload-label">Cover Letter</div>
+      <div class="file-upload__wrapper"><div class="file-upload__filename">
+        <svg></svg><p class="body body__secondary">original letter.pdf</p>
+        <button type="button" aria-label="Remove file"><svg></svg></button>
+      </div></div>
+    </div></div>
+  </form>`);
+  expect(result.fields).toMatchObject([
+    { label: "Resume/CV", current: "original résumé.pdf", required: true, isAttachmentChip: true },
+    { label: "Cover Letter", current: "original letter.pdf", isAttachmentChip: true },
+  ]);
+  const [resume, letter] = document.querySelectorAll("button");
+  letter!.onclick = () => { letter!.parentElement!.remove(); };
+  const target = { scanId: 1, fieldId: result.fields[1]!.id, name: "original letter.pdf" };
+  expect(await createFiller(() => registry).removeAttachment(target)).toBe(true);
+  expect(resume!.isConnected).toBe(true);
+});
+
+it("leaves an unlabeled or ambiguous remove control outside attachment detection", () => {
+  const { scan: result } = scan(`<form>
+    <div><label>Resume/CV</label><span>old.pdf</span><button type="button">×</button><button type="button">Remove</button></div>
+    <div><label>Work sample</label><span>extra.pdf</span><button type="button">×</button></div>
+  </form>`);
+  expect(result.fields).toEqual([]);
+});
 
 describe("reading labels", () => {
   it.each([
@@ -60,6 +116,36 @@ describe("reading labels", () => {
       .toMatchObject({ label: "Race or Ethnicity", required: false });
     expect(scan(`<label for="a">LinkedIn optional</label><input id="a" required>`).scan.fields[0])
       .toMatchObject({ label: "LinkedIn", required: false });
+  });
+
+  it("reads checkboxes named for their own options as one question, as Ashby's select all that apply", () => {
+    const box = (n: number, text: string) => `<div><span><input type="checkbox" id="q-${n}" name="${text}"></span><label for="q-${n}">${text}</label></div>`;
+    const fields = scan(`<div><fieldset><label for="question">How did you hear about us? (select all that apply)</label>${box(0, "LinkedIn")}${box(1, "Glassdoor")}${box(2, "Notion Blog")}</fieldset></div>`).scan.fields;
+    expect(fields).toHaveLength(1);
+    expect(fields[0]).toMatchObject({ kind: "checkbox", options: [{ label: "LinkedIn" }, { label: "Glassdoor" }, { label: "Notion Blog" }] });
+    expect(fields[0]?.label).toContain("How did you hear about us");
+    // Boxes named for something else are questions of their own.
+    const consent = `<fieldset><legend>Consent</legend><label><input type="checkbox" name="terms">I agree to the terms</label><label><input type="checkbox" name="news">Send me news</label></fieldset>`;
+    expect(scan(consent).scan.fields).toHaveLength(2);
+  });
+
+  it("reads Ashby's Yes/No buttons as one question, outside any form, without the box they keep it in", () => {
+    const fields = scan(`<div role="tabpanel"><div><label for="q1">Will you now or in the future require sponsorship?</label><div>
+      <button aria-pressed="false" data-option="yes">Yes</button><button aria-pressed="false" data-option="no">No</button>
+      <input type="checkbox" tabindex="-1" name="q1"></div></div></div>`).scan.fields;
+    expect(fields).toHaveLength(1);
+    expect(fields[0]).toMatchObject({ kind: "radio", options: [{ label: "Yes" }, { label: "No" }] });
+    expect(fields[0]?.label).toContain("require sponsorship");
+    // A lone toggle outside a form, like a site's Save button, still isn't a question.
+    expect(scan(`<div><button aria-pressed="false">Save</button><input type="checkbox" tabindex="-1"></div>`).scan.fields
+      .filter((field) => field.kind === "radio")).toEqual([]);
+    // The box can be all that says the question is required.
+    expect(scan(`<div><button aria-pressed="false">Yes</button><button aria-pressed="false">No</button>
+      <input type="checkbox" tabindex="-1" aria-required="true"></div>`).scan.fields).toMatchObject([{ kind: "radio", required: true }]);
+    // A box people can tab to is a question of its own, even beside toggle buttons.
+    expect(scan(`<form><div><button type="button" aria-pressed="false">Remote</button><button type="button" aria-pressed="false">Onsite</button>
+      <input type="checkbox" id="move" name="move"><label for="move">Open to relocating</label></div></form>`).scan.fields
+      .map(({ kind }) => kind)).toEqual(["radio", "checkbox"]);
   });
 
   it("reads whether a group is required from the group itself", () => {
@@ -255,6 +341,14 @@ describe("a résumé upload behind a styled button (07 Q53)", () => {
     expect(documentOf(field!)).toBe("resume");
   });
 
+  it("leaves a site's own Autofill from resume box alone, so the résumé is attached once", () => {
+    const reader = `<div><p>Autofill from resume</p><p>Upload your resume here to autofill key application fields.</p><button type="button">Upload file</button><span data-hidden><input type="file"></span></div>`;
+    const fields = fieldsOf(`${reader}<div><label for="_systemfield_resume">Resume</label><input type="file" id="_systemfield_resume"></div>`);
+    expect(fields.map((field) => field.label)).toEqual(["Resume"]);
+    // A form's only résumé upload stays, whatever its label says.
+    expect(fieldsOf(`<div><label for="r">Resume (autofill supported)</label><input type="file" id="r"></div>`)).toHaveLength(1);
+  });
+
   it("isn't, when the whole upload is hidden", () => {
     expect(fieldsOf(`<div data-hidden><div><span><input type="file" name="resume"></span></div></div>`)).toEqual([]);
   });
@@ -287,6 +381,7 @@ describe("taking a file off through the page's own control (07 Q51)", () => {
     const upload = fields.find(({ kind }) => kind === "file")!;
     const write = { type: "file" as const, name, mimeType: "application/pdf", data: btoa("%PDF-1.7") };
     expect((await filler.fill({ scanId, fieldId: upload.id, write, current: upload.current })).status).toBe("filled");
+    document.querySelectorAll("[aria-label='Remove file']").forEach(control => control.addEventListener("click", () => control.parentElement?.remove()));
     return filler;
   }
 
@@ -359,6 +454,36 @@ describe("taking a file off through the page's own control (07 Q51)", () => {
     expect(await filler.removeFile("Priya - Data Engineer.pdf")).toBe(false);
     expect(clicks).not.toHaveBeenCalled();
   });
+
+  it("uses the site's Remove button on Undo when the attached file replaced the upload", async () => {
+    vi.stubGlobal("DataTransfer", FakeTransfer);
+    const { filler, rescan } = setup('<div id="slot"><input type="file" id="r" required aria-label="Resume/CV"></div>');
+    const upload = element("#r");
+    Object.defineProperty(upload, "files", { get: () => [], set: () => undefined });
+    upload.addEventListener("change", () => {
+      element("#slot").innerHTML = `<span>${NAME}</span><button id="mine" type="button" aria-label="Remove file">×</button>`;
+      element("#mine").addEventListener("click", () => { element("#slot").replaceChildren(upload); });
+    });
+    const { scanId, fields } = rescan();
+    const fieldId = fields[0]!.id;
+    expect((await filler.fill({ scanId, fieldId, current: "", write: { type: "file", name: NAME, mimeType: "application/pdf", data: btoa("%PDF-1.7") } })).status).toBe("filled");
+    expect(filler.rejected(scanId, [fieldId])).toEqual([]);
+    expect(await filler.flagged(scanId, [fieldId])).toEqual([]);
+    expect(await filler.undo()).toEqual({ restored: 1, kept: 0, skipped: 0 });
+    expect(document.querySelector("#mine")).toBeNull();
+    expect(document.querySelector("#r")).toBe(upload);
+  });
+
+  it("prevents form submission when a tracked attachment's Remove button defaults to submit", async () => {
+    const filler = await attached(`<form>${UPLOAD.replace('type="button" aria-label="Remove file"', "")}</form>`);
+    const remove = element<HTMLButtonElement>("#mine");
+    remove.setAttribute("aria-label", "Remove file");
+    remove.addEventListener("click", () => queueMicrotask(() => remove.parentElement?.remove()));
+    const submit = vi.fn((event: Event) => expect(event.defaultPrevented).toBe(true));
+    document.querySelector("form")!.addEventListener("submit", submit);
+    expect(await filler.removeFile(NAME)).toBe(true);
+    expect(submit).toHaveBeenCalledOnce();
+  });
 });
 
 describe("taking back a fill another résumé made (07 Q24)", () => {
@@ -424,6 +549,74 @@ describe("attaching the résumé's file (07 Q49–Q51)", () => {
     expect([held()[0]!.type, held()[0]!.size]).toEqual(["application/pdf", 8]);
     expect(await filler.undo()).toEqual({ restored: 1, kept: 0, skipped: 0 });
     expect(held()).toEqual([]);
+  });
+
+  it("counts the file as on the form when the site takes it and swaps its upload for a chip naming it", async () => {
+    const { filler, rescan, input, held } = upload(`<div id="box"><input id="r" type="file" aria-label="Resume/CV"></div>`);
+    // As Ashby and Workday do: once the file is in, the input goes and a chip names the file.
+    input.addEventListener("change", () => {
+      const chip = document.createElement("span");
+      chip.textContent = held()[0]!.name;
+      element("#box").replaceChildren(chip);
+    });
+    const { scanId, fields } = rescan();
+    expect(await filler.fill({ scanId, fieldId: fields[0]!.id, write, current: "" })).toEqual({ status: "filled", current: write.name });
+    expect(filler.undoCount()).toBe(1);
+    // The check once the run settles keeps it while the chip names it, and gives it up once the chip has gone.
+    expect(filler.rejected(scanId, [fields[0]!.id])).toEqual([]);
+    element("#box").replaceChildren();
+    expect(filler.rejected(scanId, [fields[0]!.id])).toEqual([fields[0]!.id]);
+  });
+
+  it("keeps a file the site took, then emptied its upload for and shows as a chip", async () => {
+    const { filler, rescan, input, held, put } = upload(`<div id="box"><input id="r" type="file" aria-label="Resume/CV"></div>`);
+    input.addEventListener("change", () => {
+      const chip = document.createElement("span");
+      chip.textContent = held()[0]!.name;
+      element("#box").append(chip);
+      put([]);
+    });
+    const { scanId, fields } = rescan();
+    expect((await filler.fill({ scanId, fieldId: fields[0]!.id, write, current: "" })).status).toBe("filled");
+    expect(filler.rejected(scanId, [fields[0]!.id])).toEqual([]);
+  });
+
+  it("knows its file in a chip that writes the name its own way: underscores, cut short, or with its size", () => {
+    const name = "Priya Shah - Java Developer.pdf";
+    expect(namesFile("Priya_Shah_-_Java_Developer.pdf", name)).toBe(true);
+    expect(namesFile("Priya Shah - Java Developer.pdf (120 KB)", name)).toBe(true);
+    expect(namesFile("Priya Shah - Java Dev….pdf", name)).toBe(true);
+    expect(namesFile("Priya Shah - Data Engineer.pdf", name)).toBe(false);
+    expect(namesFile("Resume.pdf", name)).toBe(false);
+  });
+
+  it("waits for the chip of a site that sends the file to its server before it shows it", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const { filler, rescan, input, put } = upload(`<div id="box"><input id="r" type="file" aria-label="Resume/CV"></div>`);
+    input.addEventListener("change", () => {
+      put([]);
+      setTimeout(() => { element("#box").insertAdjacentHTML("beforeend", `<span>${write.name.replace(/ /g, "_")}</span>`); }, 1500);
+    });
+    const { scanId, fields } = rescan();
+    const result = filler.fill({ scanId, fieldId: fields[0]!.id, write, current: "" });
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(await result).toEqual({ status: "filled", current: write.name });
+    vi.useRealTimers();
+  });
+
+  it("says the form doesn't show a file no input holds and no chip names, once the wait is over, and takes nothing back", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const { filler, rescan, input } = upload(`<div id="box"><input id="r" type="file" aria-label="Resume/CV"></div>`);
+    input.addEventListener("change", () => {
+      Object.defineProperty(input, "files", { configurable: true, get: () => [] });
+      element("#box").replaceChildren();
+    });
+    const { scanId, fields } = rescan();
+    const result = filler.fill({ scanId, fieldId: fields[0]!.id, write, current: "" });
+    await vi.advanceTimersByTimeAsync(3500);
+    expect(await result).toMatchObject({ status: "failed", reason: "The form doesn't show this file. Check it's attached, or attach it again." });
+    expect(filler.undoCount()).toBe(0);
+    vi.useRealTimers();
   });
 
   it("puts back the file that was there when the upload doesn't take it", async () => {
@@ -569,6 +762,34 @@ describe("filling", () => {
     expect((await filler.fill({ scanId, fieldId: field.id, write: { type: "option", optionId }, current: "" })).status).toBe("filled");
     expect(element<HTMLSelectElement>("#s").value).toBe("0");
     expect(change).toHaveBeenCalled();
+  });
+
+  it.each([
+    ["Email", "ada.l@example.test", "adal@example.test", "failed"],
+    ["Email", "é@example.test", "ø@example.test", "failed"],
+    ["Work sample URL", "https://example.test/a/b", "https://example.test/ab", "failed"],
+    ["Salary", "85000.50", "8500050", "failed"],
+    ["Phone", "+44 1234567890", "+91 1234567890", "failed"],
+    ["Expected salary", "95000.50", "95,000.50", "filled"],
+    ["Start date", "11/20/2026", "11-20-2026", "filled"],
+  ])("verifies %s after the form converts %s to %s", async (label, wanted, shown, status) => {
+    const { filler, rescan } = setup('<input id="masked">');
+    const input = element<HTMLInputElement>("#masked");
+    input.setAttribute("aria-label", label);
+    input.addEventListener("input", () => { input.value = shown; }, { once: true });
+    const { scanId, fields } = rescan();
+    const result = await filler.fill({ scanId, fieldId: fields[0]!.id, write: { type: "text", value: wanted }, current: "" });
+    expect(result).toEqual({ status, current: status === "filled" ? shown : "" });
+  });
+
+  it("leaves a select untouched when the site recycles a state's option for another country", async () => {
+    const { filler, rescan } = setup('<select><option value="">Select</option><option value="vic" label="Victoria"></option></select>');
+    const { scanId, fields } = rescan();
+    const option = fields[0]!.options[0]!;
+    expect(option.label).toBe("Victoria");
+    element<HTMLOptionElement>("option:last-child").value = "different-region";
+    expect((await filler.fill({ scanId, fieldId: fields[0]!.id, write: { type: "option", optionId: option.id }, current: "" })).status).toBe("stale");
+    expect(element<HTMLSelectElement>("select").value).toBe("");
   });
 
   it("clicks a radio, so a framework sees the choice", async () => {
@@ -936,6 +1157,29 @@ describe("custom dropdowns", () => {
     expect(field.current).toBe("+1");
   });
 
+  it.each([["No sponsorship", "No"], ["India +91", "+9"], ["C++", "C"]])("rejects a dropdown showing only part of %s", async (label, changedTo) => {
+    const { filler, request } = setupDropdown({ options: [label] });
+    await filler.openChoices(request);
+    element("[role='option']").addEventListener("click", () => { element(".select__single-value").textContent = changedTo; });
+    expect((await filler.pickChoice({ ...request, optionId: "c0" })).status).toBe("failed");
+  });
+
+  it("leaves a dropdown that someone edited while the panel was matching its options", async () => {
+    const { filler, request } = setupDropdown({ options: ["Dallas", "Austin"] });
+    await filler.openChoices(request);
+    element<HTMLInputElement>("#c").value = "Houston";
+    expect(await filler.pickChoice({ ...request, optionId: "c0" })).toEqual({ status: "changed", current: "Houston" });
+    filler.closeChoices(request);
+    expect(element<HTMLInputElement>("#c").value).toBe("Houston");
+  });
+
+  it("rejects an option whose DOM node now represents a different answer", async () => {
+    const { filler, request } = setupDropdown({ options: ["Dallas"] });
+    await filler.openChoices(request);
+    element("[role='option']").textContent = "Boston";
+    expect((await filler.pickChoice({ ...request, optionId: "c0" })).status).toBe("stale");
+  });
+
   it("reports a pick the page refused", async () => {
     const { filler, request } = setupDropdown({ options: ["Yes"] });
     await filler.openChoices(request);
@@ -1054,6 +1298,15 @@ describe("reading a scanned form", () => {
   it("notices a new option in a group of radios", () => {
     const registry = registryOf(`<fieldset><legend>Remote?</legend><label><input type="radio" name="r"> Yes</label></fieldset>`);
     element("fieldset").insertAdjacentHTML("beforeend", `<label><input type="radio" name="r"> No</label>`);
+    expect(readFields(document, registry).moved).toBe(true);
+  });
+
+  it.each(["rename", "disable", "replace"])("notices native option changes with the same option count (%s)", change => {
+    const registry = registryOf('<select><optgroup><option value="1">Texas</option></optgroup></select>');
+    const option = element<HTMLOptionElement>("option");
+    if (change === "rename") option.label = "Ontario";
+    if (change === "disable") element<HTMLOptGroupElement>("optgroup").disabled = true;
+    if (change === "replace") option.replaceWith(option.cloneNode(true));
     expect(readFields(document, registry).moved).toBe(true);
   });
 });

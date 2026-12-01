@@ -64,3 +64,22 @@ describe("a form's personal questions", () => {
     ]);
   });
 });
+
+it("fills a generic Location from separately saved address components", () => {
+  const bank = answersFromResume([
+    edited("address-city", "City", "Hyderabad"),
+    edited("address-region", "State", "Telangana"),
+  ]);
+  expect(buildReview([field("Location")], bank)[0]).toMatchObject({ status: "ready", proposed: "Hyderabad, Telangana" });
+});
+
+it.each([
+  ["12 Queen St\nToronto, Ontario\nM5H 2N2", ["Toronto", "Ontario", "Canada", "M5H 2N2"]],
+  ["12 Main St, Dallas TX, 75201", ["Dallas", "TX", "United States", "75201"]],
+  ["12 Jubilee Rd, Hyderabad TS 500081, India", ["Hyderabad", "TS", "India", "500081"]],
+  ["12 High St, London SW1A 1AA, UK", ["London", undefined, "United Kingdom", "SW1A 1AA"]],
+])("derives address fields from %s", (address, expected) => {
+  const bank = answersFromResume([edited("address-line1", "Street address", address)]);
+  expect(buildReview([field("City"), field("State / Province"), field("Country"), field("Postal code")], bank)
+    .map(({ proposed }) => proposed)).toEqual(expected);
+});

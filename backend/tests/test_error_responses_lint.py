@@ -27,7 +27,7 @@ KNOWN = {
     "main.py:819": "POST /api/scrape/company/{company_id}, already running",
     "main.py:901": "POST /api/telegram/test, already running",
     "api/routes_searches.py:245": "POST /api/searches/{search_id}/run, already running",
-    "api/routes_cover_letters.py:411": "POST /api/cover-letters/generate, already running",
+    "api/routes_cover_letters.py:433": "POST /api/cover-letters/generate, already running",
 }
 
 

@@ -5,14 +5,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getResumeAnswers, getResumeFile, saveResumeAnswers } from "../api";
 import { fakeChrome, type FakeChrome } from "../test/fake-chrome";
 import { confirmationKey } from "./job-check";
-import { fileShownOnPage, fillChoice, fillField, flaggedFields, focusField, readTab, rejectedFields, removeFileOnPage, scanTab, takeBackField, undoCount, undoFills, type TabScan } from "./tab-bridge";
+import { fileShownOnPage, fillChoice, fillField, flaggedFields, focusField, keepPageMemory, readTab, recallPageMemory, rejectedFields, removeDetectedAttachment, removeFileOnPage, scanTab, takeBackField, undoCount, undoFills, type TabScan } from "./tab-bridge";
 import type { AppliedForm, Connection, FieldKind, FillResult, PageSignals, ResumeFile, TabField } from "./types";
-import { forgetTabs, useAutofill } from "./use-autofill";
+import { forgetOpenTabs, forgetTabs, useAutofill } from "./use-autofill";
 
 vi.mock("../api", async (actual) => ({ ...await actual<typeof import("../api")>(), getResumeAnswers: vi.fn(), getResumeFile: vi.fn(), saveResumeAnswers: vi.fn() }));
 vi.mock("./tab-bridge", () => ({
   scanTab: vi.fn(), readTab: vi.fn(), fillField: vi.fn(), fillChoice: vi.fn(), rejectedFields: vi.fn(), flaggedFields: vi.fn(), focusField: vi.fn(),
-  undoFills: vi.fn(), undoCount: vi.fn(), takeBackField: vi.fn(), removeFileOnPage: vi.fn(), fileShownOnPage: vi.fn(),
+  undoFills: vi.fn(), undoCount: vi.fn(), takeBackField: vi.fn(), removeDetectedAttachment: vi.fn(), removeFileOnPage: vi.fn(), fileShownOnPage: vi.fn(),
+  keepPageMemory: vi.fn(), recallPageMemory: vi.fn(),
 }));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -51,9 +52,9 @@ const report = (state: ReturnType<typeof useAutofill>) => { hook = state; };
 /** A résumé id that stands for "the panel is still loading the résumés". */
 const LOADING = "loading";
 
-function Harness({ value, resumeId = "res-1", isHeld = false, pickedFile = null }: { value: Connection; resumeId?: string | null; isHeld?: boolean; pickedFile?: ResumeFile | null }) {
+function Harness({ value, resumeId = "res-1", isHeld = false, pickedFile = null, coverLetterFile = null }: { value: Connection; resumeId?: string | null; isHeld?: boolean; pickedFile?: ResumeFile | null; coverLetterFile?: ResumeFile | null }) {
   const state = useAutofill({
-    connection: value, firmId: "firm-1", resumeId: resumeId === LOADING ? undefined : resumeId, fileName: "Priya Shah - Java Developer", pickedFile, onSessionExpired, onAccessLost, isHeld,
+    connection: value, firmId: "firm-1", resumeId: resumeId === LOADING ? undefined : resumeId, fileName: "Priya Shah - Java Developer", pickedFile, coverLetterFile, onSessionExpired, onAccessLost, isHeld,
   });
   useEffect(() => report(state));
   return null;
@@ -94,6 +95,10 @@ beforeEach(() => {
   vi.mocked(readTab).mockResolvedValue({ values: new Map(), moved: false });
   vi.mocked(removeFileOnPage).mockResolvedValue(false);
   vi.mocked(fileShownOnPage).mockResolvedValue(false);
+  // The page's own script holds the panel's memory of it, as a message to the page carries it.
+  const pageMemory = new Map<string, unknown>();
+  vi.mocked(keepPageMemory).mockImplementation(async (tabId, key, memory) => { pageMemory.set(`${tabId}|${key}`, JSON.parse(JSON.stringify(memory))); });
+  vi.mocked(recallPageMemory).mockImplementation(async (tabId, key) => pageMemory.get(`${tabId}|${key}`) ?? null);
 });
 
 afterEach(async () => {
@@ -105,6 +110,73 @@ describe("the résumé's file for the form (docs/02 §8.2)", () => {
   const DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
   const upload = (id = "r", accept = "") => ({ ...field(id, "Resume/CV", "file"), accept });
   const uploadRow = () => hook.rows!.find(({ field: { id } }) => id === "r");
+
+  it.each([false, true])("replaces a pre-existing résumé only after a pick (hidden upload: %s)", async (hidden) => {
+    const old = { ...upload(), current: "old.pdf", ...(hidden ? { isGone: true, isAttachmentChip: true } : {}) };
+    const other = { ...field("cl", "Cover Letter", "file", "keep.pdf"), isGone: true, isAttachmentChip: true };
+    const original = page([old, other], onSite);
+    vi.mocked(scanTab).mockResolvedValue(original);
+    vi.mocked(getResumeFile).mockResolvedValue({ mimeType: "application/pdf", data: "JVBERi0=", source: "uploaded" });
+    await mount();
+    await run(() => hook.autofill());
+    expect(fillField).not.toHaveBeenCalled();
+    expect(removeDetectedAttachment).not.toHaveBeenCalled();
+    vi.mocked(removeDetectedAttachment).mockImplementation(async () => {
+      vi.mocked(scanTab).mockResolvedValue(page([upload(), other], onSite));
+      return true;
+    });
+    await run(() => hook.autofill(undefined, "resume"));
+    if (hidden) expect(removeDetectedAttachment).toHaveBeenCalledExactlyOnceWith(7, 0, { scanId: 1, fieldId: "r", name: "old.pdf" });
+    else expect(removeDetectedAttachment).not.toHaveBeenCalled();
+    expect(fillField).toHaveBeenCalledExactlyOnceWith(7, 0, expect.objectContaining({
+      fieldId: "r", current: hidden ? "" : "old.pdf", write: expect.objectContaining({ type: "file", name: "Priya Shah - Java Developer.pdf" }),
+    }));
+  });
+
+  it("replaces a hidden cover letter without touching the résumé with the same filename", async () => {
+    const resume = { ...upload(), current: "old.pdf", isGone: true, isAttachmentChip: true };
+    const letter = field("cl", "Cover Letter", "file");
+    vi.mocked(scanTab).mockResolvedValue(page([resume, { ...letter, current: "old.pdf", isGone: true, isAttachmentChip: true }], onSite));
+    await mount();
+    const file: ResumeFile = { mimeType: "application/pdf", data: "JVBERi0=", source: "picked", name: "new.pdf" };
+    await act(async () => { root.render(<Harness value={connection} coverLetterFile={file} />); });
+    await wait(5);
+    vi.mocked(removeDetectedAttachment).mockImplementation(async () => {
+      vi.mocked(scanTab).mockResolvedValue(page([resume, letter], onSite));
+      return true;
+    });
+    await run(() => hook.autofill("cover-letter", "cover-letter"));
+    expect(removeDetectedAttachment).toHaveBeenCalledExactlyOnceWith(7, 0, { scanId: 1, fieldId: "cl", name: "old.pdf" });
+    expect(fillField).toHaveBeenCalledExactlyOnceWith(7, 0, expect.objectContaining({
+      fieldId: "cl", write: expect.objectContaining({ type: "file", name: "new.pdf" }),
+    }));
+  });
+
+  it("removes the original cover-letter chip after a replacement could not be applied", async () => {
+    const resume = { ...upload(), current: "old.pdf", isGone: true, isAttachmentChip: true };
+    const letter = field("cl", "Cover Letter", "file");
+    const original = { ...letter, current: "old.pdf", isGone: true, isAttachmentChip: true };
+    vi.mocked(scanTab).mockResolvedValue(page([resume, original], onSite));
+    await mount();
+    const file: ResumeFile = { mimeType: "application/pdf", data: "JVBERi0=", source: "picked", name: "new.pdf" };
+    await act(async () => { root.render(<Harness value={connection} coverLetterFile={file} />); });
+    await wait(5);
+    vi.mocked(removeDetectedAttachment).mockResolvedValueOnce(false);
+    await run(() => hook.autofill("cover-letter", "cover-letter"));
+    expect(fillField).not.toHaveBeenCalled();
+    vi.mocked(removeDetectedAttachment).mockImplementationOnce(async () => {
+      vi.mocked(scanTab).mockResolvedValue(page([resume, letter], onSite));
+      return true;
+    });
+    await run(async () => { await hook.removeCoverLetter(); });
+    expect(vi.mocked(removeDetectedAttachment).mock.calls).toEqual([
+      [7, 0, { scanId: 1, fieldId: "cl", name: "old.pdf" }],
+      [7, 0, { scanId: 1, fieldId: "cl", name: "old.pdf" }],
+    ]);
+    expect(hook.rows?.find(({ field }) => field.id === "cl")?.field.current).toBe("");
+    expect(hook.rows?.find(({ field }) => field.id === "r")?.field.current).toBe("old.pdf");
+    expect(fillField).not.toHaveBeenCalled();
+  });
 
   it("asks for Word when the form's résumé upload takes only Word (Q3)", async () => {
     vi.mocked(getResumeFile).mockImplementation(async (_firm, _candidate, _resume, format) => (format === "docx"
@@ -240,7 +312,7 @@ describe("the picked résumé", () => {
     await pickResume("res-2");
     expect(getResumeAnswers).toHaveBeenLastCalledWith("firm-1", "cand-1", "res-2");
     expect(hook.answeredFrom).toBe("res-2");
-    expect(statuses()).toEqual([["a", "same"], ["b", "ready"]]);
+    expect(statuses()).toEqual([["a", "kept"], ["b", "ready"]]);
     expect(hook.rows![1]!.proposed).toBe("Dallas");
   });
 });
@@ -248,12 +320,12 @@ describe("the picked résumé", () => {
 describe("a suggestion the BDE picks", () => {
   it("fills the field with it, as BenchQ's own fill", async () => {
     vi.mocked(getResumeAnswers).mockResolvedValue([custom("Willing to work weekends?", "Yes")]);
-    vi.mocked(scanTab).mockResolvedValue(page([field("a", "Can you support Saturday/Sunday shifts?")]));
+    vi.mocked(scanTab).mockResolvedValue(page([field("a", "Are you available to work on weekends?")]));
     await mount();
     const row = hook.rows![0]!;
     expect(row.suggestions?.map(({ question }) => question)).toEqual(["Willing to work weekends?"]);
     await run(() => hook.fillWith(row, row.suggestions![0]!));
-    expect(fillField).toHaveBeenCalledWith(7, 0, { scanId: 1, fieldId: "a", current: "", write: { type: "text", value: "Yes" } });
+    expect(fillField).toHaveBeenCalledWith(7, 0, { scanId: 1, fieldId: "a", current: "", write: { type: "text", value: "Yes" }, runId: expect.any(String) });
   });
 });
 
@@ -410,7 +482,7 @@ describe("autofill", () => {
     await mount();
     await run(() => hook.autofill());
     expect(fillField).toHaveBeenCalledTimes(2);
-    expect(fillField).toHaveBeenCalledWith(7, 0, { scanId: 1, fieldId: "a", current: "", write: { type: "text", value: "priya@example.test" } });
+    expect(fillField).toHaveBeenCalledWith(7, 0, { scanId: 1, fieldId: "a", current: "", write: { type: "text", value: "priya@example.test" }, runId: expect.any(String) });
     expect(hook.outcome).toEqual({ filled: 2, handedBack: 0, stopped: false });
     expect(hook.filling).toBe(false);
   });
@@ -421,12 +493,13 @@ describe("autofill", () => {
     expect(fillField).toHaveBeenCalledTimes(2);
   });
 
-  it("uses the dropdown path for a custom dropdown, searching on the city alone", async () => {
-    vi.mocked(getResumeAnswers).mockResolvedValue([custom("Current location", "Phoenix, AZ")]);
+  it.each([["Phoenix, AZ", "Phoenix, AZ"], ["Phoenix AZ 85001", "Phoenix, AZ"], ["Phoenix (Arizona)", "Phoenix, Arizona"]])(
+    "searches on the city alone for %s", async (location, answer) => {
+    vi.mocked(getResumeAnswers).mockResolvedValue([custom("Current location", location)]);
     vi.mocked(scanTab).mockResolvedValue(page([field("a", "Location (City)", "combobox")]));
     await mount();
     await run(() => hook.autofill());
-    expect(fillChoice).toHaveBeenCalledWith(7, 0, { scanId: 1, fieldId: "a", current: "", search: "Phoenix" }, "Phoenix, AZ", undefined, expect.any(Function));
+    expect(fillChoice).toHaveBeenCalledWith(7, 0, { scanId: 1, fieldId: "a", current: "", search: "Phoenix", location: true }, answer, undefined, expect.any(Function));
     expect(fillField).not.toHaveBeenCalled();
   });
 
@@ -483,6 +556,34 @@ describe("autofill", () => {
     await run(() => hook.autofill());
     expect(scanTab).toHaveBeenCalledTimes(1);
   });
+
+  it("fills an existing select after its options load, then the question that selection reveals", async () => {
+    const written = new Set<string>();
+    vi.mocked(scanTab).mockImplementation(async () => page([
+      field("a", "Email", "text", written.has("a") ? "priya@example.test" : ""),
+      { ...field("b", "City", "select", written.has("b") ? "Phoenix" : ""),
+        options: written.has("a") ? [{ id: "phoenix", label: "Phoenix" }] : [] },
+      ...(written.has("b") ? [field("c", "Do you need sponsorship?", "text", written.has("c") ? "Yes" : "")] : []),
+    ], onSite));
+    vi.mocked(fillField).mockImplementation(async (_tab, _frame, { fieldId }) => {
+      written.add(fieldId);
+      return { status: "filled", current: "" };
+    });
+    await mount();
+    expect(hook.fillCount).toBe(1);
+    await run(() => hook.autofill());
+    expect(vi.mocked(fillField).mock.calls.map(([, , req]) => req.fieldId)).toEqual(["a", "b", "c"]);
+    expect(hook.outcome).toEqual({ filled: 3, handedBack: 0, stopped: false });
+  });
+
+  it("stops when a rescan between dependent questions detects another job", async () => {
+    vi.mocked(scanTab).mockResolvedValue(page([field("a", "Email")], onSite));
+    await mount();
+    vi.mocked(scanTab).mockResolvedValue(page([field("b", "City")], elsewhere));
+    await run(() => hook.autofill());
+    expect(vi.mocked(fillField).mock.calls.map(([, , req]) => req.fieldId)).toEqual(["a"]);
+    expect(hook.outcome?.stopped).toBe(true);
+  });
 });
 
 describe("the refill loop", () => {
@@ -503,7 +604,7 @@ describe("the refill loop", () => {
     await run(() => hook.autofill());
     vi.mocked(scanTab).mockResolvedValue(page([field("a", "Email", "text", "someone@else.test"), field("b", "City", "text", "Phoenix")]));
     await run(() => hook.rescan());
-    expect(statuses()![0]).toEqual(["a", "same"]);
+    expect(statuses()![0]).toEqual(["a", "kept"]);
     expect(hook.fillCount).toBe(0);
   });
 
@@ -526,7 +627,7 @@ describe("the refill loop", () => {
     await run(() => hook.rescan());
     vi.mocked(getResumeAnswers).mockResolvedValue([custom("Email", "priya@example.test"), custom("City", "Tempe"), custom("Do you need sponsorship?", "Yes")]);
     await run(() => hook.rescan());
-    expect(statuses()![1]).toEqual(["b", "same"]);
+    expect(statuses()![1]).toEqual(["b", "kept"]);
   });
 
   it("offers it again if the BDE empties it", async () => {
@@ -564,11 +665,12 @@ describe("the refill loop", () => {
     expect(hook.outcome?.handedBack).toBe(1);
   });
 
-  it("still fills when the form can't be asked", async () => {
+  it("hands unverified fields back when their frame disappears during validation", async () => {
     vi.mocked(flaggedFields).mockRejectedValue(new Error("frame gone"));
     await mount();
     await run(() => hook.autofill());
-    expect(hook.outcome).toEqual({ filled: 2, handedBack: 0, stopped: false });
+    expect(hook.outcome).toEqual({ filled: 0, handedBack: 2, stopped: false });
+    expect(hook.rows?.every(row => row.reason?.includes("verify"))).toBe(true);
   });
 
   const failOnce = () => vi.mocked(fillField).mockResolvedValueOnce({ status: "failed", current: "" });
@@ -633,7 +735,7 @@ describe("undo", () => {
     vi.mocked(undoFills).mockResolvedValue({ restored: 1, kept: 2, skipped: 1 });
     await mount();
     await run(() => hook.undo());
-    expect(hook.undoNote).toBe("Restored 1 field. Kept 2 fields you changed. 1 dropdown couldn't be cleared, so change that on the page.");
+    expect(hook.undoNote).toBe("Restored 1 field. Kept 2 fields you changed. 1 field couldn't be restored. Check the form on the page.");
   });
 
   it("says when the page has moved on", async () => {
@@ -648,7 +750,7 @@ const typed = (...values: [string, string][]) => vi.mocked(readTab).mockResolved
 
 async function finalForm() {
   let form: AppliedForm = { fields: [] };
-  await run(async () => { form = await hook.finalForm(); });
+  await run(async () => { form = (await hook.finalForm()).form; });
   return form;
 }
 
@@ -692,6 +794,46 @@ describe("the list as it fills", () => {
   });
 });
 
+describe("a run the panel leaves before it ends", () => {
+  it("is queued for when the panel is back on the page, and isn't once a run has ended there", async () => {
+    let release = () => undefined as void;
+    vi.mocked(fillField).mockImplementationOnce(() => new Promise((resolve) => { release = () => resolve({ status: "filled", current: "priya@example.test" }); }));
+    await mount();
+    expect(hook.resumeQueued).toBe(false);
+    let running: Promise<void> = Promise.resolve();
+    await act(async () => { running = hook.autofill(); });
+    await wait(5);
+    // The BDE goes to another tab: this tab's panel goes, mid-run.
+    await act(async () => { root.unmount(); });
+    release();
+    await running;
+    await mount();
+    expect(hook.resumeQueued).toBe(true);
+    // The panel goes on with it, and this time it ends here: nothing is left queued.
+    await run(() => hook.autofill());
+    expect(hook.resumeQueued).toBe(false);
+    await act(async () => { root.unmount(); });
+    await mount();
+    expect(hook.resumeQueued).toBe(false);
+  });
+});
+
+describe("an answer the BDE picks in the panel", () => {
+  it("goes on a question that shows its answers, a sensitive one too, as any fill does", async () => {
+    const radios = { ...field("q", "Have you worked here before?", "radio"), options: [{ id: "y", label: "Yes" }, { id: "n", label: "No" }] };
+    vi.mocked(scanTab).mockResolvedValue(page([radios, field("c", "I agree to the privacy policy", "checkbox")], onSite));
+    await mount();
+    expect(hook.rows!.find((row) => row.field.id === "c")!.status).toBe("blocked");
+    await run(() => hook.choose(hook.rows!.find((row) => row.field.id === "q")!, "No"));
+    expect(vi.mocked(fillField).mock.calls.at(-1)![2]).toMatchObject({ fieldId: "q", write: { type: "option", optionId: "n" } });
+    // Quietly, as a pick in a dropdown: no run, so the panel shows no Autofilling for it.
+    expect(hook.outcome).toBeNull();
+    expect(hook.run).toBeNull();
+    await run(() => hook.choose(hook.rows!.find((row) => row.field.id === "c")!, "Yes"));
+    expect(vi.mocked(fillField).mock.calls.at(-1)![2]).toMatchObject({ fieldId: "c", write: { type: "check", checked: true } });
+  });
+});
+
 describe("following the form", () => {
   const fieldsWithNoAnswer = () => page([field("n", "Nickname"), field("a", "Email")]);
 
@@ -708,7 +850,7 @@ describe("following the form", () => {
     await mount();
     typed(["0:a", "mine@example.test"], ["0:b", ""]);
     await finalForm();
-    expect(statuses()).toEqual([["a", "same"], ["b", "ready"]]);
+    expect(statuses()).toEqual([["a", "kept"], ["b", "ready"]]);
     expect(hook.fillCount).toBe(1);
     await run(() => hook.autofill());
     expect(vi.mocked(fillField).mock.calls.map(([, , request]) => request.fieldId)).toEqual(["b"]);
@@ -719,7 +861,7 @@ describe("following the form", () => {
     await act(async () => { root.unmount(); });
     vi.mocked(scanTab).mockResolvedValue(page([field("a", "Email", "text", "mine@example.test"), field("b", "City")]));
     await mount();
-    expect(statuses()).toEqual([["a", "same"], ["b", "ready"]]);
+    expect(statuses()).toEqual([["a", "kept"], ["b", "ready"]]);
   });
 
   it("takes back a field it handed over once the BDE fills it", async () => {
@@ -729,7 +871,7 @@ describe("following the form", () => {
     expect(hook.rows![0]).toMatchObject({ status: "manual", reason: "The form didn't accept this value." });
     typed(["0:a", "mine@example.test"], ["0:b", ""]);
     await finalForm();
-    expect(hook.rows![0]!.status).toBe("same");
+    expect(hook.rows![0]!.status).toBe("kept");
   });
 
   it("offers a field again when the BDE empties it", async () => {
@@ -923,7 +1065,7 @@ describe("the regular check", () => {
     await mountWithFakeTimers();
     vi.mocked(readTab).mockReturnValue(new Promise(() => undefined));
     let form: AppliedForm | null = null;
-    void hook.finalForm().then((found) => { form = found; });
+    void hook.finalForm().then((found) => { form = found.form; });
     await advance(3999);
     expect(form).toBeNull();
     await advance(1);
@@ -976,6 +1118,33 @@ describe("the form for Mark applied", () => {
     vi.mocked(scanTab).mockResolvedValue(page([{ ...field("n", "Nickname", "text", "Pri"), required: true }]));
     await mount();
     expect((await finalForm()).fields[0]!.required).toBe(true);
+  });
+
+  it("requires a successful read with no outstanding required fields", async () => {
+    vi.mocked(scanTab).mockResolvedValue(page([{ ...field("n", "Nickname"), required: true }]));
+    await mount();
+    let result: { form: AppliedForm; complete: boolean } = { form: { fields: [] }, complete: true };
+    typed(["0:n", ""]);
+    await run(async () => { result = await hook.finalForm(); });
+    expect(result.complete).toBe(false);
+    typed(["0:n", "Pri"]);
+    await run(async () => { result = await hook.finalForm(); });
+    expect(result.complete).toBe(true);
+    vi.mocked(readTab).mockRejectedValue(new Error("page gone"));
+    await run(async () => { result = await hook.finalForm(); });
+    expect(result.complete).toBe(false);
+  });
+
+  it("does not mark an unreadable embedded form as complete from the empty outer page", async () => {
+    vi.mocked(scanTab).mockResolvedValue({ ...page([]), unreadableFrames: 1 });
+    await mount();
+    await run(async () => { expect((await hook.finalForm()).complete).toBe(false); });
+  });
+
+  it("does not mark an unreadable application frame complete when the outer page has fields", async () => {
+    vi.mocked(scanTab).mockResolvedValue({ ...page([field("outer", "Search")]), unreadableFrames: 1, unreadableApplicationFrames: 1 });
+    await mount();
+    await run(async () => { expect((await hook.finalForm()).complete).toBe(false); });
   });
 
   it("keeps every page of the form", async () => {
@@ -1115,6 +1284,94 @@ describe("the picked résumé's file (07 Q49–Q52)", () => {
 
   afterEach(() => { vi.useRealTimers(); });
 
+  it("puts the file on once a run, though the site draws a new upload once it has it", async () => {
+    vi.mocked(getResumeFile).mockResolvedValue(pdf);
+    // Each look is a fresh read of the page, as the tab gives it.
+    let onPage = { upload: "r", email: "" };
+    // A scan names each control by the element itself (`stableId`): a redrawn upload is a new one.
+    vi.mocked(scanTab).mockImplementation(async () => page([{ ...field(onPage.upload, "Resume/CV", "file"), stableId: `el-${onPage.upload}` },
+      { ...field("a", "Email", "text", onPage.email), stableId: "el-a" }], onSite));
+    vi.mocked(fillField).mockImplementation(async (_tab, _frame, { write }) => {
+      // The site takes the file, then draws a new, empty upload where the one BenchQ used was.
+      if (write.type === "file") onPage = { ...onPage, upload: "r2" };
+      if (write.type === "text") onPage = { ...onPage, email: write.value };
+      return { status: "filled", current: write.type === "file" ? NAME : write.type === "text" ? write.value : "" };
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    root = createRoot(document.createElement("div"));
+    await act(async () => { root.render(<Harness value={connection} />); });
+    await advance(1);
+    const running = hook.autofill();
+    await advance(500 * 30);
+    await act(async () => { await running; });
+    expect(vi.mocked(fillField).mock.calls.filter(([, , request]) => request.write.type === "file")).toHaveLength(1);
+    expect(hook.rows!.find((row) => row.field.id === "r2")?.reason).not.toBe("The page reset this value.");
+  });
+
+  it("knows its file is on the form when the site empties the upload and shows the file as a chip, never a reset", async () => {
+    vi.mocked(getResumeFile).mockResolvedValue(pdf);
+    vi.mocked(scanTab).mockResolvedValue(page([upload(), field("a", "Email")], onSite));
+    vi.mocked(fillField).mockImplementation(async (_tab, _frame, { write }) => {
+      if (write.type === "file") vi.mocked(fileShownOnPage).mockResolvedValue(true);
+      return { status: "filled", current: write.type === "file" ? NAME : write.type === "text" ? write.value : "" };
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    root = createRoot(document.createElement("div"));
+    await act(async () => { root.render(<Harness value={connection} />); });
+    await advance(1);
+    const running = hook.autofill();
+    await advance(500 * 24);
+    await act(async () => { await running; });
+    const resume = hook.rows!.find((row) => row.field.id === "r")!;
+    expect(resume).toMatchObject({ status: "same", field: { current: NAME } });
+    expect(resume.reason).toBeUndefined();
+  });
+
+  it("knows its own file and answers when the panel opens again on the page, and forgets them after a reload", async () => {
+    vi.mocked(getResumeFile).mockResolvedValue(pdf);
+    let onPage = { r: "", a: "" };
+    let loadId = "load-1";
+    vi.mocked(scanTab).mockImplementation(async () => ({ ...page([upload(onPage.r), field("a", "Email", "text", onPage.a)], onSite), loadId }));
+    vi.mocked(fillField).mockImplementation(async (_tab, _frame, { fieldId, write }) => {
+      const value = write.type === "file" ? NAME : write.type === "text" ? write.value : "";
+      onPage = { ...onPage, [fieldId]: value };
+      return { status: "filled", current: value };
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const open = async () => {
+      root = createRoot(document.createElement("div"));
+      await act(async () => { root.render(<Harness value={connection} />); });
+      await advance(1);
+    };
+    const close = async () => {
+      await act(async () => { root.unmount(); });
+      forgetOpenTabs();
+    };
+    await open();
+    const running = hook.autofill();
+    await advance(500 * 24);
+    await act(async () => { await running; });
+    expect(onPage).toEqual({ r: NAME, a: "priya@example.test" });
+    expect(statuses()).toEqual([["r", "same"], ["a", "same"]]);
+    // Closed and opened again on the same page: the file and the answer are still BenchQ's own, so nothing is offered
+    // to replace, and the file shows as attached.
+    await close();
+    await open();
+    expect(statuses()).toEqual([["r", "same"], ["a", "same"]]);
+    expect(hook.fillCount).toBe(0);
+    expect(hook.attachedFile).toBe(NAME);
+    // The page held it, not Chrome storage: no answer goes there (PR #169's review).
+    expect(recallPageMemory).toHaveBeenCalledWith(7, "user-1:app-1");
+    expect(JSON.stringify([...fake.session])).not.toContain("priya@example.test");
+    expect([...fake.session.keys()].filter((key) => key.startsWith("autofill-memory:"))).toEqual([]);
+    // The page loads again: a new form, and what BenchQ knew of the old one is gone.
+    await close();
+    loadId = "load-2";
+    onPage = { r: "", a: "" };
+    await open();
+    expect(statuses()).toEqual([["r", "ready"], ["a", "ready"]]);
+  });
+
   it("goes on first, and the answers go on once the form is still, over what the site read from it", async () => {
     vi.mocked(getResumeFile).mockResolvedValue(pdf);
     vi.mocked(scanTab).mockResolvedValue(page([upload(), field("a", "Email")], onSite));
@@ -1132,7 +1389,8 @@ describe("the picked résumé's file (07 Q49–Q52)", () => {
     const running = hook.autofill();
     await advance(500 * 24);
     await act(async () => { await running; });
-    const requests = vi.mocked(fillField).mock.calls.map(([, , request]) => request);
+    // Each fill carries its run's id; what matters here is what was written, in order.
+    const requests = vi.mocked(fillField).mock.calls.map(([, , request]) => ({ ...request, runId: undefined }));
     expect(requests).toEqual([
       { scanId: 1, fieldId: "r", current: "", write: { type: "file", name: NAME, ...pdf, id: "benchq:res-1:" } },
       { scanId: 1, fieldId: "a", current: "site@parsed.test", write: { type: "text", value: "priya@example.test" } },
@@ -1188,7 +1446,7 @@ describe("the picked résumé's file (07 Q49–Q52)", () => {
   /** BenchQ attaches its own file; the site then shows `after` (the upload as the page now has it, or none). */
   async function attachBenchQFile(after: TabField[] = [upload(NAME), field("a", "Email", "text", "priya@example.test")]) {
     vi.mocked(getResumeFile).mockResolvedValue(pdf);
-    vi.mocked(scanTab).mockResolvedValue(page([upload(), field("a", "Email", "text", "priya@example.test")], onSite));
+    vi.mocked(scanTab).mockResolvedValue(page([{ ...upload(), required: true, complete: false }, field("a", "Email", "text", "priya@example.test")], onSite));
     vi.mocked(fillField).mockImplementation(async (_tab, _frame, { write }) => {
       if (write.type === "file") vi.mocked(scanTab).mockResolvedValue(page(after, onSite));
       return { status: "filled", current: write.type === "file" ? NAME : "" };
@@ -1226,6 +1484,66 @@ describe("the picked résumé's file (07 Q49–Q52)", () => {
     await act(async () => { const looking = hook.rescan(); await vi.advanceTimersByTimeAsync(10); await looking; });
     expect(fileShownOnPage).toHaveBeenLastCalledWith(7, NAME);
     expect(hook.attachedShown).toBe(true);
+  });
+
+  it("keeps the Resume/CV row, holding BenchQ's file, once the site takes the upload away and names the file instead", async () => {
+    vi.mocked(fileShownOnPage).mockResolvedValue(true);
+    // Reddit's Greenhouse form: once it has the file, the upload goes and only the file's name is left.
+    await attachBenchQFile([field("a", "Email", "text", "priya@example.test")]);
+    const resume = () => hook.rows!.find(({ field: { kind } }) => kind === "file");
+    expect(hook.rows!.map(({ field: { id } }) => id)).toEqual(["r", "a"]);
+    expect(resume()).toMatchObject({ status: "same", field: { id: "r", current: NAME, isGone: true, complete: true } });
+    await run(async () => { expect((await hook.finalForm()).complete).toBe(true); });
+    await act(async () => { const looking = hook.rescan(); await vi.advanceTimersByTimeAsync(10); await looking; });
+    expect(resume()).toMatchObject({ status: "same", field: { current: NAME } });
+    expect(resume()!.reason).toBeUndefined();
+    expect(hook.attachedShown).toBe(true);
+    // Never put on again: the upload it went to is gone.
+    expect(vi.mocked(fillField).mock.calls.filter(([, , request]) => request.write.type === "file")).toHaveLength(1);
+  });
+
+  it("removes the old attachment and uses the restored input for the selected résumé version", async () => {
+    const email = field("a", "Email", "text", "priya@example.test");
+    vi.mocked(fileShownOnPage).mockResolvedValue(true);
+    await attachBenchQFile([email]);
+    const nextPdf = { ...pdf, data: "JVBERjI=" };
+    vi.mocked(getResumeFile).mockResolvedValue(nextPdf);
+    await act(async () => { root.render(<Harness value={connection} resumeId="res-2" />); });
+    await advance(10);
+    expect(hook).toMatchObject({ answeredFrom: "res-2", attachedShown: true, fillCount: 0 });
+    vi.mocked(removeFileOnPage).mockImplementation(async () => {
+      vi.mocked(scanTab).mockResolvedValue(page([{ ...upload(), id: "restored" }, email], onSite));
+      return true;
+    });
+    const running = hook.autofill();
+    await advance(500 * 30);
+    await act(async () => { await running; });
+    expect(removeFileOnPage).toHaveBeenCalledExactlyOnceWith(7, NAME);
+    expect(fillField).toHaveBeenLastCalledWith(7, 0, expect.objectContaining({
+      fieldId: "restored", write: { ...nextPdf, name: NAME, type: "file", id: "benchq:res-2:" },
+    }));
+  });
+
+  it("keeps the old attachment if the selected résumé file could not load", async () => {
+    vi.mocked(fileShownOnPage).mockResolvedValue(true);
+    await attachBenchQFile([field("a", "Email", "text", "priya@example.test")]);
+    vi.mocked(getResumeFile).mockRejectedValue(new Error("File unavailable"));
+    await act(async () => { root.render(<Harness value={connection} resumeId="res-2" />); });
+    await advance(10);
+    expect(hook).toMatchObject({ answeredFrom: "res-2", attachedShown: true, fileProblem: true });
+    const running = hook.autofill();
+    await advance(500 * 30);
+    await act(async () => { await running; });
+    expect(removeFileOnPage).not.toHaveBeenCalled();
+  });
+
+  it("drops that row once the page no longer names the file", async () => {
+    vi.mocked(fileShownOnPage).mockResolvedValue(true);
+    await attachBenchQFile([field("a", "Email", "text", "priya@example.test")]);
+    vi.mocked(fileShownOnPage).mockResolvedValue(false);
+    await act(async () => { const looking = hook.rescan(); await vi.advanceTimersByTimeAsync(10); await looking; });
+    expect(hook.rows!.map(({ field: { id } }) => id)).toEqual(["a"]);
+    expect(hook.attachedShown).toBe(false);
   });
 
   it("leaves a file that was on the form before BenchQ looked", async () => {
@@ -1321,7 +1639,7 @@ describe("picking another résumé (07 Q24)", () => {
     const next = { ...connection, applicationId: "app-2", job: { ...connection.job, source: "indeed" } };
     await act(async () => { root.render(<Harness value={next} resumeId="res-1" />); });
     await wait(5);
-    expect(hook.reviewedFor).toEqual({ applicationId: "app-2", candidateId: "cand-1", resumeId: "res-1", fileId: null });
+    expect(hook.reviewedFor).toEqual({ applicationId: "app-2", candidateId: "cand-1", resumeId: "res-1", fileId: null, letterFileId: null });
     expect(hook.rows![0]).toMatchObject({ status: "ready", proposed: "Indeed" });
     expect(hook.fillCount).toBe(1);
   });
