@@ -2,6 +2,8 @@
 copy of Adnan's résumé: "Azure SQL" and "OAuth 2.0" it never states, and three Sallie Mae bullets printed twice."""
 import asyncio
 
+import pytest
+
 from backend.resume_tailor import bullet_counts, competency_gate, pipeline
 from backend.resume_tailor.settings import default_setup
 from backend.tests.resume_tailor_samples import ANALYSIS, BASE, DRAFT, POSTING, REVIEW, VERIFY
@@ -89,3 +91,31 @@ def test_a_skill_and_its_parts_in_brackets_stay_when_the_resume_states_them():
     draft, changes = competency_gate.checked_competencies(draft, resume)
     assert changes == [] and [c["text"] for c in draft["core_competencies"]] == [
         "AWS (EC2, S3)", "SQL Server (T-SQL), ASP.NET Core (MVC, Web API)"]
+
+
+@pytest.mark.parametrize("resume,item,now", [
+    # A version in a bracket is its skill's, and is never borrowed from a neighbour (Abdul's follow-up on #175).
+    ("Skills: OAuth, SAML 2.0.", "OAuth (2.0)", "OAuth"),
+    ("Skills: OAuth, SAML 2.0.", "OAuth 2.0", "OAuth"),
+    ("Python. 3 years of experience.", "Python (3)", "Python"),
+    ("Python. 3 years of experience.", "Python 3", "Python"),
+    ("Java 8, Spring Boot 3", "Java (3)", "Java"),
+    # A version the résumé prints after that skill stays, however the item writes it.
+    ("Skills: OAuth 2.0, SAML", "OAuth (2.0)", "OAuth (2.0)"),
+    ("SQL Server 2022/2019", "SQL Server (2019, 2022)", "SQL Server (2019, 2022)"),
+    ("SQL Server 2022/2019", "SQL Server (2019, 2025)", "SQL Server (2019)"),
+    ("SQL Server 2022/2019", "SQL Server  2025", "SQL Server"),
+    ("Java 8, 11 and 17", "Java 17", "Java 17"),
+    ("Java 8, 11 and 17", "Java [11]", "Java [11]"),
+    (".NET 8/7/6", ".NET 8/6", ".NET 8/6"),
+    (".NET 8/7/6", ".NET 9/8", ".NET 8"),
+    ("CSS3, HTML5", "CSS (3)", "CSS (3)"),
+    ("Python v3.11", "Python 3.11", "Python 3.11"),
+    # A bracket that lists tools is those tools, each checked on its own; a version inside it is that tool's.
+    ("AWS (EC2, S3), Spring 5", "AWS (EC2, S3)", "AWS (EC2, S3)"),
+    ("Java 8, Spring 5", "Java (8, Spring 5)", "Java (8, Spring 5)"),
+    ("Java 8, Spring 5", "Java (11, Spring 6)", "Java (Spring)"),
+    ("Java 8, Spring 5", "Java (8, Kafka)", ""),
+])
+def test_a_version_counts_only_where_the_resume_prints_it_after_that_skill(resume, item, now):
+    assert competency_gate.checked_item(item, competency_gate._plain(resume)) == now

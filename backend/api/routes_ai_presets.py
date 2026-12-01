@@ -370,13 +370,12 @@ async def edit_preset(preset_id: uuid.UUID, body: PresetPatch, principal: Princi
         needs_check = preset.is_active and ((model, effort) != (current.model_id, current.effort or "")
                                             or (module.request == "decision" and prompts != stored))
         key = _key_or_refuse(db) if needs_check else ""
-        version_number = store.latest_version(db, preset.id).version      # the new one is the next number
-        was_active, based_on = preset.is_active, current.version
+        # The version it was built on, by its id: a number can be another version's after a delete renumbers them.
+        was_active, based_on = preset.is_active, current.id
         db.commit()
-        return module, model, effort, prompts, changed, needs_check, key, version_number, was_active, based_on
+        return module, model, effort, prompts, changed, needs_check, key, was_active, based_on
 
-    module, model, effort, prompts, changed, needs_check, key, version_number, was_active, based_on = \
-        await asyncio.to_thread(prepare)
+    module, model, effort, prompts, changed, needs_check, key, was_active, based_on = await asyncio.to_thread(prepare)
     if needs_check:
         await _check_all(key, [(module, model, effort, prompts)], body.force)
 
@@ -384,8 +383,9 @@ async def edit_preset(preset_id: uuid.UUID, body: PresetPatch, principal: Princi
         preset = _locked_preset(db, preset_id)
         if preset.is_active != was_active:     # made active meanwhile: this change wasn't checked as a live one
             raise HTTPException(status_code=409, detail="This preset was just made active. Reload and try again.")
-        if preset.current_version != based_on:  # another version was chosen meanwhile: this edit was built on the old one
+        if store.version_in_use(db, preset).id != based_on:   # another version is in use: this edit was built on the old one
             raise HTTPException(status_code=409, detail="This preset just changed. Reload and try again.")
+        version_number = store.latest_version(db, preset.id).version       # read under the lock: the new one is next
         if body.name is not None:
             preset.name = body.name.strip()
         if body.notes is not None:
@@ -431,7 +431,7 @@ async def use_version(preset_id: uuid.UUID, body: UseVersionBody, principal: Pri
                        and ((model, effort) != (current.model_id, current.effort or "")
                             or (module.request == "decision" and prompts != stored)))
         key = _key_or_refuse(db) if needs_check else ""
-        was_active, based_on, chosen_id = preset.is_active, current.version, chosen.id
+        was_active, based_on, chosen_id = preset.is_active, current.id, chosen.id
         db.commit()
         return module, model, effort, prompts, needs_check, key, was_active, based_on, chosen_id
 
@@ -444,7 +444,7 @@ async def use_version(preset_id: uuid.UUID, body: UseVersionBody, principal: Pri
         # The version checked above, still numbered as chosen: a delete while the check ran renumbers the rest, and
         # the number alone would then make another version the one in use (Abdul's review on #175).
         still = db.get(AiPresetVersion, chosen_id)
-        if (preset.is_active != was_active or preset.current_version != based_on or still is None
+        if (preset.is_active != was_active or store.version_in_use(db, preset).id != based_on or still is None
                 or still.preset_id != preset.id or still.version != body.version):
             raise HTTPException(status_code=409, detail="This preset just changed. Reload and try again.")
         if preset.current_version != body.version:
@@ -510,7 +510,7 @@ async def activate_preset(preset_id: uuid.UUID, body: ForceBody, principal: Prin
         key = _key_or_refuse(db)
         target = (module, version.model_id, version.effort or "", dict(version.prompts or {}))
         db.commit()
-        return module, key, target, version.version
+        return module, key, target, version.id     # by its id: after a delete, its number may be another version's
 
     module, key, target, tested = await asyncio.to_thread(prepare)
     await _check_all(key, [target], body.force)
@@ -520,7 +520,7 @@ async def activate_preset(preset_id: uuid.UUID, body: ForceBody, principal: Prin
         if preset.archived_at is not None:
             raise HTTPException(status_code=409, detail="This preset was archived meanwhile.")
         # Only the version that was tested goes live: an edit saved while OpenRouter answered is refused here.
-        if store.version_in_use(db, preset).version != tested:
+        if store.version_in_use(db, preset).id != tested:
             raise HTTPException(status_code=409, detail="This preset was edited while it was being tested. "
                                                         "Test it again to make it active.")
         _refuse_removed_model(db, module, target[1])     # it may have been removed while OpenRouter answered

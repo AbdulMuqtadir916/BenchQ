@@ -615,3 +615,104 @@ def test_a_call_that_began_before_a_delete_is_logged_under_its_versions_new_numb
     test_db.expire_all()
     assert sorted((row.preset_version for row in test_db.query(LlmCallLog).filter(
         LlmCallLog.preset_id == cfg.preset_id)), key=lambda v: (v is not None, v)) == [None, None]
+
+
+def test_a_call_logged_while_its_versions_are_renumbered_keeps_its_row_and_neither_side_deadlocks(api_client, test_db,
+                                                                                                    ai):
+    """Abdul's follow-up on #175: the logger held its version's row and the delete held the preset, each then waiting
+    for the other; Postgres aborted the logger and the paid call lost its cost row. Both now lock the preset first, so
+    a delete that starts while a call is being logged waits for it, and renumbers it with the rest."""
+    import threading
+    import time
+
+    import backend.models.db as db_mod
+    from backend.analyzer import llm_logger
+
+    active, url = _three_versions(api_client)
+    cfg = ai_config("search_titles", db=test_db)
+    logger_db = db_mod.SessionLocal()
+    try:
+        number = llm_logger._version_now(logger_db, cfg.preset_id, cfg.preset_version_id)   # the logger's locks
+        assert number == 3
+        answer = {}
+        delete = threading.Thread(target=lambda: answer.setdefault("delete", api_client.delete(f"{url}/versions/1")))
+        delete.start()
+        time.sleep(1.0)
+        assert delete.is_alive()                     # the delete waits for the call being logged, it doesn't deadlock
+        logger_db.add(LlmCallLog(purpose="search_titles", provider="openrouter", model=cfg.model, cost_usd=0.002,
+                                 preset_id=cfg.preset_id, preset_version=number))
+        logger_db.commit()
+    finally:
+        logger_db.close()
+    delete.join(timeout=30)
+    assert answer["delete"].status_code == 200
+    test_db.expire_all()
+    rows = test_db.query(LlmCallLog).filter(LlmCallLog.preset_id == cfg.preset_id).all()
+    assert [(row.preset_version, float(row.cost_usd)) for row in rows] == [(2, 0.002)]   # kept, and renumbered
+
+
+def test_a_call_whose_version_cant_be_read_keeps_its_cost_row_without_a_version(test_db, ai, monkeypatch):
+    """However the lookup fails (a deadlock, a lost connection), a paid call's row is written: with no version, never
+    with a number a delete may have changed."""
+    from sqlalchemy.exc import OperationalError
+
+    from backend.analyzer import llm_logger
+
+    cfg = ai_config("search_titles", db=test_db)
+    tries = []
+
+    def failing(*args):
+        tries.append(1)
+        raise OperationalError("SELECT", {}, Exception("deadlock detected"))
+
+    monkeypatch.setattr(llm_logger, "_version_now", failing)
+    llm_logger.log_llm_call("search_titles", "openrouter", cfg.model, {}, cost_usd=0.003, preset_id=cfg.preset_id,
+                            preset_version=cfg.preset_version, preset_version_id=cfg.preset_version_id)
+    test_db.expire_all()
+    rows = test_db.query(LlmCallLog).filter(LlmCallLog.preset_id == cfg.preset_id).all()
+    assert len(tries) == 2 and [(row.preset_version, float(row.cost_usd)) for row in rows] == [(None, 0.003)]
+
+
+def _switched_and_renumbered_meanwhile(test_db, preset_id):
+    """While a check runs: v3 is chosen, then v1 is deleted, so the version in use is v2 again, but another version."""
+    async def check(key, module, model, effort="", prompts=None):
+        keys = {"p": preset_id}
+        test_db.execute(text("DELETE FROM ai_preset_versions WHERE preset_id = :p AND version = 1"), keys)
+        test_db.execute(text("UPDATE ai_preset_versions SET version = 1 WHERE preset_id = :p AND version = 2"), keys)
+        test_db.execute(text("UPDATE ai_preset_versions SET version = 2 WHERE preset_id = :p AND version = 3"), keys)
+        test_db.execute(text("UPDATE ai_presets SET current_version = 2 WHERE id = :p"), keys)
+        test_db.commit()
+        return OK
+    return check
+
+
+def test_a_preset_whose_version_in_use_changed_while_it_was_tested_is_not_made_active(api_client, test_db, ai,
+                                                                                         monkeypatch):
+    """The concern of Abdul's #7 on #175, for making a preset active: it compared the tested version by number, and
+    a switch then a delete gives that number to a version nobody tested."""
+    created = api_client.post("/api/admin/ai/presets", json=_body(_setup(api_client)))
+    preset = next(p for p in _module(created.json(), "search_titles")["presets"] if p["name"] == "Second")
+    url = f"/api/admin/ai/presets/{preset['id']}"
+    for wording in ("Second wording for {target_role}", "Third wording for {target_role}"):
+        assert api_client.patch(url, json={"prompts": {"prompt": wording}}).status_code == 200
+    assert api_client.post(f"{url}/use-version", json={"version": 2}).status_code == 200
+    monkeypatch.setattr(connection, "check_model", _switched_and_renumbered_meanwhile(test_db, preset["id"]))
+    r = api_client.post(f"{url}/activate", json={})
+    assert r.status_code == 409, r.text
+    shown = next(p for p in _module(_setup(api_client), "search_titles")["presets"] if p["id"] == preset["id"])
+    assert shown["is_active"] is False
+
+
+def test_an_edit_built_on_a_version_no_longer_in_use_is_refused_even_under_the_same_number(api_client, test_db, ai,
+                                                                                            monkeypatch):
+    """The same concern for an edit: it checked "the version in use" by number, so an edit built on one version could
+    be saved on top of another that took its number while the edit's model was tested."""
+    api_client.post("/api/admin/ai/models", json={"model_id": "anthropic/claude-sonnet-5"})
+    active, url = _three_versions(api_client)
+    assert api_client.post(f"{url}/use-version", json={"version": 2}).status_code == 200
+    monkeypatch.setattr(connection, "check_model", _switched_and_renumbered_meanwhile(test_db, active["id"]))
+    r = api_client.patch(url, json={"model_id": "anthropic/claude-sonnet-5"})
+    assert r.status_code == 409, r.text
+    test_db.expire_all()
+    assert test_db.execute(text("SELECT count(*) FROM ai_preset_versions WHERE preset_id = :p"),
+                           {"p": active["id"]}).scalar() == 2       # nothing saved

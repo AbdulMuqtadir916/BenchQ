@@ -14,13 +14,11 @@ import re
 
 from sqlalchemy import text
 
+from backend import phone_numbers
+
 PREFIX = "FIRM-"
 PLACEHOLDER = re.compile(r"\bFIRM-[0-9A-F]{6}\b")
 EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
-PHONE = re.compile(r"(?<![\w-])\+?\d[\d\s().-]{7,}\d(?![\w-])")
-CHUNK = re.compile(r"\S+")
-MASKED_DAY = re.compile(r"\x00(\d+)\x00")
-DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
 SHORTEST_NAME = 3
 WORD = re.compile(r"[\w'&.]+")
 
@@ -88,42 +86,10 @@ def _is_slug_like(slug: str | None) -> bool:
     return bool(slug) and any(ch == "-" or ch.isdigit() for ch in slug)
 
 
-def _digits(text: str) -> int:
-    return sum(ch.isdigit() for ch in text)
-
-
-def _phones_in(run: str) -> str:
-    """A run of digits, spaces and separators with each phone number in it replaced, the rest kept: a number of 10 to
-    15 digits, alone or in space-separated parts ("+91 98765 43210"). Two numbers side by side are two phones, so the
-    run is taken part by part, longest number first, rather than judged as one (Abdul's review on #175)."""
-    chunks = list(CHUNK.finditer(run))
-    out, done, at = [], 0, 0
-    while at < len(chunks):
-        end, total, best = at, 0, None
-        while end < len(chunks) and total + _digits(chunks[end].group(0)) <= 15:
-            total += _digits(chunks[end].group(0))
-            end += 1
-            if total >= 10:
-                best = end
-        if best is None:
-            at += 1
-            continue
-        out += [run[done:chunks[at].start()], "[phone]"]
-        done, at = chunks[best - 1].end(), best
-    return "".join(out) + run[done:]
-
-
 def redact_phones(content: str) -> str:
-    """`content` with every phone number as "[phone]". Dates are set aside first, so a date beside a number is neither
-    taken for part of it nor makes the number look like a date."""
-    days: list[str] = []
-
-    def aside(match) -> str:
-        days.append(match.group(0))
-        return f"\x00{len(days) - 1}\x00"
-
-    masked = PHONE.sub(lambda m: _phones_in(m.group(0)), DAY.sub(aside, content))
-    return MASKED_DAY.sub(lambda m: days[int(m.group(1))], masked)
+    """`content` with every phone number, and every digit run that could be part of one, as "[phone]"
+    (`backend.phone_numbers`)."""
+    return phone_numbers.replace_phones(content, lambda value: "[phone]")
 
 
 class Firms:

@@ -199,7 +199,9 @@ export function CandidateWizard() {
         </div>
       </footer>
 
-      <DiscardDialog open={isConfirmingClose} onKeep={() => setIsConfirmingClose(false)} onDiscard={() => { setIsConfirmingClose(false); wizard.reset(); leave(); }} />
+      {/* Leaving unmounts the flow, so nothing is reset first: a reset sends the flow back to step 1 with replaceState,
+          and Next then drops the pending push to the candidates list (a fresh tab, two steps, Back, Discard). */}
+      <DiscardDialog open={isConfirmingClose} onKeep={() => setIsConfirmingClose(false)} onDiscard={() => { setIsConfirmingClose(false); leave(); }} />
     </div>
   );
 }
