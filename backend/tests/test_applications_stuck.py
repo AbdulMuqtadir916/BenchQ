@@ -1,0 +1,88 @@
+"""`GET /api/applications?stuck_days=N`: the applications in one status for N full days or more (decided 2026-12-01;
+backend/applications/stuck.py). Saved, Offer and Move on never count; time runs from when it entered its status."""
+import uuid
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from backend.models.db import Application
+from backend.tests.test_candidates_api import _create, world  # noqa: F401  (the fixture)
+
+JOB = {"source": "extension", "company": "Acme Bank", "description": "<p>QA.</p>", "location": "Atlanta, GA"}
+
+
+def _candidate(client, world, bde="adnan", manager="fatima"):
+    r = _create(client, world, bde=bde, manager=manager)
+    assert r.status_code == 201, r.text
+    return r.json()
+
+
+def _app(client, test_db, world, candidate, title, status, days_ago, *, moved=True, who="adnan"):
+    """An application of `candidate` in `status`, which it entered `days_ago` days ago: by its last move, or, when
+    `moved` is False, never moved since it was applied to then."""
+    job = {**JOB, "title": title, "url": f"https://jobs.example.test/{uuid.uuid4()}"}
+    r = client.post("/api/applications", headers=world["as"][who], json={"candidate_id": candidate["id"], "job": job})
+    assert r.status_code == 201, r.text
+    app = test_db.get(Application, uuid.UUID(r.json()["id"]))
+    entered = datetime.now(timezone.utc) - timedelta(days=days_ago)
+    app.status = status
+    app.applied_at = entered if not moved else entered - timedelta(days=30)
+    move = {"from": "saved", "to": status, "at": entered.isoformat(), "source": "ui"}
+    app.status_transitions = [move] if moved else []
+    test_db.commit()
+    return app
+
+
+def _stuck(client, world, days, who="owner"):
+    r = client.get(f"/api/applications?stuck_days={days}", headers=world["as"][who])
+    assert r.status_code == 200, r.text
+    return sorted(app["title"] for app in r.json()["applications"])
+
+
+def test_an_application_is_stuck_after_n_full_days_in_its_status(anonymous_client, test_db, world):
+    c = _candidate(anonymous_client, world)
+    _app(anonymous_client, test_db, world, c, "Six days applied", "applied", 6)
+    _app(anonymous_client, test_db, world, c, "Five days and a bit", "screening_call", 5.01)
+    _app(anonymous_client, test_db, world, c, "Almost five", "assessment", 4.99)
+    _app(anonymous_client, test_db, world, c, "Never moved, applied long ago", "applied", 9, moved=False)
+    assert _stuck(anonymous_client, world, 5) == ["Five days and a bit", "Never moved, applied long ago",
+                                                   "Six days applied"]
+    assert _stuck(anonymous_client, world, 7) == ["Never moved, applied long ago"]
+    assert _stuck(anonymous_client, world, 1) == ["Almost five", "Five days and a bit", "Never moved, applied long ago",
+                                                   "Six days applied"]
+
+
+@pytest.mark.parametrize("status", ["saved", "offer", "move_on"])
+def test_saved_offer_and_move_on_are_never_stuck(anonymous_client, test_db, world, status):
+    c = _candidate(anonymous_client, world)
+    _app(anonymous_client, test_db, world, c, "Old", status, 40)
+    assert _stuck(anonymous_client, world, 5) == []
+
+
+def test_a_move_back_starts_the_count_again(anonymous_client, test_db, world):
+    """Its last move led somewhere else (an older history row): it counts from when it was applied to, as a row with
+    no history does, never from a move to another status."""
+    c = _candidate(anonymous_client, world)
+    app = _app(anonymous_client, test_db, world, c, "Moved on and back", "applied", 1)
+    app.status_transitions = [*app.status_transitions,
+                              {"from": "applied", "to": "screening_call",
+                               "at": (datetime.now(timezone.utc) - timedelta(days=20)).isoformat(), "source": "ui"}]
+    app.applied_at = datetime.now(timezone.utc) - timedelta(days=2)
+    test_db.commit()
+    assert _stuck(anonymous_client, world, 5) == []
+
+
+def test_each_reader_sees_only_what_they_already_see(anonymous_client, test_db, world):
+    mine = _candidate(anonymous_client, world, bde="adnan", manager="fatima")
+    theirs = _candidate(anonymous_client, world, bde="vikram", manager="priya")
+    _app(anonymous_client, test_db, world, mine, "Adnan's", "applied", 8)
+    _app(anonymous_client, test_db, world, theirs, "Vikram's", "applied", 8, who="vikram")
+    assert _stuck(anonymous_client, world, 5) == ["Adnan's", "Vikram's"]                 # the owner: the firm
+    assert _stuck(anonymous_client, world, 5, who="rohan") == ["Adnan's", "Vikram's"]    # a viewer: the firm
+    assert _stuck(anonymous_client, world, 5, who="fatima") == ["Adnan's"]               # a manager: their team
+    assert _stuck(anonymous_client, world, 5, who="adnan") == ["Adnan's"]                # a BDE: their candidates
+
+
+@pytest.mark.parametrize("days", [0, -1, 3651, "five"])
+def test_a_number_of_days_that_isnt_one_or_more_is_refused(anonymous_client, world, days):
+    assert anonymous_client.get(f"/api/applications?stuck_days={days}", headers=world["as"]["owner"]).status_code == 422

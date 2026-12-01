@@ -1,5 +1,6 @@
 "use client";
 
+import type { ReactNode } from "react";
 import Link from "next/link";
 import { AlertTriangle, ArrowRight, CheckCircle2 } from "lucide-react";
 import { STATUS_LABEL } from "@/components/app/applications/status-meta";
@@ -17,23 +18,31 @@ export const Hint = ({ children }: { children: string }) => <p className="mt-1 t
 const focusRing = "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]";
 const chip = cn("inline-flex items-center gap-2 rounded-full border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-1.5 text-sm text-[var(--color-text)] hover:bg-[var(--color-surface-2)]", focusRing);
 
-/** What to act on first, as chips that open the list behind them. Empty is good news, and says so. */
-export function AttentionChips({ items, links, onOpenBde }: { items: Attention[]; links: ListLinks; onOpenBde?: (bdeId: string) => void }) {
-  if (items.length === 0) {
-    return <p className="flex items-center gap-2 text-sm text-[var(--color-success-fg)]"><CheckCircle2 size={16} aria-hidden />Nothing needs attention right now.</p>;
-  }
+/**
+ * What to act on first, as chips that open the list behind them. Empty is good news, and says so. `trailing` sits at
+ * the end of the row whatever it holds (the stuck applications' days field).
+ */
+export function AttentionChips({ items, links, onOpenBde, trailing }: { items: Attention[]; links: ListLinks; onOpenBde?: (bdeId: string) => void; trailing?: ReactNode }) {
   const icon = <AlertTriangle size={14} aria-hidden className="text-[var(--color-warning-fg)]" />;
   return (
-    <ul aria-label="Needs attention" className="flex flex-wrap gap-2">
-      {items.map((item) => (
-        <li key={item.kind === "quiet-bde" ? item.bde.id : item.kind}>
-          {item.kind === "without-bde" ? <Link className={chip} href={links.candidates({ assignment: "needs-bde" })}>{icon}{plural(item.count, "candidate")} waiting for a BDE</Link>
-            : item.kind === "aging" ? <Link className={chip} href={links.candidates({ bench: "over30" })}>{icon}{plural(item.count, "candidate")} on the bench 30+ days</Link>
-              : onOpenBde ? <button type="button" className={chip} onClick={() => onOpenBde(item.bde.id)}>{icon}{item.bde.name}: nothing submitted this period</button>
-                : <Link className={chip} href={links.candidates({ bde: item.bde.id })}>{icon}{item.bde.name}: nothing submitted this period</Link>}
-        </li>
-      ))}
-    </ul>
+    <div className="flex flex-wrap items-center justify-between gap-3">
+      {items.length === 0 ? (
+        <p className="flex items-center gap-2 text-sm text-[var(--color-success-fg)]"><CheckCircle2 size={16} aria-hidden />Nothing needs attention right now.</p>
+      ) : (
+        <ul aria-label="Needs attention" className="flex flex-wrap gap-2">
+          {items.map((item) => (
+            <li key={item.kind === "quiet-bde" ? item.bde.id : item.kind}>
+              {item.kind === "without-bde" ? <Link className={chip} href={links.candidates({ assignment: "needs-bde" })}>{icon}{plural(item.count, "candidate")} waiting for a BDE</Link>
+                : item.kind === "aging" ? <Link className={chip} href={links.candidates({ bench: "over30" })}>{icon}{plural(item.count, "candidate")} on the bench 30+ days</Link>
+                  : item.kind === "stuck" ? <Link className={chip} href={links.applications({ stuck: String(item.days) })}>{icon}{plural(item.count, "application")} in one status {item.days}+ days</Link>
+                    : onOpenBde ? <button type="button" className={chip} onClick={() => onOpenBde(item.bde.id)}>{icon}{item.bde.name}: nothing submitted this period</button>
+                      : <Link className={chip} href={links.candidates({ bde: item.bde.id })}>{icon}{item.bde.name}: nothing submitted this period</Link>}
+            </li>
+          ))}
+        </ul>
+      )}
+      {trailing}
+    </div>
   );
 }
 

@@ -16,6 +16,7 @@ import { queryGroup } from "@/lib/query/query-group";
 import { useUrlState } from "@/lib/routes/use-url-state";
 import type { Application } from "@/lib/schemas/application";
 import type { Candidate } from "@/lib/schemas/candidate";
+import { parseStuckDays, STUCK_DEFAULT_DAYS } from "@/lib/derive/stuck";
 import { DashboardSearch } from "@/lib/schemas/dashboard-search";
 import type { User } from "@/lib/schemas/session";
 import { useSignedInPrincipal } from "@/lib/stores/session-store";
@@ -68,6 +69,9 @@ export function OwnerActivityDashboard() {
   const candidates = useMemo(() => scopeCandidates(principal, allCandidates), [principal, allCandidates]);
   const applications = useMemo(() => scopeApplications(principal, allApplications, allCandidates), [principal, allApplications, allCandidates]);
   const window = useMemo(() => windowOf(query.period, now), [query.period, now]);
+  // "In one status for N days or more": 5 unless the reader typed another number (kept in the URL).
+  const stuck = { days: parseStuckDays(query.stuck) ?? STUCK_DEFAULT_DAYS,
+    onChange: (days: number) => setQuery({ stuck: days === STUCK_DEFAULT_DAYS ? "" : String(days) }) };
 
   const scope = scopeOf(principal);
   const ownTeam = scope.kind === "team" ? scope.managerId : null;
@@ -127,10 +131,10 @@ export function OwnerActivityDashboard() {
         <BdeView user={bde} manager={manager} candidates={bdeCandidates} applications={applicationsOf(bdeCandidates)} period={query.period} window={window} now={now} />
       ) : manager ? (
         <ManagerView user={manager} bdes={teamBdes} candidates={teamCandidates} applications={applicationsOf(teamCandidates)} period={query.period} window={window}
-          now={now} jobs={jobs} canAssign={can(principal, "candidate.assign")} onSelectBde={(bdeId) => setQuery({ bde: bdeId }, "push")} />
+          now={now} jobs={jobs} canAssign={can(principal, "candidate.assign")} stuck={stuck} onSelectBde={(bdeId) => setQuery({ bde: bdeId }, "push")} />
       ) : (
         <FirmView managers={managers} users={users} candidates={candidates} applications={applications} period={query.period} window={window}
-          now={now} jobs={jobs} onSelectManager={(managerId) => setQuery({ manager: managerId, bde: "" }, "push")} onSelectBde={openBde} />
+          now={now} jobs={jobs} stuck={stuck} onSelectManager={(managerId) => setQuery({ manager: managerId, bde: "" }, "push")} onSelectBde={openBde} />
       )}
     </div>
   );

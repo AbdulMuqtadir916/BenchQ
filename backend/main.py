@@ -147,7 +147,8 @@ app.add_middleware(
     allow_origins=ALLOWED_ORIGINS,
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
-    allow_headers=["Content-Type", REQUEST_ID_HEADER],
+    # X-BenchQ-Client: the extension names itself, for its Activity entries (backend/auth/client.py).
+    allow_headers=["Content-Type", REQUEST_ID_HEADER, "X-BenchQ-Client"],
     expose_headers=["Retry-After", REQUEST_ID_HEADER],
     max_age=600,
 )

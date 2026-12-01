@@ -30,6 +30,8 @@ export const ApplicationsSearch = z.object({
   manager: z.string().catch(""),
   bde: z.string().catch(""),
   candidate: z.string().catch(""),
+  /** In one status for this many full days or more (lib/derive/stuck.ts): a whole number, 1 to 3650. */
+  stuck: z.string().regex(/^[1-9]\d{0,3}$/).catch(""),
 });
 export type ApplicationsSearchState = z.infer<typeof ApplicationsSearch>;
 

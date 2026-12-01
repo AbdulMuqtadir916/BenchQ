@@ -26,6 +26,14 @@ import { PageHeader } from "@/components/app/page-header";
 import { Users } from "lucide-react";
 import { NewAssignmentsCard } from "./new-assignments-card";
 import { useHref } from "@/lib/routes/use-href";
+import { useUrlState } from "@/lib/routes/use-url-state";
+import { useNow } from "@/lib/hooks/use-now";
+import { parseStuckDays, STUCK_DEFAULT_DAYS } from "@/lib/derive/stuck";
+import { DashboardSearch } from "@/lib/schemas/dashboard-search";
+import { StuckDaysField } from "@/components/app/stuck-days-field";
+import { AttentionChips } from "./activity/activity-firm-cards";
+import { stuckAttention } from "./activity/activity-insights";
+import { useListLinks } from "./activity/activity-links";
 
 const EMPTY: never[] = [];
 
@@ -35,6 +43,12 @@ export function BdeDashboard() {
   const toHref = useHref();
   const principal = useSignedInPrincipal();
   const userId = principal.userId;
+  const now = useNow();
+  const [query, setQuery] = useUrlState(DashboardSearch);
+  const links = useListLinks({});
+  // "In one status for N days or more" on their own candidates' applications: 5 unless they typed another number.
+  const stuckDays = parseStuckDays(query.stuck) ?? STUCK_DEFAULT_DAYS;
+  const setStuckDays = (days: number) => setQuery({ stuck: days === STUCK_DEFAULT_DAYS ? "" : String(days) });
   const candidatesQuery = useCandidates();
   const applicationsQuery = useApplications();
   const candidates = candidatesQuery.data ?? EMPTY;
@@ -100,6 +114,17 @@ export function BdeDashboard() {
   return (
     <div className="bq-page">
       {header}
+
+      <section aria-label="Needs attention" className="mb-6">
+        {numbers.status === "error" ? (
+          <GroupRowError group={numbers} />
+        ) : numbers.status === "pending" ? (
+          <SkeletonCard />
+        ) : (
+          <AttentionChips items={stuckAttention(scopeApplications(principal, applications, candidates), stuckDays, now)} links={links}
+            trailing={<StuckDaysField days={stuckDays} onChange={setStuckDays} />} />
+        )}
+      </section>
 
       <section aria-label="Tonight's numbers" className="mb-6 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         {numbers.status === "error" ? (

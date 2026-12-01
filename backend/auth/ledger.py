@@ -9,9 +9,10 @@ import json
 import uuid
 
 from fastapi.encoders import jsonable_encoder
-from sqlalchemy import text
+from sqlalchemy import or_, text
 from sqlalchemy.orm import Session as DbSession
 
+from backend.auth.client import is_extension
 from backend.logging_setup import request_id
 from backend.models.candidates import Candidate
 from backend.models.db import utcnow
@@ -23,6 +24,11 @@ _MASKED_FIELDS = {"email", "phone"}
 _MASKED_WORDS = ("password", "token", "secret", "api_key", "hash")
 _LONGEST_VALUE = 500
 SAME_ATTEMPT_WINDOW = timedelta(seconds=10)
+# An action sent from the Chrome extension shows it in the actor's name, the way an AI agent names the person it works
+# for: "Adnan Shaikh (Extension)", "AI agent (Adnan Shaikh, Extension)". No column says so (decided 2026-12-01), so the
+# Activity screen's "Extension" filter matches these endings (`extension_actor`).
+EXTENSION_SUFFIX = " (Extension)"
+EXTENSION_AGENT_SUFFIX = ", Extension)"
 
 
 def _shown(field: str, value):
@@ -71,7 +77,7 @@ def record(db: DbSession, *, actor: User | PlatformUser, action: str, entity_typ
         firm_id=firm_id,
         actor_type="PLATFORM_ADMIN" if is_platform else "USER",
         actor_user_id=actor.id,
-        actor_name=actor.name,
+        actor_name=actor.name + EXTENSION_SUFFIX if is_extension() and not is_platform else actor.name,
         actor_role="PLATFORM_ADMIN" if is_platform else actor.role,
         entity_type=entity_type,
         entity_id=str(entity_id),
@@ -168,14 +174,24 @@ def record_automated(db: DbSession, *, actor_type: str, actor_name: str, action:
 
 def agent_person(actor_name: str) -> str:
     """The person's name inside an agent's actor name, as it was when the entry was written (`record_agent`)."""
-    return actor_name.removeprefix("AI agent (").removesuffix(")")
+    return actor_name.removeprefix("AI agent (").removesuffix(EXTENSION_AGENT_SUFFIX).removesuffix(")")
+
+
+def extension_actor(actor_name):
+    """The SQL test for an entry sent from the extension, by its actor's name (`EXTENSION_SUFFIX`)."""
+    return or_(actor_name.endswith(EXTENSION_SUFFIX, autoescape=True),
+               actor_name.endswith(EXTENSION_AGENT_SUFFIX, autoescape=True))
 
 
 def record_agent(db: DbSession, *, person: User, action: str, entity_type: str, entity_id: uuid.UUID | str,
                  entity_label: str, summary: str, candidate_id: uuid.UUID | None,
-                 model_id: str | None = None) -> ActivityEntry:
-    """What an AI agent did for `person`: the actor is the agent, named for them, and it counts towards them."""
-    return record_automated(db, actor_type="AGENT", actor_name=f"AI agent ({person.name})", action=action,
-                            entity_type=entity_type, entity_id=entity_id, entity_label=entity_label,
+                 model_id: str | None = None, from_extension: bool | None = None) -> ActivityEntry:
+    """What an AI agent did for `person`: the actor is the agent, named for them, and it counts towards them.
+    `from_extension`: the work was started in the extension; None reads it from the request (a background run, which
+    has no request of its own by then, passes what its starting request said)."""
+    via = is_extension() if from_extension is None else from_extension
+    return record_automated(db, actor_type="AGENT",
+                            actor_name=f"AI agent ({person.name}{EXTENSION_AGENT_SUFFIX if via else ')'}",
+                            action=action, entity_type=entity_type, entity_id=entity_id, entity_label=entity_label,
                             summary=f"{summary} on behalf of {person.name}", firm_id=person.firm_id,
                             candidate_id=candidate_id, on_behalf_of=person, model_id=model_id)

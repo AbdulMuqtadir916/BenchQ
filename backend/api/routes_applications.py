@@ -451,12 +451,16 @@ def list_applications(
     tracked_only: bool = False,
     limit: Annotated[int, Query(ge=0, le=2000)] = 200,
     offset: Annotated[int, Query(ge=0)] = 0,
+    stuck_days: Annotated[Optional[int], Query(ge=1, le=3650)] = None,
     db: Session = Depends(get_db), firm_id=Depends(reader_firm_id),
     principal: Principal = Depends(current_principal),
 ):
+    """`stuck_days`: only the applications in one status for that many full days or more
+    (backend/applications/stuck.py)."""
     from sqlalchemy.orm import selectinload
 
-    q = _application_scope(db, firm_id, principal, status=status, candidate_id=candidate_id, tracked_only=tracked_only)
+    q = _application_scope(db, firm_id, principal, status=status, candidate_id=candidate_id, tracked_only=tracked_only,
+                           stuck_days=stuck_days)
     # The posting too: every row reads its job from it (`posting_job`).
     q = q.options(selectinload(Application.interviews), selectinload(Application.reviews),
                   selectinload(Application.posting))
@@ -467,7 +471,7 @@ def list_applications(
     return {"total": total, "applications": _application_responses(db, firm_id, apps)}
 
 
-def _application_scope(db, firm_id, principal, *, status=None, candidate_id=None, tracked_only=False):
+def _application_scope(db, firm_id, principal, *, status=None, candidate_id=None, tracked_only=False, stuck_days=None):
     """The rows a principal may list: firm, role scope (BDE own / MANAGER team), optional candidate and status.
     Shared by the list and the counts so their numbers can never disagree (PR 4, DEBUG D-20)."""
     from backend.api.routes_candidates import _candidate, _visible
@@ -480,6 +484,9 @@ def _application_scope(db, firm_id, principal, *, status=None, candidate_id=None
         q = q.filter(Application.candidate_id.in_(visible_candidates))
     if status:
         q = q.filter(Application.status == status)
+    if stuck_days is not None:
+        from backend.applications.stuck import stuck_for
+        q = q.filter(stuck_for(stuck_days))
     candidate_uuid = uuid_filter(candidate_id, "candidate_id")
     if candidate_uuid is not None:
         candidate = _candidate(db, firm_id, principal, candidate_uuid)

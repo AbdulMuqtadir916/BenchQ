@@ -1,6 +1,7 @@
 import { isBde } from "@/lib/auth/roles";
 import { reachedStatuses } from "@/lib/derive/funnel";
 import { applicationDate, benchDays, roleKey } from "@/lib/derive/list-filters";
+import { isStuck } from "@/lib/derive/stuck";
 import { isWorkingCandidate } from "@/lib/derive/tenancy";
 import type { Application } from "@/lib/schemas/application";
 import type { Candidate } from "@/lib/schemas/candidate";
@@ -153,7 +154,14 @@ export function benchHealth(candidates: readonly Candidate[], applications: read
 export type Attention =
   | { kind: "without-bde"; count: number }
   | { kind: "quiet-bde"; bde: User; candidates: number }
-  | { kind: "aging"; count: number };
+  | { kind: "aging"; count: number }
+  | { kind: "stuck"; count: number; days: number };
+
+/** Applications in one status for `days` full days or more (lib/derive/stuck.ts): the chip the four dashboards share. */
+export function stuckAttention(applications: readonly Application[], days: number, now: Date): Attention[] {
+  const count = applications.filter((app) => isStuck(app, days, now)).length;
+  return count ? [{ kind: "stuck", count, days }] : [];
+}
 
 /** What someone should act on: candidates nobody is working, BDEs with candidates and no submissions, a long bench. */
 export function needsAttention(users: readonly User[], candidates: readonly Candidate[], applications: readonly Application[],

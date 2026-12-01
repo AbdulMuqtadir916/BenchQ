@@ -14,6 +14,7 @@ import { ActivityRail } from "./activity-rail";
 import { ActivityTable, PAGE_SIZE, useEscapeBack } from "./activity-table";
 import { DateRangeFilter, rangeLabel, type DateRange } from "./date-range-filter";
 import { actorOptions, backStep, buildRail, resolveSelection, viewSubtitle, viewTitle, type Selection, type Viewer } from "./rail";
+import { TimeZoneSelect, useActivityZone } from "./time-zone";
 import { useActivityParams } from "./use-activity-params";
 
 export function ActivityPage() {
@@ -25,7 +26,8 @@ export function ActivityPage() {
     scope: hasOwnScope(principal) ? "own" : hasTeamScope(principal) ? "team" : "firm",
   }), [principal]);
 
-  const viewFilters: LedgerFilters = { candidateId: params.candidate, actorType: params.type, fromDate: params.from, toDate: params.to, q: params.q };
+  const zone = useActivityZone(params, update, firm.primaryTimezone);
+  const viewFilters: LedgerFilters = { candidateId: params.candidate, actorType: params.type, fromDate: params.from, toDate: params.to, q: params.q, tz: zone.choice };
   const filters: LedgerFilters = { ...viewFilters, actorId: params.person, teamId: params.team };
   const peopleQuery = useLedgerPeople(filters);
   const people = useMemo(() => peopleQuery.data?.people ?? [], [peopleQuery.data]);
@@ -48,7 +50,7 @@ export function ActivityPage() {
 
   const rail = useMemo(() => (isReady ? buildRail(people, viewer, selection, { total: peopleQuery.data?.total ?? 0, teamActions: peopleQuery.data?.teamActions ?? {} }) : null), [isReady, people, viewer, selection, peopleQuery.data]);
   const back = rail ? backStep(rail, viewer, selection) : null;
-  const columns = useMemo(() => activityColumns(Boolean(params.from)), [params.from]);
+  const columns = useMemo(() => activityColumns(zone.zone), [zone.zone]);
   const actors = useMemo(() => actorOptions(people, viewer, peopleQuery.data?.actorTypes ?? []), [people, viewer, peopleQuery.data]);
   const candidates = useMemo(() => candidateOptions(candidatesQuery.data ?? [], params.candidate, ledgerQuery.data ?? []), [candidatesQuery.data, params.candidate, ledgerQuery.data]);
 
@@ -57,7 +59,7 @@ export function ActivityPage() {
   const pickActor = (value: string) => {
     if (value === "ALL") update({ type: undefined, person: undefined });
     else if (value === "SYSTEM") update({ type: "SYSTEM", person: undefined, team: undefined });
-    else if (value === "AGENT") update({ type: "AGENT" });
+    else if (value === "AGENT" || value === "EXTENSION") update({ type: value });
     else update({ person: value, team: undefined, type: undefined });
   };
 
@@ -89,7 +91,8 @@ export function ActivityPage() {
           update={update}
           toolbarActions={
             <>
-              <DateRangeFilter from={params.from} to={params.to} timeZone={firm.primaryTimezone} onChange={setDates} filters={filters} />
+              <TimeZoneSelect choice={zone.choice} firmZone={firm.primaryTimezone} onChoose={zone.choose} />
+              <DateRangeFilter from={params.from} to={params.to} timeZone={zone.zone} onChange={setDates} filters={filters} />
               <SearchableSelect className="w-40" aria-label="Filter by actor" searchPlaceholder="Find an actor…" value={params.type ?? params.person ?? "ALL"} options={actors} onValueChange={pickActor} />
               <SearchableSelect className="w-40" aria-label="Filter by candidate" searchPlaceholder="Find a candidate…" value={params.candidate ?? "ALL"} options={candidates} notice={candidatesNotice} onValueChange={(value) => update({ candidate: value === "ALL" ? undefined : value })} />
             </>

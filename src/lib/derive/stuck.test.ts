@@ -1,0 +1,48 @@
+import { describe, expect, it } from "vitest";
+import type { Application, ApplicationEvent } from "@/lib/schemas/application";
+import { filterApplications } from "./list-filters";
+import { daysInStatus, enteredStatusAt, isStuck, parseStuckDays } from "./stuck";
+
+const NOW = new Date("2026-12-01T12:00:00.000Z");
+const daysAgo = (days: number) => new Date(NOW.getTime() - days * 86_400_000).toISOString();
+const move = (to: ApplicationEvent["toStatus"], at: string): ApplicationEvent => ({
+  id: `e-${to}-${at}`, applicationId: "a", fromStatus: "SAVED", toStatus: to, note: null, actorUserId: null, isAutomated: false,
+  createdAt: at, source: "ui", revision: null, emailId: null,
+});
+const app = (status: Application["status"], events: ApplicationEvent[], appliedAt: string | null = daysAgo(40)) =>
+  ({ id: `${status}-${events.length}`, status, events, appliedAt, candidateId: "c" }) as Application;
+
+describe("stuck applications (the same rule as backend/applications/stuck.py)", () => {
+  it("counts full days from the move into the status it is in now", () => {
+    const applied = app("APPLIED", [move("APPLIED", daysAgo(5))]);
+    expect(isStuck(applied, 5, NOW)).toBe(true);
+    expect(isStuck(app("APPLIED", [move("APPLIED", daysAgo(4.99))]), 5, NOW)).toBe(false);
+    expect(daysInStatus(applied, NOW)).toBe(5);
+  });
+
+  it("falls back to when it was applied to when its last move led elsewhere, or there was none", () => {
+    const back = app("APPLIED", [move("SCREENING_CALL", daysAgo(20))], daysAgo(2));
+    expect(enteredStatusAt(back)).toBe(daysAgo(2));
+    expect(isStuck(app("SCREENING_CALL", [], daysAgo(9)), 7, NOW)).toBe(true);
+  });
+
+  it("never counts Saved, Offer, Move on or an older status", () => {
+    for (const status of ["SAVED", "OFFER", "MOVE_ON", "PLACED"] as const) {
+      expect(isStuck(app(status, [move(status, daysAgo(60))]), 5, NOW)).toBe(false);
+      expect(daysInStatus(app(status, [move(status, daysAgo(60))]), NOW)).toBeNull();
+    }
+  });
+
+  it("filters the Applications list the way the dashboard counts", () => {
+    const list = [app("APPLIED", [move("APPLIED", daysAgo(6))]), app("ASSESSMENT", [move("ASSESSMENT", daysAgo(1))])];
+    const filters = { status: "", reached: "", by: "applied", period: "", manager: "", bde: "", candidate: "", stuck: "5" } as const;
+    expect(filterApplications(list, filters, [], NOW)).toEqual([list[0]]);
+    expect(filterApplications(list, { ...filters, stuck: "" }, [], NOW)).toHaveLength(2);
+  });
+
+  it("takes a whole number of days from 1 to 3650 and nothing else", () => {
+    expect([parseStuckDays("5"), parseStuckDays(" 12 "), parseStuckDays(3650)]).toEqual([5, 12, 3650]);
+    expect([parseStuckDays(""), parseStuckDays("0"), parseStuckDays("3651"), parseStuckDays("2.5"), parseStuckDays("-1"), parseStuckDays(null)])
+      .toEqual([null, null, null, null, null, null]);
+  });
+});

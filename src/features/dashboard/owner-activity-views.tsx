@@ -13,7 +13,8 @@ import type { Job } from "@/lib/schemas/job";
 import type { User } from "@/lib/schemas/session";
 import { CandidateProgressCard, PaceRing, StageCounts } from "./activity/activity-bde-cards";
 import { AttentionChips, BenchAgingCard, FunnelCard, plural, RankedBars, SpeedStrip } from "./activity/activity-firm-cards";
-import { averageDaysToOffer, benchHealth, type BenchHealth, candidateProgress, compareActivity, needsAttention, ratios, roleDemand, sourceEffectiveness, stageSpeeds } from "./activity/activity-insights";
+import { StuckDaysField } from "@/components/app/stuck-days-field";
+import { averageDaysToOffer, benchHealth, type BenchHealth, candidateProgress, compareActivity, needsAttention, ratios, roleDemand, sourceEffectiveness, stageSpeeds, stuckAttention } from "./activity/activity-insights";
 import { useListLinks, type ListLinks } from "./activity/activity-links";
 import { DemandCard, SourceCard, type JobsState } from "./activity/activity-market-cards";
 import { bdeRows, bdeStageRows, countActivity, eventBins, managerRows, paceOf, periodLabel, stackedByBde, submittedIn, type Period, type Window } from "./activity/activity-numbers";
@@ -27,6 +28,12 @@ interface ViewProps {
   period: Period;
   window: Window;
   now: Date;
+}
+
+/** How many days in one status counts as stuck, and how to change it (the dashboard's `?stuck=`). */
+export interface StuckSetting {
+  days: number;
+  onChange: (days: number) => void;
 }
 
 /** Open jobs feed demand and sources; they load on their own, so their state travels with them. */
@@ -75,8 +82,8 @@ function PersonHeader({ user, detail }: { user: User; detail: string }) {
 const busiestFirst = <T extends { name: string; counts: { applications: number } }>(rows: T[]) =>
   [...rows].sort((a, b) => b.counts.applications - a.counts.applications || a.name.localeCompare(b.name));
 
-export function FirmView({ managers, users, candidates, applications, period, window, now, jobs, onSelectManager, onSelectBde }: ViewProps & {
-  managers: User[]; users: User[]; jobs: JobsData; onSelectManager: (managerId: string) => void; onSelectBde: (bdeId: string) => void;
+export function FirmView({ managers, users, candidates, applications, period, window, now, jobs, stuck, onSelectManager, onSelectBde }: ViewProps & {
+  managers: User[]; users: User[]; jobs: JobsData; stuck: StuckSetting; onSelectManager: (managerId: string) => void; onSelectBde: (bdeId: string) => void;
 }) {
   const links = useListLinks({});
   const health = benchHealth(candidates, applications, now);
@@ -84,7 +91,8 @@ export function FirmView({ managers, users, candidates, applications, period, wi
     .map((row) => ({ id: row.id, name: row.name, value: row.counts.applications, detail: `${plural(row.bdes, "BDE")} · ${plural(row.candidates, "candidate")}` }));
   const bdes = busiestFirst(bdeRows(users.filter(isBde), candidates, applications, window));
   return <>
-    <AttentionChips items={needsAttention(users, candidates, applications, window, health)} links={links} onOpenBde={onSelectBde} />
+    <AttentionChips items={[...needsAttention(users, candidates, applications, window, health), ...stuckAttention(applications, stuck.days, now)]}
+      links={links} onOpenBde={onSelectBde} trailing={<StuckDaysField days={stuck.days} onChange={stuck.onChange} />} />
     <ActivityTiles applications={applications} period={period} window={window} links={links} first={<BenchTile health={health} links={links} />} />
     <div className="grid gap-6 lg:grid-cols-2 [&>*]:min-w-0">
       <FunnelCard applications={submittedIn(applications, window)} ratios={ratios(applications, window)} period={period} links={links} />
@@ -111,8 +119,8 @@ function TableCard({ title, hint, children }: { title: string; hint: string; chi
   );
 }
 
-export function ManagerView({ user, bdes, candidates, applications, period, window, now, jobs, canAssign, onSelectBde }: ViewProps & {
-  user: User; bdes: User[]; jobs: JobsData; canAssign: boolean; onSelectBde: (bdeId: string) => void;
+export function ManagerView({ user, bdes, candidates, applications, period, window, now, jobs, canAssign, stuck, onSelectBde }: ViewProps & {
+  user: User; bdes: User[]; jobs: JobsData; canAssign: boolean; stuck: StuckSetting; onSelectBde: (bdeId: string) => void;
 }) {
   const links = useListLinks({ manager: user.id });
   const health = benchHealth(candidates, applications, now);
@@ -120,7 +128,8 @@ export function ManagerView({ user, bdes, candidates, applications, period, wind
   const ordered = [...bdes].sort((a, b) => a.name.localeCompare(b.name));
   return <>
     <PersonHeader user={user} detail={`Manager · ${plural(bdes.length, "BDE")} · ${plural(candidates.length, "candidate")}`} />
-    <AttentionChips items={needsAttention([user, ...bdes], candidates, applications, window, health)} links={links} onOpenBde={onSelectBde} />
+    <AttentionChips items={[...needsAttention([user, ...bdes], candidates, applications, window, health), ...stuckAttention(applications, stuck.days, now)]}
+      links={links} onOpenBde={onSelectBde} trailing={<StuckDaysField days={stuck.days} onChange={stuck.onChange} />} />
     <ActivityTiles applications={applications} period={period} window={window} links={links} first={<BenchTile health={health} links={links} />} />
     <div className="grid gap-6 lg:grid-cols-2 [&>*]:min-w-0">
       <StackedTrendCard bdes={ordered} bins={stackedByBde(ordered, candidates, applications, window)} onSelectBde={onSelectBde} />

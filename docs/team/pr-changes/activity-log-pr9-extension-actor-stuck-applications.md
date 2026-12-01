@@ -1,0 +1,56 @@
+# Activity log PR 9: the extension in Activity, a time zone choice, and stuck applications
+
+Branch: `activity-log/pr9-extension-actor-stuck-applications`, from `main` (`d6e6504e`, 2026-12-01).
+Owner: Mohammed Abdul Ahad Umamah ([umamah.md](../umamah.md)). Decided with Umamah on 2026-12-01; **for Abdul to
+confirm** the `docs/02` §10 contract lines (no new field, one new filter value).
+
+## 1. What the extension does shows as the extension
+
+The Chrome extension names itself on every request with `X-BenchQ-Client: extension` (Arbaz's #169 sends it). The
+backend reads it per request (`backend/auth/client.py`, set in `backend/request_log.py`) and the Activity entry says so
+in the actor's name, with **no new column**:
+
+| What happened | Actor on the entry |
+|---|---|
+| A person acts in the website | `Adnan Shaikh` (as before) |
+| A person acts in the extension (adds a job, marks applied, saves autofill answers) | `Adnan Shaikh (Extension)` |
+| The AI agent works for a person from the website (autofill answer, tailoring) | `AI agent (Adnan Shaikh)` |
+| The same, started in the extension | `AI agent (Adnan Shaikh, Extension)` |
+
+The person stays the actor (or the one the AI agent worked for), so the entry still counts towards them and their
+manager. A tailored résumé's entry ("Tailored Base 2 for QA Engineer") is now the AI agent's for the person who asked,
+from the website as well as the extension; the run remembers where it was started (`from_extension`), since it writes
+its entry after the request is over. The header is the extension's own word: it labels an entry and grants nothing.
+
+The actor dropdown has **Extension** (`actor_type=EXTENSION`): every entry whose actor name ends "(Extension)" or
+", Extension)", whoever sent it. On the screen an AI agent row reads as its person, tagged AI, with "(Extension)".
+
+`X-BenchQ-Client` is added to CORS's allowed headers, in case the extension's calls are not exempt from CORS.
+
+## 2. Activity's time columns and time zone
+
+- **Date and time** is the first column: the full date and time in the chosen zone, named ("28 Nov 2026, 11:42 PM
+  IST"). **When** ("2 hours ago") is the last column.
+- A **time zone** dropdown: IST (the default) or the firm's own time zone. It sets the times shown and where each day
+  starts and ends for the From / To filter, the calendar's dots and "Today" (every read takes `tz=ist|firm`).
+- The choice is remembered in the browser until changed; a link's `?tz=` wins for that visit.
+- The Super Admin gets the dropdown when narrowed to one firm, team or person; across all firms it is IST.
+
+## 3. Applications stuck in one status
+
+- "Needs attention" on the dashboards: **"12 applications in one status 5+ days"**, which opens Applications with
+  `?stuck=5` (table view, with an "In this status" column). A days field beside it (default 5, 1 to 3650) changes the
+  number; it lives in the URL.
+- The rule (`backend/applications/stuck.py`, `src/lib/derive/stuck.ts`, kept the same): full days (24 hours) in the
+  current status, from the last status change when it led there, else from `applied_at`. Saved, Offer and Move on never
+  count.
+- Owner and Viewer: the whole firm. Manager: their team. BDE: their candidates, in a new "Needs attention" row at the
+  top of their dashboard. `GET /api/applications?stuck_days=N` gives the API the same list.
+
+## Tests
+
+- Backend: `test_activity_extension.py`, `test_applications_stuck.py`, a tailoring-from-the-extension test in
+  `test_resume_tailor_routes.py`; `test_activity_logs.py` (days are IST unless `tz=firm`, the actor lists have
+  Extension), `test_cors.py`.
+- Frontend: `stuck.test.ts`, `timezone.test.ts`, Extension cases in `actor.test.ts`, `rail.test.ts` and
+  `use-activity-params.test.ts`; `dashboard-errors.test.ts` knows the BDE's new row.
