@@ -5,15 +5,17 @@ candidate's name, email addresses, phone numbers and links for codes ("[NAME]", 
 "[LINKEDIN_1]", "[GITHUB_1]", "[LINK_1]"), the same code for the same value; after, `Masked.unmask` puts each value back
 wherever the model wrote its code. Nothing is stored: the codes live only for one parse or one tailoring.
 
-- **Emails, links and phone numbers** are found by their shape. A phone is 10 to 15 digits, alone or in parts
-  ("+1 (469) 555-0182", "+91 98765 43210"); two numbers side by side are two phones; a date (2026-11-01) beside one is
-  left alone.
+- **Emails, links and phone numbers** are found by their shape. Phones as `backend.phone_numbers` finds them (the
+  assistant's finder too): 10 to 15 digits, alone or in parts ("+1 (469) 555-0182", "+91 98765 43210"), however two
+  are joined, with digits beside them that could be part of one; a date beside one is left alone.
 - **The name** is masked when it is known (a later upload, a tailoring) or when the text's first line reads as a name
   (a first upload: "Adnan Khan", "ADNAN KHAN | Java Developer", "Name: Adnan Khan"). A first line that doesn't read as one is left as it
   is: then the name is sent, as before.
 - A code the model wrote that isn't one of this text's comes back empty, never as the code.
 """
 import re
+
+from backend import phone_numbers
 
 KINDS = ("NAME", "EMAIL", "PHONE", "LINKEDIN", "GITHUB", "LINK")
 CODE = re.compile(r"\[(?:NAME|(?:EMAIL|PHONE|LINKEDIN|GITHUB|LINK)_\d{1,3})\]")
@@ -24,9 +26,6 @@ NOTE = ("Contact details in the text are replaced by codes: [NAME], [EMAIL_1], [
 EMAIL = re.compile(r"(?<![\w.+-])[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 URL = re.compile(r"(?i)(?<![\w@/])(?:https?://|www\.)[^\s<>\"'|]+"
                  r"|(?<![\w@/.])(?:[\w-]+\.)*(?:linkedin|github)\.com/[^\s<>\"'|]*")
-PHONE = re.compile(r"(?<![\w-])\+?\d[\d\s().-]{7,}\d(?![\w-])")
-DAY = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
-CHUNK = re.compile(r"\S+")
 _TRAILING = ".,;:)]}"
 # Words that make a first line a heading or a title, not a name.
 _NOT_A_NAME = {
@@ -36,10 +35,6 @@ _NOT_A_NAME = {
     "full", "stack", "software", "data", "java", "python", "net", "devops", "cloud", "qa", "professional",
 }
 _NAME_WORD = re.compile(r"^[^\W\d_][^\W\d_.'’-]*(?:[.'’-][^\W\d_]*)*\.?$")
-
-
-def _digits(text: str) -> int:
-    return sum(ch.isdigit() for ch in text)
 
 
 def looks_like_a_name(line: str) -> bool:
@@ -92,39 +87,13 @@ class Masked:
         kind = "LINKEDIN" if "linkedin." in kept.lower() else "GITHUB" if "github." in kept.lower() else "LINK"
         return self._code(kind, kept) + url[len(kept):]
 
-    def _phones(self, run: str) -> str:
-        """A run of digits and separators with each phone in it coded: part by part, the longest number first."""
-        chunks = list(CHUNK.finditer(run))
-        out, done, at = [], 0, 0
-        while at < len(chunks):
-            end, total, best = at, 0, None
-            while end < len(chunks) and total + _digits(chunks[end].group(0)) <= 15:
-                total += _digits(chunks[end].group(0))
-                end += 1
-                if total >= 10:
-                    best = end
-            if best is None:
-                at += 1
-                continue
-            value = run[chunks[at].start():chunks[best - 1].end()]
-            out += [run[done:chunks[at].start()], self._code("PHONE", value)]
-            done, at = chunks[best - 1].end(), best
-        return "".join(out) + run[done:]
-
     def mask(self, text: str, name: str | None = None) -> str:
         """`text` with its contact details as codes. `name` is the candidate's when known; otherwise the text's own,
         when its first line reads as a name."""
         text = text or ""
         text = URL.sub(self._link, text)
         text = EMAIL.sub(lambda m: self._code("EMAIL", m.group(0)), text)
-        days: list[str] = []
-
-        def aside(match) -> str:
-            days.append(match.group(0))
-            return f"\x00{len(days) - 1}\x00"
-
-        text = PHONE.sub(lambda m: self._phones(m.group(0)), DAY.sub(aside, text))
-        text = re.sub(r"\x00(\d+)\x00", lambda m: days[int(m.group(1))], text)
+        text = phone_numbers.replace_phones(text, lambda value: self._code("PHONE", value))
         name = " ".join((name or "").split()) or name_on_top(text)
         if name and (len(name.split()) >= 2 or len(name) >= 3):
             # The name as given, and its first and last words alone ("Ravi Reddy" for "Ravi Kumar Reddy"). Every mention
