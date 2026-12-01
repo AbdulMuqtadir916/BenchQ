@@ -116,6 +116,48 @@ def test_a_skill_and_its_parts_in_brackets_stay_when_the_resume_states_them():
     ("Java 8, Spring 5", "Java (8, Spring 5)", "Java (8, Spring 5)"),
     ("Java 8, Spring 5", "Java (11, Spring 6)", "Java (Spring)"),
     ("Java 8, Spring 5", "Java (8, Kafka)", ""),
+    # However a list joins its versions, each one is that skill's (Abdul's third review on #175).
+    ("Java 8, Spring 11", "Java (8 and 11)", "Java (8)"),
+    ("Java 8, Spring 11", "Java (8 & 11)", "Java (8)"),
+    ("Java 8, Spring 11", "Java (8 or 11)", "Java (8)"),
+    ("Java 8, Spring 11", "Java (8/11)", "Java (8)"),
+    ("Java 8, Spring 11", "Java (8 / 11)", "Java (8)"),
+    ("Java 8, Spring 11", "Java 8 and 11", "Java 8"),
+    ("Java 8, Spring 11", "Java 8 & 11", "Java 8"),
+    ("Java 8, Spring 11", "Java (11 and 8)", "Java (8)"),
+    ("Java 8, Spring 11", "Java (11 & 17)", "Java"),
+    ("Java 8 and 11", "Java (8 and 11)", "Java (8 and 11)"),
+    ("Java 8 & 11", "Java 8 and 11", "Java 8 and 11"),
+    ("Java 8, 11 and 17", "Java (8, 11 and 21)", "Java (8, 11)"),
+    ("SQL Server 2019, Java 2022", "SQL Server (2019 and 2022)", "SQL Server (2019)"),
+    ("SQL Server 2019 and 2022", "SQL Server (2019 & 2022)", "SQL Server (2019 & 2022)"),
+    # A version after a describing word, or with no skill before it, names nothing.
+    ("Java 8, Spring 11", "Java with 11", "Java with"),
+    ("Java 8, Spring 11", "11", ""),
 ])
 def test_a_version_counts_only_where_the_resume_prints_it_after_that_skill(resume, item, now):
     assert competency_gate.checked_item(item, competency_gate._plain(resume)) == now
+
+
+def test_a_list_split_at_its_commas_keeps_its_versions_with_their_skill():
+    """"Java 8, 11, 17" is split into items at its commas; "11" and "17" alone matched any 11 or 17 in the résumé."""
+    draft = {"core_competencies": [{"label": "Languages", "text": "Java 8, 11, 17, Spring 11"}]}
+    draft, changes = competency_gate.checked_competencies(draft, "Java 8, Spring 11, Kafka 17")
+    assert draft["core_competencies"][0]["text"] == "Java 8, Spring 11"
+    assert changes == [{"item": "Java 8, 11, 17", "now": "Java 8"}]
+
+
+@pytest.mark.parametrize("resume,text,now", [
+    ("Java 8, Spring 11", "Java (8 and 11)", "Java (8)"),
+    ("Java 8, Spring 11", "Java (8 & 11)", "Java (8)"),
+    ("Java 8, Spring 11", "Java (8, 11)", "Java (8)"),
+    ("Java 8, Spring 11", "Java (8/11)", "Java (8)"),
+    ("Java 8 and 11", "Java (8 and 11)", "Java (8 and 11)"),
+    ("SQL Server 2019, Java 2022", "SQL Server (2019 and 2022)", "SQL Server (2019)"),
+])
+def test_abduls_cases_through_the_whole_check(resume, text, now):
+    """Abdul's third review on #175, as he reproduced it: through `checked_competencies`, with the change reported."""
+    draft = {"core_competencies": [{"label": "Languages", "text": text}]}
+    draft, changes = competency_gate.checked_competencies(draft, resume)
+    assert draft["core_competencies"][0]["text"] == now
+    assert changes == ([] if now == text else [{"item": text, "now": now}])
