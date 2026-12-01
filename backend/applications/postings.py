@@ -23,6 +23,7 @@ logger = logging.getLogger(__name__)
 
 ADDED_SOURCES = ("manual", "extension")
 LEGACY = "legacy"
+WORK_MODES = ("remote", "hybrid", "onsite")
 MAX_URL = 2048
 
 
@@ -45,6 +46,8 @@ class PostingJob:
     salary_period: str | None = None
     work_mode: str | None = None
     requisition_id: str | None = None
+    # The employer's logo its page showed (`extension`, 2026-11-28): an http(s) link, else None.
+    logo_url: str | None = None
 
 
 EMPTY = PostingJob()
@@ -94,9 +97,14 @@ def read_content(source: str, content) -> PostingJob:
         reader = _provider_reader(source)
         if reader is not None:
             fields = reader.read(content or {})
+            # How the source says the job is done (`JobFields.work_mode`), else its own remote mark: stated, never guessed.
+            mode = (fields.work_mode or "").lower() or ("remote" if fields.is_remote else "")
+            if not mode and re.search(r"\bhybrid\b", fields.location or "", re.IGNORECASE):
+                mode = "hybrid"
             return PostingJob(title=fields.title, company=fields.company, description=fields.description,
                               url=fields.apply_url, location=fields.location, posted_at=fields.posted_at,
-                              employment_type=fields.employment_type, source=source)
+                              employment_type=fields.employment_type, source=source,
+                              work_mode=mode if mode in WORK_MODES else None)
     found = content if isinstance(content, dict) else {}
     description = plain_text(found.get("description")) if source == "extension" else _text(found.get("description"))
     period, mode = _text(found.get("salary_period")), _text(found.get("work_mode"))
@@ -108,8 +116,9 @@ def read_content(source: str, content) -> PostingJob:
                       salary_min=_amount(found.get("salary_min")), salary_max=_amount(found.get("salary_max")),
                       salary_currency=currency if re.fullmatch(r"[A-Z]{3}", currency) else None,
                       salary_period=period if period in PAY_PERIODS else None,
-                      work_mode=mode if mode in ("remote", "hybrid", "onsite") else None,
-                      requisition_id=_text(found.get("requisition_id"))[:60] or None)
+                      work_mode=mode if mode in WORK_MODES else None,
+                      requisition_id=_text(found.get("requisition_id"))[:60] or None,
+                      logo_url=safe_url(found.get("logo_url")))
 
 
 PAY_PERIODS = {"hour": "an hour", "day": "a day", "week": "a week", "month": "a month", "year": "a year"}
