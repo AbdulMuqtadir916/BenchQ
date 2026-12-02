@@ -3,6 +3,8 @@ import { AppShell } from "@/components/layout/app-shell";
 import { PlatformGate } from "@/components/routes/platform-gate";
 import { enforcePlatform } from "@/lib/server/principal";
 import { SupportDialogHost } from "@/features/admin/support-dialog";
+import { AssistantProvider } from "@/features/admin/assistant/assistant-context";
+import { AskAiButton, AssistantPanel } from "@/features/admin/assistant/assistant-panel";
 
 /**
  * docs/07 §2.3 / P2: the platform tier. PLATFORM_ADMIN only; the same frosted shell with the admin nav.
@@ -12,10 +14,13 @@ export default async function AdminLayout({ children }: { children: ReactNode })
   await enforcePlatform();
   return (
     <PlatformGate>
-      <AppShell variant="admin">
-        {children}
-        <SupportDialogHost />
-      </AppShell>
+      {/* The Ask AI chat lives here, so it survives moving between admin pages (docs/04 §14.9c). */}
+      <AssistantProvider>
+        <AppShell variant="admin" topbarActions={<AskAiButton />} aside={<AssistantPanel />}>
+          {children}
+          <SupportDialogHost />
+        </AppShell>
+      </AssistantProvider>
     </PlatformGate>
   );
 }

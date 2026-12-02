@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { AiSetup } from "@/lib/schemas/ai-presets";
+import type { AiPresetHistoryEntry, AiPresetVersion, AiSetup } from "@/lib/schemas/ai-presets";
 
 const VersionDto = z.object({
   version: z.number().int(),
@@ -44,8 +44,19 @@ export const AiSetupDto = z.object({
   })),
 });
 
+/** GET /presets/{id}/versions: every version, newest first, in the shape `current` has. */
+export const AiPresetVersionsDto = z.object({ versions: z.array(VersionDto.extend({ used: z.boolean() })) });
+
 export const AvailableModelsDto = z.array(z.object({ id: z.string(), name: z.string() }));
 export const TestRunDto = z.object({ output: z.unknown() });
+
+export function toAiPresetVersion(dto: z.infer<typeof VersionDto>): AiPresetVersion {
+  return { version: dto.version, modelId: dto.model_id, effort: dto.effort, prompts: dto.prompts, createdAt: dto.created_at };
+}
+
+export function toAiPresetHistoryEntry(dto: z.infer<typeof AiPresetVersionsDto>["versions"][number]): AiPresetHistoryEntry {
+  return { ...toAiPresetVersion(dto), isUsed: dto.used };
+}
 
 export function toAiSetup(dto: z.infer<typeof AiSetupDto>): AiSetup {
   return {
@@ -74,13 +85,7 @@ export function toAiSetup(dto: z.infer<typeof AiSetupDto>): AiSetup {
         notes: preset.notes,
         isActive: preset.is_active,
         archivedAt: preset.archived_at,
-        current: {
-          version: preset.current.version,
-          modelId: preset.current.model_id,
-          effort: preset.current.effort,
-          prompts: preset.current.prompts,
-          createdAt: preset.current.created_at,
-        },
+        current: toAiPresetVersion(preset.current),
       })),
     })),
   };

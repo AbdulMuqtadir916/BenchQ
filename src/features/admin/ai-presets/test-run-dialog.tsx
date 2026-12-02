@@ -16,6 +16,9 @@ const FIELDS: Record<string, SampleField[]> = {
   email_classification: [{ name: "subject", label: "Sample subject" }, { name: "body", label: "Sample email", isLong: true }],
 };
 
+/** Whether a use case has a test run here; the admin assistant is tried in the Ask AI panel. */
+export const hasTestRun = (useCaseKey: string) => useCaseKey in FIELDS;
+
 /** A preset on a pasted sample (08 Q7): no firm data, nothing saved, the cost logged as a platform test. */
 export function TestRunDialog({ useCase, preset, onClose }: { useCase: AiUseCase; preset: AiPreset; onClose: () => void }) {
   const run = useAiTestRun(preset.id);

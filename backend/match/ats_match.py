@@ -19,12 +19,13 @@ once. Its imports are plain-code modules with no imports beyond each other, the 
 clean-up, so the whole closure can be copied to another project file by file.
 """
 import re
+from functools import lru_cache
 from datetime import date
 from types import SimpleNamespace
 
 from backend.match import ats_match_terms as terms
 from backend.analyzer.job_requirements import clean_job_text
-from backend.match.keyword_match import OTHER_KEYWORD, SOFT_SKILL, skills_in
+from backend.match.keyword_match import SOFT_SKILL, skills_in
 from backend.match.match_words import DEGREE_LEVELS, _contains, _credit, _degree_levels_in, folded_words
 from backend.match import clearance, seniority, work_auth
 from backend.match.job_quality import is_junk_poster, other_role, outside_country
@@ -36,7 +37,10 @@ from backend.match.title_fit import (EXPERIENCE_GAP_SHARE, EXPERIENCE_GAP_YEARS,
 
 # The lab's v18 ("match-1.6-lab", 2026-11-13) with BenchQ's changes (backend/UPSTREAM.md). A stored score
 # whose version differs is worked out again (decided 2026-11-14, Q49). benchq.2 (2026-11-16): Q58, Q59, Q61.
-VERSION = "match-1.6+benchq.2"
+# benchq.3 (match-1.7, 2026-11-25): measured against AI judges on 51 real jobs (rank agreement 0.35 -> 0.69):
+# the dictionary's tags count, eligibility and country fixes, enrollment cap, years shortfall, title Jaccard, soft
+# skills only and in context, thin evidence, softer main-skill scaling.
+VERSION = "match-1.7+benchq.3"
 # What each part is worth when the posting states all of them; a part it does not state is left out.
 WEIGHTS = {"hard_skills": 35, "title": 20, "requirement_lines": 10, "experience": 10, "seniority": 5,
            "education": 5, "certifications": 5, "soft_skills": 5, "industry": 5}
@@ -47,8 +51,10 @@ LISTED_CREDIT = 0.4                 # a technology only the skills list names (A
 REQUIRED_LINE_WEIGHT, PREFERRED_LINE_WEIGHT = 2, 1
 NICE_TO_HAVE_WEIGHT = 0.5           # a technology only a preferred line names, against 1 for a required sentence
 # How much of the total is kept by the share of the job's main skills the résumé has used (the rubric scorer's steps).
-KEPT_BY_MAIN_SKILLS = ((0.25, 0.4), (0.5, 0.6), (0.75, 0.85), (1.01, 1.0))
+KEPT_BY_MAIN_SKILLS = ((0.25, 0.6), (0.5, 0.75), (0.75, 0.9), (1.01, 1.0))   # match-1.7: was 0.4, 0.6, 0.85
+THIN_WEIGHT, THIN_PRIOR = 2, 0.6       # match-1.7: thin evidence, see _hard_skills
 CAP = 40                            # the most a job scores when a cap applies: under the page's low-score line
+YEARS_SHORT_KEPT = 0.7              # match-1.7: the share kept when the résumé holds under half the years asked
 SLIGHTLY_UNDER = 0.8                # years held at least this share of the years asked: "slightly below"
 FAR_OVER_QUALIFIED = 2.0            # held more than this many times the years asked, when 3+ are asked
 MOST_LISTED = 12
@@ -86,7 +92,16 @@ def languages_needed(title: str, description: str) -> set:
     return found
 # Years asked without the word "experience": "2+ years building production software", "5 years designing APIs".
 _YEARS_DOING = re.compile(r"(\d{1,2})\s*(?:(?:-|–|—|to)\s*\d{1,2}\s*)?\+?\s*(?:years|yrs)\s+(?:of\s+)?(?:building|developing|designing|writing|"
-                          r"delivering|working|leading|managing|hands-on|in\s+(?:a|an|the)\b)", re.I)
+                          r"delivering|working|leading|managing|hands-on|in\s+(?:a|an|the)\b"
+                          # match-1.7: "typically 2–5 years of relevant work", "3 years of professional work".
+                          r"|(?:relevant|professional|industry|related|practical)\s+(?:work|engineering|software))", re.I)
+# match-1.7 (2026-11-25): a job for enrolled students. A bench consultant has graduated and works, so a role that
+# requires current enrollment is held at CAP (the judges put such jobs at 20-25; Match gave them 65-76). "Intern" in
+# the title alone is not enough: some internships take graduates (the judges put those at 55-61).
+_ENROLLED = re.compile(r"\b(?:currently|actively)\s+(?:enrolled|pursuing)\b|\benrolled\s+(?:full[- ]time\s+)?in\s+(?:an?\s+)?"
+                       r"(?:accredited\s+)?(?:college|university|degree|bachelor|master|ph\.?d)|\breturning\s+to\s+(?:school|"
+                       r"university|your\s+studies)\b|\bmust\s+be\s+(?:a\s+)?(?:current\s+)?student\b|\bpenultimate\b"
+                       r"|\bfinal[- ]year\s+(?:student|undergraduate)", re.I)
 # A degree line that accepts experience instead: no knockout.
 _OR_EQUIVALENT = re.compile(r"(?:or|/)\s*(?:an?\s+)?(?:equivalent|relevant|comparable|related)\b", re.I)
 MASTERS_LEVEL = 3                   # DEGREE_LEVELS' position of a Master's; only this level or above knocks out
@@ -152,6 +167,10 @@ def _hard_skills(facts: terms.ResumeFacts, weights: dict, groups: list) -> dict:
             held[name] = max(held.get(name, 0.0), best)
     total = sum(weights.values())
     share = sum(weights[name] * credit for name, credit in held.items()) / total
+    # match-1.7: a posting whose technologies were barely recognised says little; a high share is pulled down toward
+    # THIN_PRIOR as if THIN_WEIGHT more technologies of unknown fit were asked (1 of 1 recognised read as certain: 96).
+    # Only ever down: a résumé with none of them earns nothing from it.
+    share = min(share, (len(weights) * share + THIN_WEIGHT * THIN_PRIOR) / (len(weights) + THIN_WEIGHT))
     heaviest_first = sorted(weights, key=lambda n: (-weights[n], n))
     used = [n for n in heaviest_first if held.get(n) == 1.0]
     listed = [n for n in heaviest_first if 0 < held.get(n, 0) < 1.0]
@@ -161,10 +180,30 @@ def _hard_skills(facts: terms.ResumeFacts, weights: dict, groups: list) -> dict:
     return {"share": share, "detail": detail, "used": used, "listed": listed, "missing": missing}
 
 
+# Level, place and contract words: not what a title says the job is (the title's Jaccard leaves them out).
+_TITLE_NOISE = frozenset("senior sr junior jr lead principal staff remote hybrid onsite us usa contract i ii iii iv".split())
+
+
+def _title_words(text: str) -> set:
+    return {w for w in folded_words(text) if w not in _TITLE_NOISE and not w.isdigit()}
+
+
+def _jaccard(a: set, b: set) -> float:
+    """|A ∩ B| / |A ∪ B|."""
+    return len(a & b) / len(a | b) if a | b else 0.0
+
+
 def _title(facts: terms.ResumeFacts, title: str, wanted: list) -> dict:
+    """The title's share: half `title_fit` (does the job's title contain a wanted title?), half the Jaccard of their
+    words (match-1.7, 2026-11-25), so a title whose own subject adds words the wanted title lacks ("... (Sitefinity
+    CMS)", "... & Martech") no longer scores 100%. `fit`, which the caps read, stays `title_fit` alone."""
     fits = [(title_fit(title, t), t) for t in wanted if t]
     fit, best = max(fits, default=(0.0, ""))
-    return {"share": fit, "detail": f"'{title}' fits '{best}' {fit:.0%}" if best else "no title to compare",
+    if best:
+        jac = max(_jaccard(_title_words(title), _title_words(t)) for t in wanted if t)
+        return {"share": (fit + jac) / 2, "detail": f"'{title}' fits '{best}' {fit:.0%} (word overlap {jac:.0%})",
+                "fit": fit}
+    return {"share": fit, "detail": "no title to compare",
             "fit": fit}
 
 
@@ -332,11 +371,28 @@ def eligibility_flags(title: str, description: str, candidate: dict, location: s
     return flags
 
 
+# A soft-skill word used about software, not people (match-1.7): "secure, consistent API communication" is not the
+# communication skill, and "leadership election" or "team-based access" are not leadership or teamwork.
+_TECHNICAL_USE = re.compile(
+    r"\b(?:api|apis|service|services|inter-service|microservice|network|socket|client|server|system|systems|async"
+    r"|asynchronous|secure|consistent|protocol|message|messaging|component|process|device|serial|rpc|grpc|http)"
+    r"(?:\s*[-/,]\s*\w+)?\s+communications?\b|\bcommunications?\s+(?:protocols?|layers?|channels?|bus|stack|libraries?)\b"
+    r"|\bleader(?:ship)?\s+election\b", re.I)
+
+
+@lru_cache(maxsize=512)
+def _soft_mentions(resume_text: str) -> dict:
+    """The résumé's keywords with technical uses of soft-skill words taken out."""
+    return skills_in(_TECHNICAL_USE.sub(" ", resume_text))
+
+
 def _soft_skills(facts: terms.ResumeFacts, posting: str) -> dict:
-    wanted = {n: m for n, m in skills_in(posting).items() if m["type"] in (SOFT_SKILL, OTHER_KEYWORD)}
+    # match-1.7: real soft skills only; the dictionary's "other" keywords ("data pipelines", "monitoring", "IAM")
+    # are not soft skills and were half of this part.
+    wanted = {n: m for n, m in skills_in(posting).items() if m["type"] == SOFT_SKILL}
     if not wanted:
         return {"share": None, "detail": "the posting names no soft skill", "found": [], "missing": []}
-    shown = facts.mentions
+    shown = _soft_mentions(facts.text)
     credits = {m["as_written"]: _credit(m["count"], shown.get(n, {}).get("count", 0)) for n, m in wanted.items()}
     found = [n for n, c in credits.items() if c > 0]
     missing = [n for n, c in credits.items() if c == 0]
@@ -427,11 +483,17 @@ def ats_match(resume, job: dict, wanted_titles=(), years_held: float | None = No
     for language in sorted(languages_needed(title, description)):
         if not any(language in s for s in spoken):
             caps.append(f"requires {language.title()}; the résumé lists no {language.title()}")
+    if any(_ENROLLED.search(text) for text, preferred in lines if not preferred):
+        caps.append("a role for enrolled students")
     if is_junk_poster(company):
         caps.append(f"{company} posts bait or duplicate listings, not jobs")
     flags = eligibility_flags(title, description, candidate or {}, str(job.get("location") or ""))
     caps += [flag["detail"] for flag in flags if flag["capped"]]
-    scaled = summed * kept
+    # match-1.7: holding under half the years a job asks (2+) keeps YEARS_SHORT_KEPT of the total. Before, it only
+    # cost the years part's ~10 points, so a 0-year candidate scored 74 for a job asking 2+ (the judges: 44).
+    asked, held = parts["experience"]["asked"], parts["experience"]["held"]
+    years_kept = YEARS_SHORT_KEPT if asked and asked >= 2 and held is not None and held < asked / 2 else 1.0
+    scaled = summed * kept * years_kept
     score = min(scaled, CAP) if caps else scaled
 
     hard = parts["hard_skills"]

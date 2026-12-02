@@ -67,6 +67,19 @@ def test_freehire_read_refuses_a_link_that_is_not_http_and_marks_a_closed_job():
     assert fields.apply_url is None and fields.is_closed
 
 
+REDIRECT = "https://freehire.me/api/v1/go/java-developer-example-corp-1a2b?src=api"
+
+
+def test_freehire_read_falls_back_to_its_redirect_when_the_employer_link_is_empty():
+    # freehire.me's search leaves `url` empty wherever it sets `apply_url` (its openapi.yaml, Job).
+    assert Freehire().read({**MADE_UP_JOB, "url": "", "apply_url": REDIRECT}).apply_url == REDIRECT
+
+
+def test_freehire_read_keeps_the_employer_link_over_the_redirect_and_refuses_a_bad_redirect():
+    assert Freehire().read({**MADE_UP_JOB, "apply_url": REDIRECT}).apply_url == "https://jobs.example.test/apply/1"
+    assert Freehire().read({**MADE_UP_JOB, "url": "", "apply_url": "javascript:alert(1)"}).apply_url is None
+
+
 # ── the outbound call ────────────────────────────────────────────────────────
 
 def test_a_5xx_is_retried_once_then_succeeds(monkeypatch, no_wait):

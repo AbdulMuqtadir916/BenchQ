@@ -37,7 +37,7 @@ def test_a_classifier_that_isnt_set_up_sent_nothing_and_costs_nothing(test_db, p
     _, _, message_id = pipeline
     from types import SimpleNamespace
     monkeypatch.setattr(worker, "ai_config", lambda *a, **kw: SimpleNamespace(
-        provider="openrouter", model="", api_key="", prompts={}, preset_id=None, preset_version=None))
+        provider="openrouter", model="", api_key="", prompts={}, preset_id=None, preset_version=None, preset_version_id=None))
     assert not worker.process_one(message_id)                # refused before any claim or provider call
     assert test_db.query(LlmCallLog).filter_by(purpose="email_classification").count() == 0
     test_db.expire_all()

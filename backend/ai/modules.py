@@ -2,6 +2,7 @@
 The output formats the code parses are not here: they stay in code beside their parsers (08 Q2, Q12)."""
 from dataclasses import dataclass, field
 
+from backend.assistant.prompts import DEFAULT_SYSTEM as ASSISTANT_SYSTEM, TODAY
 from backend.candidates.parse_defaults import DEFAULT_PROMPT, DEFAULT_SYSTEM_PROMPT
 from backend.inbox.decider_request import DEFAULT_QUESTION, DEFAULT_STATE, request_problems, shown_prompts
 from backend.job_search.search_titles import DEFAULT_MODEL as TITLES_MODEL, DEFAULT_PROMPT as TITLES_PROMPT, ROLE
@@ -43,6 +44,10 @@ PRESET_MODULES: dict[str, PresetModule] = {
         "email_classification", "Email classification", DECIDER_MODEL,
         {"state": DEFAULT_STATE, "question": DEFAULT_QUESTION}, {"state": "State", "question": "Question"},
         {"state": ("{subject}", "{body}")}, takes_effort=False, request="decision"),
+    # The admin chat (docs/02 §3.6): its model answers from read-only tools; {today} is the IST date.
+    "admin_assistant": PresetModule(
+        "admin_assistant", "Admin assistant", PARSER_MODEL, {"system": ASSISTANT_SYSTEM}, {"system": "System prompt"},
+        {"system": (TODAY,)}),
 }
 
 

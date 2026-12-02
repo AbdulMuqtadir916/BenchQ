@@ -10,6 +10,7 @@ import { formatRelative } from "@/lib/format/timezone";
 import { useHref } from "@/lib/routes/use-href";
 import { cn } from "@/lib/cn";
 import { Tag } from "@/components/ui/tag";
+import { MatchScore } from "@/components/app/match-score";
 
 export interface TreeLabels {
   job: (jobId: string) => { company: string; title: string } | null;
@@ -61,6 +62,7 @@ function VersionRow({ version, label, labels, extra }: { version: TreeVersion; l
         <span className="truncate text-caption text-[var(--color-text-2)]">{[by ? `by ${by}` : null, formatRelative(version.createdAt)].filter(Boolean).join(" · ")}</span>
         <span className="sr-only">{versionName(label, version.number)}</span>
       </Link>
+      {version.matchScore !== null ? <MatchScore score={version.matchScore} className="shrink-0" /> : null}
       <Link href={toHref("resumes.studio", { id: version.id }, { mode: "view" })} aria-label={`View ${versionName(label, version.number)}`}
         className="bq-secondary inline-flex h-7 shrink-0 items-center gap-1 rounded-[var(--radius-md)] px-2 text-caption">
         <Eye size={12} aria-hidden />View
@@ -78,12 +80,14 @@ function TailoredRow({ item, labels, actions, candidateId }: { item: TreeTailore
   const [isOpen, setOpen] = useState(false);
   const job = tailoredName(labels.candidate(candidateId)?.name, labels.job(item.jobId));
   const bodyId = `tailored-${item.resume.id}`;
+  const latest = item.versions[0];
   return (
     <li>
       <Disclosure isOpen={isOpen} onToggle={() => setOpen(!isOpen)} controls={bodyId}>
         <FileCheck2 size={14} aria-hidden className="shrink-0 text-[var(--color-info-fg)]" />
         <span className="min-w-0 flex-1 truncate text-sm text-[var(--color-text)]">{job}</span>
-        <span className="tabular shrink-0 text-caption text-[var(--color-text-2)]">v{item.versions[0]?.number ?? 1}</span>
+        {latest?.matchScore != null ? <MatchScore score={latest.matchScore} className="shrink-0" /> : null}
+        <span className="tabular shrink-0 text-caption text-[var(--color-text-2)]">v{latest?.number ?? 1}</span>
       </Disclosure>
       {isOpen ? (
         <ul id={bodyId} className="ml-6 border-l border-[var(--color-border)] pl-2">

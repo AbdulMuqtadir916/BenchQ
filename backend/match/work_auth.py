@@ -28,7 +28,10 @@ CITIZENS_ONLY = re.compile(
     r"\b(u\.?s\.?|united states)\s+citizenship\b[^.\n]{0,100}\b(is|are)\s+required|"
     r"(active|current)\s+(secret|top secret|ts/sci|security)\s+clearance|security\s+clearance\s+(is\s+)?required", re.I)
 GREEN_CARD_ONLY = re.compile(
-    r"(green\s*card|gc)\s+(holders?\s+)?(only|required)|(usc|us\s+citizens?)\s*(/|or|and)\s*(gc|green\s*card)\s+only", re.I)
+    r"(green\s*card|gc)\s+(holders?\s+)?(only|required)|(usc|us\s+citizens?)\s*(/|or|and)\s*(gc|green\s*card)\s+only"
+    # match-1.7 (2026-11-25): "US Citizen or Green Card holder (required)", "USC/GC holders required".
+    r"|(usc|u\.?s\.?\s+citizens?|united\s+states\s+citizens?)\s*(/|or|and|&)\s*(gc|green\s*card)(\s+holders?)?\s*"
+    r"[(\[]?\s*(only|required|is\s+required|are\s+required|mandatory)", re.I)
 NO_C2C = re.compile(r"(?:no|not\s+open\s+to|not\s+accepting|cannot\s+accept|will\s+not\s+accept)\s+(c2c|corp[\s-]*to[\s-]*corp|third[\s-]*part(y|ies)|1099)|\bw-?2\s+(?:contract\s+|position\s+|role\s+|employment\s+|candidates?\s+)?only\b|\bonly\s+(?:on\s+)?w-?2\b", re.I)
 # "H-1B transfer candidates are encouraged", "H1B transfers welcome": no new petition, but a transfer is taken.
 TRANSFER_WELCOME = re.compile(r"h-?1b\s+transfers?\s+(?:candidates\s+)?(?:are\s+|is\s+)?(?:welcome|encouraged|accepted|considered|ok|okay|fine)"

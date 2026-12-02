@@ -7,6 +7,7 @@ import uuid
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
+from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session as DbSession
 
@@ -68,6 +69,11 @@ class ForceBody(BaseModel):
     force: bool = False
 
 
+class UseVersionBody(BaseModel):
+    version: int = Field(ge=1)
+    force: bool = False
+
+
 class LimitsBody(BaseModel):
     resume_tailor: int = Field(ge=1, le=MOST_LIMIT)
     resume_parse: int = Field(ge=1, le=MOST_LIMIT)
@@ -108,7 +114,7 @@ def _version_json(module: PresetModule, version: AiPresetVersion) -> dict:
 
 
 def _preset_json(db: DbSession, preset: AiPreset) -> dict:
-    version = store.latest_version(db, preset.id)
+    version = store.version_in_use(db, preset)
     return {"id": str(preset.id), "module": preset.module, "name": preset.name, "notes": preset.notes or "",
             "is_active": preset.is_active, "archived_at": preset.archived_at.isoformat() if preset.archived_at else None,
             "current": _version_json(PRESET_MODULES[preset.module], version)}
@@ -117,7 +123,7 @@ def _preset_json(db: DbSession, preset: AiPreset) -> dict:
 def _overview(db: DbSession) -> dict:
     row = store.provider_row(db)
     models = db.query(AiModel).order_by(AiModel.label).all()
-    in_use = {version.model_id for version in (store.latest_version(db, preset.id) for preset in
+    in_use = {version.model_id for version in (store.version_in_use(db, preset) for preset in
                                                db.query(AiPreset).filter(AiPreset.is_active.is_(True))) if version}
     presets = db.query(AiPreset).order_by(AiPreset.created_at, AiPreset.name).all()
     return {
@@ -217,6 +223,26 @@ def _key_or_refuse(db: DbSession) -> str:
 @router.get("", summary="The AI setup: provider, models, limits and each use case's presets")
 def get_setup(db: DbSession = Depends(get_db)):
     return _overview(db)
+
+
+@router.get("/presets/{preset_id}/versions", summary="A preset's versions, newest first (its history)")
+def preset_versions(preset_id: uuid.UUID, db: DbSession = Depends(get_db)):
+    """Every version a preset has, newest first, in the shape `current` has, and whether a run used it (`used`; a preset
+    test isn't a run): deleting a used version leaves its runs without a version. Choosing one makes it the version in
+    use (use-version)."""
+    preset = _preset(db, preset_id)
+    module = _module(preset.module)
+    rows = (db.query(AiPresetVersion).filter(AiPresetVersion.preset_id == preset.id)
+            .order_by(AiPresetVersion.version.desc()).all())
+    used = _used_versions(db, preset.id)
+    return {"versions": [{**_version_json(module, row), "used": row.version in used} for row in rows]}
+
+
+def _used_versions(db: DbSession, preset_id) -> set[int]:
+    """The versions a run used: a call in the log under this preset that isn't a preset test."""
+    return {row[0] for row in db.execute(text(
+        "SELECT DISTINCT preset_version FROM llm_call_log WHERE preset_id = :preset AND preset_version IS NOT NULL "
+        "AND purpose NOT LIKE 'preset_test:%'"), {"preset": preset_id})}
 
 
 @router.get("/available-models", summary="OpenRouter's live model list, to approve from")
@@ -334,7 +360,7 @@ async def edit_preset(preset_id: uuid.UUID, body: PresetPatch, principal: Princi
         if preset.archived_at is not None:
             raise HTTPException(status_code=409, detail="This preset is archived.")
         module = _module(preset.module)
-        current = store.latest_version(db, preset.id)
+        current = store.version_in_use(db, preset)
         model = body.model_id if body.model_id is not None else current.model_id
         effort = body.effort if body.effort is not None else (current.effort or "")
         stored = editable_prompts(module, current.prompts or {})
@@ -344,13 +370,12 @@ async def edit_preset(preset_id: uuid.UUID, body: PresetPatch, principal: Princi
         needs_check = preset.is_active and ((model, effort) != (current.model_id, current.effort or "")
                                             or (module.request == "decision" and prompts != stored))
         key = _key_or_refuse(db) if needs_check else ""
-        version_number = current.version
-        was_active = preset.is_active
+        # The version it was built on, by its id: a number can be another version's after a delete renumbers them.
+        was_active, based_on = preset.is_active, current.id
         db.commit()
-        return module, model, effort, prompts, changed, needs_check, key, version_number, was_active
+        return module, model, effort, prompts, changed, needs_check, key, was_active, based_on
 
-    module, model, effort, prompts, changed, needs_check, key, version_number, was_active = \
-        await asyncio.to_thread(prepare)
+    module, model, effort, prompts, changed, needs_check, key, was_active, based_on = await asyncio.to_thread(prepare)
     if needs_check:
         await _check_all(key, [(module, model, effort, prompts)], body.force)
 
@@ -358,6 +383,9 @@ async def edit_preset(preset_id: uuid.UUID, body: PresetPatch, principal: Princi
         preset = _locked_preset(db, preset_id)
         if preset.is_active != was_active:     # made active meanwhile: this change wasn't checked as a live one
             raise HTTPException(status_code=409, detail="This preset was just made active. Reload and try again.")
+        if store.version_in_use(db, preset).id != based_on:   # another version is in use: this edit was built on the old one
+            raise HTTPException(status_code=409, detail="This preset just changed. Reload and try again.")
+        version_number = store.latest_version(db, preset.id).version       # read under the lock: the new one is next
         if body.name is not None:
             preset.name = body.name.strip()
         if body.notes is not None:
@@ -365,6 +393,7 @@ async def edit_preset(preset_id: uuid.UUID, body: PresetPatch, principal: Princi
         if changed:
             db.add(AiPresetVersion(preset_id=preset.id, version=version_number + 1, model_id=model, effort=effort,
                                    prompts=prompts, created_by_id=principal.user_id))
+            preset.current_version = version_number + 1
         try:
             db.flush()
         except IntegrityError:
@@ -378,6 +407,96 @@ async def edit_preset(preset_id: uuid.UUID, body: PresetPatch, principal: Princi
     return await asyncio.to_thread(write)
 
 
+@router.post("/presets/{preset_id}/use-version", summary="Make one of a preset's versions the one in use; none is saved")
+async def use_version(preset_id: uuid.UUID, body: UseVersionBody, principal: Principal = Depends(require("ai.manage")),
+                      db: DbSession = Depends(get_db)):
+    """Choosing v2 runs v2: no new version is saved, and the runs record v2 (Zuhair 2026-11-27). The same checks as an
+    edit: the version's model must still be approved (or be the one in use), its prompts must meet today's rules, and an
+    active preset's new model or effort is tested first."""
+    def prepare():
+        preset = _preset(db, preset_id)
+        if preset.archived_at is not None:
+            raise HTTPException(status_code=409, detail="This preset is archived.")
+        module = _module(preset.module)
+        chosen = (db.query(AiPresetVersion).filter(AiPresetVersion.preset_id == preset.id,
+                                                   AiPresetVersion.version == body.version).first())
+        if chosen is None:
+            raise HTTPException(status_code=404, detail="Version not found")
+        current = store.version_in_use(db, preset)
+        model, effort = chosen.model_id, chosen.effort or ""
+        prompts, stored = editable_prompts(module, chosen.prompts or {}), editable_prompts(module, current.prompts or {})
+        if chosen.version != current.version:
+            _check_version(db, module, model, effort, prompts, current.model_id)
+        needs_check = (chosen.version != current.version and preset.is_active
+                       and ((model, effort) != (current.model_id, current.effort or "")
+                            or (module.request == "decision" and prompts != stored)))
+        key = _key_or_refuse(db) if needs_check else ""
+        was_active, based_on, chosen_id = preset.is_active, current.id, chosen.id
+        db.commit()
+        return module, model, effort, prompts, needs_check, key, was_active, based_on, chosen_id
+
+    module, model, effort, prompts, needs_check, key, was_active, based_on, chosen_id = await asyncio.to_thread(prepare)
+    if needs_check:
+        await _check_all(key, [(module, model, effort, prompts)], body.force)
+
+    def write() -> dict:
+        preset = _locked_preset(db, preset_id)
+        # The version checked above, still numbered as chosen: a delete while the check ran renumbers the rest, and
+        # the number alone would then make another version the one in use (Abdul's review on #175).
+        still = db.get(AiPresetVersion, chosen_id)
+        if (preset.is_active != was_active or store.version_in_use(db, preset).id != based_on or still is None
+                or still.preset_id != preset.id or still.version != body.version):
+            raise HTTPException(status_code=409, detail="This preset just changed. Reload and try again.")
+        if preset.current_version != body.version:
+            preset.current_version = body.version
+            _log(db, principal, "UPDATE", "ai_preset", preset.id, preset.name,
+                 f"Switched {module.label} preset “{preset.name}” to v{body.version}")
+            db.commit()
+        return _overview(db)
+    return await asyncio.to_thread(write)
+
+
+RENUMBER_GAP = 1_000_000          # versions pass through a gap while they move down, so (preset, version) stays unique
+
+
+@router.delete("/presets/{preset_id}/versions/{version}",
+               summary="Delete a version that isn't in use; the versions after it move down a number")
+def delete_version(preset_id: uuid.UUID, version: int, principal: Principal = Depends(require("ai.manage")),
+                   db: DbSession = Depends(get_db)):
+    """Zuhair 2026-11-27: any version but the one in use can be deleted (this replaces 08 Q15 for versions). Delete v13
+    of 14 and v14 becomes v13, with every call the log recorded under it, so cost history stays matched to the setup
+    that ran. The deleted version's calls keep their cost and lose their version. Refused for a tailoring version while
+    a tailoring runs (it would record its old number after the move)."""
+    preset = _locked_preset(db, preset_id)
+    module = _module(preset.module)
+    row = (db.query(AiPresetVersion).filter(AiPresetVersion.preset_id == preset.id, AiPresetVersion.version == version)
+           .first())
+    if row is None:
+        raise HTTPException(status_code=404, detail="Version not found")
+    if version == preset.current_version:
+        raise HTTPException(status_code=409, detail="This version is in use. Choose another version first.")
+    if preset.module == "resume_tailor" and db.execute(text(
+            "SELECT 1 FROM job_runs WHERE job_type = 'resume_tailor' AND status = 'running' LIMIT 1")).first():
+        raise HTTPException(status_code=409, detail="A tailoring is running. Try again when it finishes.")
+    db.delete(row)
+    db.flush()
+    keys = {"preset": preset.id, "version": version, "gap": RENUMBER_GAP}
+    db.execute(text("UPDATE llm_call_log SET preset_version = NULL WHERE preset_id = :preset "
+                    "AND preset_version = :version"), keys)
+    db.execute(text("UPDATE ai_preset_versions SET version = version + :gap WHERE preset_id = :preset "
+                    "AND version > :version"), keys)
+    db.execute(text("UPDATE ai_preset_versions SET version = version - :gap - 1 WHERE preset_id = :preset "
+                    "AND version > :gap"), keys)
+    db.execute(text("UPDATE llm_call_log SET preset_version = preset_version - 1 WHERE preset_id = :preset "
+                    "AND preset_version > :version"), keys)
+    if preset.current_version > version:
+        preset.current_version -= 1
+    _log(db, principal, "DELETE", "ai_preset", preset.id, preset.name,
+         f"Deleted v{version} of {module.label} preset “{preset.name}”; the versions after it moved down a number")
+    db.commit()
+    return _overview(db)
+
+
 @router.post("/presets/{preset_id}/activate", summary="Make a preset active for its use case, after testing it")
 async def activate_preset(preset_id: uuid.UUID, body: ForceBody, principal: Principal = Depends(require("ai.manage")),
                           db: DbSession = Depends(get_db)):
@@ -385,13 +504,13 @@ async def activate_preset(preset_id: uuid.UUID, body: ForceBody, principal: Prin
         preset = _preset(db, preset_id)
         if preset.archived_at is not None:
             raise HTTPException(status_code=409, detail="Restore this preset before making it active.")
-        version = store.latest_version(db, preset.id)
+        version = store.version_in_use(db, preset)
         module = _module(preset.module)
         _refuse_removed_model(db, module, version.model_id)
         key = _key_or_refuse(db)
         target = (module, version.model_id, version.effort or "", dict(version.prompts or {}))
         db.commit()
-        return module, key, target, version.version
+        return module, key, target, version.id     # by its id: after a delete, its number may be another version's
 
     module, key, target, tested = await asyncio.to_thread(prepare)
     await _check_all(key, [target], body.force)
@@ -401,7 +520,7 @@ async def activate_preset(preset_id: uuid.UUID, body: ForceBody, principal: Prin
         if preset.archived_at is not None:
             raise HTTPException(status_code=409, detail="This preset was archived meanwhile.")
         # Only the version that was tested goes live: an edit saved while OpenRouter answered is refused here.
-        if store.latest_version(db, preset.id).version != tested:
+        if store.version_in_use(db, preset).id != tested:
             raise HTTPException(status_code=409, detail="This preset was edited while it was being tested. "
                                                         "Test it again to make it active.")
         _refuse_removed_model(db, module, target[1])     # it may have been removed while OpenRouter answered
@@ -445,12 +564,12 @@ async def test_preset(preset_id: uuid.UUID, body: SampleBody, principal: Princip
                       db: DbSession = Depends(get_db)):
     def prepare() -> AiConfig:
         preset = _preset(db, preset_id)
-        version = store.latest_version(db, preset.id)
+        version = store.version_in_use(db, preset)
         row = store.provider_row(db)
         key = _key_or_refuse(db)
         cfg = AiConfig(module=preset.module, provider=row.provider, model=version.model_id, api_key=key,
                        effort=version.effort or "", prompts=dict(version.prompts or {}), preset_id=preset.id,
-                       preset_version=version.version)
+                       preset_version=version.version, preset_version_id=version.id)
         db.commit()
         return cfg
 

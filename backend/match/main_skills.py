@@ -10,7 +10,7 @@ import re
 from collections import Counter
 from functools import lru_cache
 
-from backend.match.keyword_match import HARD_SKILL, _lookup, skills_in
+from backend.match.keyword_match import HARD_SKILL, _lookup, mentions_in, skills_in
 
 TITLE_WEIGHT, SENTENCE_WEIGHT, YEARS_WEIGHT = 5, 1, 3
 USED_ENOUGH = 0.5
@@ -43,30 +43,42 @@ OR_LIST = re.compile(rf"(?:{_LIST_ITEM}\s*,\s*)*{_LIST_ITEM},?\s+(?:and/)?or\s+{
 _HAS_OR = re.compile(r"\s(?:and/)?or\s", re.I)
 
 
-def technologies(text: str) -> set:
+def technologies(text: str, *, any_tag: bool = False) -> set:
     """The dictionary's technologies (hard skills) the text names, by standard name.
 
-    Only the dictionary's hand-written names count (they carry a capital: "Java", "SAP", "Large Language Models").
-    Its Stack Overflow tags are lower case and many are everyday words ("del", "calc", "oop"); a tag that extends a
-    hand-written name counts as that name ("java-server" and "java-8" are Java), and any other tag is left out.
+    The dictionary's hand-written names always count (they carry a capital: "Java", "SAP", "Large Language Models"),
+    and a tag that extends one counts as that name ("java-server" and "java-8" are Java). Its Stack Overflow tags are
+    lower case, and many are everyday words ("del", "calc", "metadata"), so a tag counts when the text writes it as a
+    product name: with a capital ("Sitefinity", "OpenText", "CRM", "SignalR") or with a digit or symbol ("n8n",
+    "scikit-learn"), and never one of PLACE_OR_NOISE (match-1.7, 2026-11-25: Match left out 14,196 of the 14,540
+    names before, so a job's headline platform could be missing and still score 99). `any_tag`: every tag counts,
+    however written: the résumé's side, where a tag only earns credit when the job asks for the same name.
     A posting's sentences are read several times (its weights, its requirement lines, its lists of alternatives), so
     each text's answer is kept; a new set is returned each time, so a caller can change it freely.
     """
-    return set(_technologies((text or "").strip(" \t•*-–·")))     # a bullet mark is no part of a name
+    return set(_technologies((text or "").strip(" \t•*-–·"), any_tag))     # a bullet mark is no part of a name
+
+
+# Tags that a posting writes with a capital but that name a place, a person or a standard, not a technology.
+PLACE_OR_NOISE = frozenset({"nc", "nyc", "jose", "des", "iso", "linkedin-api", "ada", "arabic", "netcat", "pre"})
+_NAME_LIKE = re.compile(r"[A-Z]|[0-9#+.]|\w-\w")
 
 
 @lru_cache(maxsize=50_000)
-def _technologies(text: str) -> frozenset:
+def _technologies(text: str, any_tag: bool = False) -> frozenset:
     out = set()
-    for name, found in skills_in(text).items():
-        if found["type"] != HARD_SKILL:
+    for mention in mentions_in(text):
+        if mention["type"] != HARD_SKILL:
             continue
+        name = mention["standard"]
         if name != name.lower():
             out.add(name)
             continue
         entry = _lookup([name.split("-")[0]]) if "-" in name else None
         if entry and entry[0] != entry[0].lower():
             out.add(entry[0])
+        elif name not in PLACE_OR_NOISE and (any_tag or _NAME_LIKE.search(mention["as_written"])):
+            out.add(name)
     return frozenset(out)
 
 
@@ -76,7 +88,7 @@ def used_in_roles(resume: dict) -> frozenset:
     text = "\n".join(" ".join([str(e.get("title") or e.get("name") or ""), str(e.get("description") or ""),
                                str(e.get("technologies") or ""), *map(str, e.get("bullets") or [])])
                      for e in entries if isinstance(e, dict))
-    used = technologies(text)
+    used = technologies(text, any_tag=True)
     return frozenset(used | {IMPLIES[name] for name in used if name in IMPLIES})
 
 

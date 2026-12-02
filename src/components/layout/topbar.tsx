@@ -8,7 +8,7 @@ import { useCommandPalette } from "@/components/command/command-palette";
 import { NotificationsMenu } from "@/components/layout/notifications-menu";
 
 /** The admin variant (docs/07 P2) has no shift clock; its bell shows only the Super Admin's own requests. */
-export function Topbar({ variant = "firm" }: { variant?: "firm" | "admin" }) {
+export function Topbar({ variant = "firm", actions }: { variant?: "firm" | "admin"; actions?: React.ReactNode }) {
   const { open } = useCommandPalette();
   return (
     <header className="bq-topbar">
@@ -21,6 +21,8 @@ export function Topbar({ variant = "firm" }: { variant?: "firm" | "admin" }) {
           <span className="hidden sm:inline">Search</span>
           <kbd className="hidden sm:inline text-mono-sm text-[var(--color-text-3)] ml-3">⌘ K</kbd>
         </button>
+        {/* Between Search and the bell: the admin's Ask AI (docs/04 §14.9c). */}
+        {actions}
         <NotificationsMenu variant={variant} />
         <ThemeToggle />
       </div>

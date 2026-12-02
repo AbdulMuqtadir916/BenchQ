@@ -13,7 +13,7 @@ describe("a job from the backend (docs/02 §6.z): what a posting knows, nothing 
     const job = toFirmJob(FirmJobDto.parse({ ...posting, candidate_ids: ["c1", "c2"] }), "firm_hts");
     expect(job).toMatchObject({
       id: posting.id, firmId: "firm_hts", title: "Java Developer", normalisedTitle: "java-developer", description: "",
-      company: { name: "Example Corp", normalisedName: "example-corp", clientType: "UNKNOWN", domain: null, h1b: null, verification: null },
+      company: { name: "Example Corp", normalisedName: "example-corp", clientType: "UNKNOWN", domain: "example.test", h1b: null, verification: null },
       city: "Austin, TX", state: null, country: "US", remoteMode: "ONSITE", employmentType: "FTE",
       rateMin: null, rateMax: null, salaryMin: null, salaryMax: null, applicantCount: null, excludesC2C: false,
       allowedWorkAuth: [], postedAt: "2026-11-10T00:00:00.000Z", applyUrl: "https://jobs.example.test/1", isActive: true,

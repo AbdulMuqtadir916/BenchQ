@@ -45,9 +45,9 @@ const PATTERNS: readonly RegExp[] = [
  */
 const ALLOWLIST: ReadonlyArray<{ file: string; expression: string; reason: string }> = [
   {
-    file: "features/admin/ai-presets/preset-dialog.tsx",
+    file: "features/admin/ai-presets/save-anyway.ts",
     expression: "error.message",
-    reason: "`edit.error`'s 409 text is tested for \"Save anyway\" to offer the unreachable-model save, not shown (its words show through errorMessage)",
+    reason: "a preset save's 409 text is tested for \"Save anyway\" to offer the unreachable-model save, not shown (its words show through errorMessage); the edit and history dialogs share it",
   },
   {
     file: "app/sign-in/page.tsx",

@@ -1,7 +1,7 @@
 """The Super Admin's AI setup (docs/integration/08-ai-presets.md): one encrypted key, approved models, presets, limits,
 test runs, the upload limit and the migration of an existing database. No network: the checks are stubbed."""
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from sqlalchemy import text
@@ -14,7 +14,7 @@ from backend.candidates import upload_limit
 from backend.inbox.decider import config_identity
 from backend.models.ai_presets import AiModel, AiProvider
 from backend.models.candidates import ResumeParse
-from backend.models.db import LlmCallLog, utcnow
+from backend.models.db import LlmCallLog
 from backend.models.tenancy import ActivityEntry
 from backend.tests.ai_support import edit_active, set_up_ai
 from backend.tests.auth_support import make_user
@@ -77,7 +77,7 @@ def test_the_key_is_encrypted_and_never_comes_back(api_client, test_db, ai):
     test_db.expire_all()
     row = test_db.get(AiProvider, 1)
     assert b"sk-real-secret" not in bytes(row.api_key_encrypted) and store.shared_key(test_db) == "sk-real-secret-9876"
-    assert len(ai["models"]) == 4
+    assert len(ai["models"]) == len(PRESET_MODULES)
     entry = test_db.query(ActivityEntry).filter(ActivityEntry.entity_type == "ai_provider").one()
     assert entry.firm_id is None and "sk-real" not in entry.summary
 
@@ -173,7 +173,7 @@ def test_one_active_preset_and_a_switch_reaches_new_runs(api_client, test_db, ai
 
 def test_an_edit_saved_while_activation_tests_is_never_made_active(api_client, test_db, ai, monkeypatch):
     """Abdul's review on #150: only the version that was tested goes live."""
-    from backend.models.ai_presets import AiPresetVersion
+    from backend.models.ai_presets import AiPreset, AiPresetVersion
     setup = api_client.post("/api/admin/ai/presets", json=_body(_setup(api_client))).json()
     second = next(p for p in _module(setup, "search_titles")["presets"] if p["name"] == "Second")
     passing = connection.check_model
@@ -182,6 +182,8 @@ def test_an_edit_saved_while_activation_tests_is_never_made_active(api_client, t
         latest = store.latest_version(test_db, uuid.UUID(second["id"]))
         test_db.add(AiPresetVersion(preset_id=latest.preset_id, version=latest.version + 1, model_id=latest.model_id,
                                     effort=latest.effort, prompts={"prompt": "Untested {target_role}"}))
+        # As an edit does (0036): the version it saves becomes the one in use.
+        test_db.query(AiPreset).filter(AiPreset.id == latest.preset_id).update({"current_version": latest.version + 1})
         test_db.commit()
         return await passing(key, module, model, effort, prompts)
 
@@ -289,11 +291,20 @@ def test_five_later_uploads_a_shift_and_the_first_resume_doesnt_count(test_db, a
     candidate = Candidate(firm_id=firm.id, manager_id=manager.id, created_by_user_id=manager.id, work_auth="H1B")
     test_db.add(candidate)
     test_db.flush()
-    now = utcnow()
+    # A fixed time, 2 hours into the 6:30 PM IST shift: with the real clock, the uploads fell before the shift's start
+    # when the test ran in its first half hour, and it failed (CI, 2026-11-30).
+    shift_start = datetime(2026, 11, 24, 13, 0, tzinfo=timezone.utc)
+    now = shift_start + timedelta(hours=2)
     for minutes in range(6):
         _parse(test_db, accounts, candidate.id, manager.id, now - timedelta(minutes=30 - minutes))
     test_db.flush()
     assert upload_limit.uploads_today(test_db, candidate, now) == 5
+    _parse(test_db, accounts, candidate.id, manager.id, shift_start - timedelta(hours=1))
+    test_db.flush()
+    assert upload_limit.uploads_today(test_db, candidate, now) == 6         # the earlier one is now the first résumé
+    _parse(test_db, accounts, candidate.id, manager.id, shift_start - timedelta(minutes=1))     # the shift before
+    test_db.flush()
+    assert upload_limit.uploads_today(test_db, candidate, now) == 6
     with pytest.raises(HTTPException) as refused:
         upload_limit.refuse_past_limit(test_db, candidate, now)
     assert refused.value.status_code == 429 and refused.value.detail.startswith("Upload limit reached. Next upload at ")
@@ -434,3 +445,274 @@ def test_an_archived_preset_can_be_restored_not_active(api_client, ai):
     r = api_client.post(f"/api/admin/ai/presets/{second['id']}/restore")
     restored = next(p for p in _module(r.json(), "search_titles")["presets"] if p["id"] == second["id"])
     assert r.status_code == 200 and restored["archived_at"] is None and not restored["is_active"]
+
+
+def test_a_presets_history_lists_every_version_newest_first(api_client, ai):
+    created = api_client.post("/api/admin/ai/presets", json=_body(_setup(api_client))).json()
+    preset = next(p for p in _module(created, "search_titles")["presets"] if p["name"] == "Second")
+    first_prompt = preset["current"]["prompts"]["prompt"]
+    url = f"/api/admin/ai/presets/{preset['id']}"
+    api_client.patch(url, json={"prompts": {"prompt": "New wording for {target_role}"}})
+    r = api_client.get(f"{url}/versions")
+    assert r.status_code == 200, r.text
+    versions = r.json()["versions"]
+    assert [v["version"] for v in versions] == [2, 1]
+    assert versions[0]["prompts"]["prompt"] == "New wording for {target_role}"
+    assert versions[1]["prompts"]["prompt"] == first_prompt
+    assert set(versions[0]) == {"version", "model_id", "effort", "prompts", "created_at", "used"}   # `current`'s, and used
+
+
+def test_choosing_an_older_version_runs_it_and_saves_no_new_version(api_client, test_db, ai):
+    """Choosing v1 runs v1: no v3 is made, and runs record v1 (Zuhair 2026-11-27)."""
+    active = next(p for p in _module(_setup(api_client), "search_titles")["presets"] if p["is_active"])
+    url = f"/api/admin/ai/presets/{active['id']}"
+    first_prompt = active["current"]["prompts"]["prompt"]
+    api_client.patch(url, json={"prompts": {"prompt": "New wording for {target_role}"}})
+    r = api_client.post(f"{url}/use-version", json={"version": 1})
+    assert r.status_code == 200, r.text
+    shown = next(p for p in _module(r.json(), "search_titles")["presets"] if p["id"] == active["id"])
+    assert shown["current"]["version"] == 1 and shown["current"]["prompts"]["prompt"] == first_prompt
+    assert [v["version"] for v in api_client.get(f"{url}/versions").json()["versions"]] == [2, 1]   # nothing new
+    test_db.expire_all()
+    cfg = ai_config("search_titles", db=test_db)
+    assert cfg.preset_version == 1 and cfg.prompts["prompt"] == first_prompt                         # runs use v1
+    entry = test_db.query(ActivityEntry).filter(ActivityEntry.summary.like("Switched%")).one()
+    assert entry.summary.endswith("to v1")
+
+
+def test_an_edit_after_choosing_builds_on_it_and_saves_the_next_number(api_client, ai):
+    active = next(p for p in _module(_setup(api_client), "search_titles")["presets"] if p["is_active"])
+    url = f"/api/admin/ai/presets/{active['id']}"
+    api_client.patch(url, json={"prompts": {"prompt": "Second wording for {target_role}"}})
+    api_client.post(f"{url}/use-version", json={"version": 1})
+    r = api_client.patch(url, json={"effort": "low"})
+    shown = next(p for p in _module(r.json(), "search_titles")["presets"] if p["id"] == active["id"])
+    assert shown["current"]["version"] == 3 and shown["current"]["effort"] == "low"
+    assert shown["current"]["prompts"] == active["current"]["prompts"]          # v1's prompts, not v2's
+
+
+def test_choosing_the_version_in_use_changes_nothing_and_an_unknown_one_is_not_found(api_client, test_db, ai):
+    active = next(p for p in _module(_setup(api_client), "search_titles")["presets"] if p["is_active"])
+    url = f"/api/admin/ai/presets/{active['id']}"
+    assert api_client.post(f"{url}/use-version", json={"version": 1}).status_code == 200
+    assert test_db.query(ActivityEntry).filter(ActivityEntry.summary.like("Switched%")).count() == 0
+    assert api_client.post(f"{url}/use-version", json={"version": 9}).status_code == 404
+    assert api_client.post(f"{url}/use-version", json={"version": 0}).status_code == 422
+
+
+def test_choosing_an_active_presets_version_on_another_model_tests_that_model_first(api_client, ai):
+    api_client.post("/api/admin/ai/models", json={"model_id": "anthropic/claude-sonnet-5"})
+    active = next(p for p in _module(_setup(api_client), "search_titles")["presets"] if p["is_active"])
+    url = f"/api/admin/ai/presets/{active['id']}"
+    api_client.patch(url, json={"model_id": "anthropic/claude-sonnet-5"})
+    checked = len(ai["models"])
+    ai["model"] = Check(False, True, "OpenRouter refused openai/gpt-6-luna.")
+    r = api_client.post(f"{url}/use-version", json={"version": 1})
+    assert r.status_code == 422 and len(ai["models"]) == checked + 1                 # tested, refused, not switched
+    shown = next(p for p in _module(_setup(api_client), "search_titles")["presets"] if p["id"] == active["id"])
+    assert shown["current"]["version"] == 2
+
+
+def test_an_unknown_presets_history_is_not_found_and_a_firm_user_cant_read_one(api_client, anonymous_client, accounts, ai):
+    assert api_client.get(f"/api/admin/ai/presets/{uuid.uuid4()}/versions").status_code == 404
+    preset = next(p for p in _module(_setup(api_client), "search_titles")["presets"] if p["is_active"])
+    r = anonymous_client.get(f"/api/admin/ai/presets/{preset['id']}/versions",
+                             headers={"cookie": f"bq_session={accounts.firm_token}"})
+    assert r.status_code == 403
+
+
+def _three_versions(api_client):
+    active = next(p for p in _module(_setup(api_client), "search_titles")["presets"] if p["is_active"])
+    url = f"/api/admin/ai/presets/{active['id']}"
+    for wording in ("Second wording for {target_role}", "Third wording for {target_role}"):
+        api_client.patch(url, json={"prompts": {"prompt": wording}})
+    return active, url
+
+
+def _log_call(db, preset_id, version, purpose="search_titles"):
+    db.add(LlmCallLog(purpose=purpose, provider="openrouter", model="openai/gpt-6-luna", cost_usd=0.001,
+                      preset_id=uuid.UUID(preset_id), preset_version=version))
+    db.commit()
+
+
+def test_deleting_an_unused_version_moves_the_later_ones_and_their_runs_down(api_client, test_db, ai):
+    """Zuhair 2026-11-27: delete v2 of 3 and v3 becomes v2, with the calls recorded under it."""
+    active, url = _three_versions(api_client)
+    _log_call(test_db, active["id"], 3)                                         # a real run of v3
+    _log_call(test_db, active["id"], 2, purpose="preset_test:search_titles")    # v2 only tested
+    assert api_client.get(f"{url}/versions").json()["versions"][1]["used"] is False
+    r = api_client.delete(f"{url}/versions/2")
+    assert r.status_code == 200, r.text
+    versions = api_client.get(f"{url}/versions").json()["versions"]
+    assert [v["version"] for v in versions] == [2, 1] and versions[0]["prompts"]["prompt"] == "Third wording for {target_role}"
+    shown = next(p for p in _module(r.json(), "search_titles")["presets"] if p["id"] == active["id"])
+    assert shown["current"]["version"] == 2                                     # the version in use moved down with it
+    test_db.expire_all()
+    rows = {(row.purpose, row.preset_version) for row in test_db.query(LlmCallLog).filter(
+        LlmCallLog.preset_id == uuid.UUID(active["id"]))}
+    assert rows == {("search_titles", 2), ("preset_test:search_titles", None)}
+    assert test_db.query(ActivityEntry).filter(ActivityEntry.summary.like("Deleted v2%")).count() == 1
+
+
+def test_only_the_version_in_use_is_kept_and_a_used_ones_runs_keep_their_cost(api_client, test_db, ai):
+    """Zuhair 2026-11-27: a version a run used can be deleted too; only the one in use can't."""
+    active, url = _three_versions(api_client)
+    assert api_client.delete(f"{url}/versions/3").status_code == 409            # in use
+    _log_call(test_db, active["id"], 1)
+    assert api_client.get(f"{url}/versions").json()["versions"][2]["used"] is True
+    assert api_client.delete(f"{url}/versions/1").status_code == 200
+    assert [v["version"] for v in api_client.get(f"{url}/versions").json()["versions"]] == [2, 1]
+    test_db.expire_all()
+    row = test_db.query(LlmCallLog).filter(LlmCallLog.preset_id == uuid.UUID(active["id"])).one()
+    assert row.preset_version is None and row.cost_usd == 0.001                 # the run's cost stays; its version goes
+    assert api_client.delete(f"{url}/versions/9").status_code == 404
+
+
+# ── Abdul's review on #175 ───────────────────────────────────────────────────────────────────────────────────────────
+
+def test_a_version_renumbered_while_its_switch_is_tested_is_never_made_the_one_in_use(api_client, test_db, ai,
+                                                                                      monkeypatch):
+    """P2: with v1 in use, choose v2 on another model; while its test runs, v2 is deleted and v3 becomes v2. The switch
+    then made the former v3 the one in use, a version nobody chose or tested."""
+    api_client.post("/api/admin/ai/models", json={"model_id": "anthropic/claude-sonnet-5"})
+    active = next(p for p in _module(_setup(api_client), "search_titles")["presets"] if p["is_active"])
+    url = f"/api/admin/ai/presets/{active['id']}"
+    api_client.patch(url, json={"model_id": "anthropic/claude-sonnet-5"})                          # v2
+    api_client.patch(url, json={"prompts": {"prompt": "Third wording for {target_role}"}})         # v3
+    assert api_client.post(f"{url}/use-version", json={"version": 1}).status_code == 200
+
+    async def deleted_meanwhile(key, module, model, effort="", prompts=None):
+        test_db.execute(text("DELETE FROM ai_preset_versions WHERE preset_id = :p AND version = 2"), {"p": active["id"]})
+        test_db.execute(text("UPDATE ai_preset_versions SET version = 2 WHERE preset_id = :p AND version = 3"),
+                        {"p": active["id"]})
+        test_db.commit()
+        return OK
+
+    monkeypatch.setattr(connection, "check_model", deleted_meanwhile)
+    r = api_client.post(f"{url}/use-version", json={"version": 2})
+    assert r.status_code == 409, r.text
+    shown = next(p for p in _module(_setup(api_client), "search_titles")["presets"] if p["id"] == active["id"])
+    assert shown["current"]["version"] == 1
+
+
+def test_a_call_that_began_before_a_delete_is_logged_under_its_versions_new_number(api_client, test_db, ai):
+    """P2: a call reads its version, a version before it is deleted and the rest move down; the call, logged after,
+    is recorded under the new number, and under none when its own version was the one deleted."""
+    from backend.analyzer.llm_logger import log_llm_call
+    active, url = _three_versions(api_client)
+    cfg = ai_config("search_titles", db=test_db)
+    assert cfg.preset_version == 3
+    assert api_client.delete(f"{url}/versions/1").status_code == 200
+    log_llm_call("search_titles", "openrouter", cfg.model, {}, preset_id=cfg.preset_id,
+                 preset_version=cfg.preset_version, preset_version_id=cfg.preset_version_id)
+    test_db.expire_all()
+    assert [row.preset_version for row in test_db.query(LlmCallLog).filter(LlmCallLog.preset_id == cfg.preset_id)] == [2]
+
+    assert api_client.post(f"{url}/use-version", json={"version": 1}).status_code == 200
+    assert api_client.delete(f"{url}/versions/2").status_code == 200            # the version that call read
+    log_llm_call("search_titles", "openrouter", cfg.model, {}, preset_id=cfg.preset_id,
+                 preset_version=cfg.preset_version, preset_version_id=cfg.preset_version_id)
+    test_db.expire_all()
+    assert sorted((row.preset_version for row in test_db.query(LlmCallLog).filter(
+        LlmCallLog.preset_id == cfg.preset_id)), key=lambda v: (v is not None, v)) == [None, None]
+
+
+def test_a_call_logged_while_its_versions_are_renumbered_keeps_its_row_and_neither_side_deadlocks(api_client, test_db,
+                                                                                                    ai):
+    """Abdul's follow-up on #175: the logger held its version's row and the delete held the preset, each then waiting
+    for the other; Postgres aborted the logger and the paid call lost its cost row. Both now lock the preset first, so
+    a delete that starts while a call is being logged waits for it, and renumbers it with the rest."""
+    import threading
+    import time
+
+    import backend.models.db as db_mod
+    from backend.analyzer import llm_logger
+
+    active, url = _three_versions(api_client)
+    cfg = ai_config("search_titles", db=test_db)
+    logger_db = db_mod.SessionLocal()
+    try:
+        number = llm_logger._version_now(logger_db, cfg.preset_id, cfg.preset_version_id)   # the logger's locks
+        assert number == 3
+        answer = {}
+        delete = threading.Thread(target=lambda: answer.setdefault("delete", api_client.delete(f"{url}/versions/1")))
+        delete.start()
+        time.sleep(1.0)
+        assert delete.is_alive()                     # the delete waits for the call being logged, it doesn't deadlock
+        logger_db.add(LlmCallLog(purpose="search_titles", provider="openrouter", model=cfg.model, cost_usd=0.002,
+                                 preset_id=cfg.preset_id, preset_version=number))
+        logger_db.commit()
+    finally:
+        logger_db.close()
+    delete.join(timeout=30)
+    assert answer["delete"].status_code == 200
+    test_db.expire_all()
+    rows = test_db.query(LlmCallLog).filter(LlmCallLog.preset_id == cfg.preset_id).all()
+    assert [(row.preset_version, float(row.cost_usd)) for row in rows] == [(2, 0.002)]   # kept, and renumbered
+
+
+def test_a_call_whose_version_cant_be_read_keeps_its_cost_row_without_a_version(test_db, ai, monkeypatch):
+    """However the lookup fails (a deadlock, a lost connection), a paid call's row is written: with no version, never
+    with a number a delete may have changed."""
+    from sqlalchemy.exc import OperationalError
+
+    from backend.analyzer import llm_logger
+
+    cfg = ai_config("search_titles", db=test_db)
+    tries = []
+
+    def failing(*args):
+        tries.append(1)
+        raise OperationalError("SELECT", {}, Exception("deadlock detected"))
+
+    monkeypatch.setattr(llm_logger, "_version_now", failing)
+    llm_logger.log_llm_call("search_titles", "openrouter", cfg.model, {}, cost_usd=0.003, preset_id=cfg.preset_id,
+                            preset_version=cfg.preset_version, preset_version_id=cfg.preset_version_id)
+    test_db.expire_all()
+    rows = test_db.query(LlmCallLog).filter(LlmCallLog.preset_id == cfg.preset_id).all()
+    assert len(tries) == 2 and [(row.preset_version, float(row.cost_usd)) for row in rows] == [(None, 0.003)]
+
+
+def _switched_and_renumbered_meanwhile(test_db, preset_id):
+    """While a check runs: v3 is chosen, then v1 is deleted, so the version in use is v2 again, but another version."""
+    async def check(key, module, model, effort="", prompts=None):
+        keys = {"p": preset_id}
+        test_db.execute(text("DELETE FROM ai_preset_versions WHERE preset_id = :p AND version = 1"), keys)
+        test_db.execute(text("UPDATE ai_preset_versions SET version = 1 WHERE preset_id = :p AND version = 2"), keys)
+        test_db.execute(text("UPDATE ai_preset_versions SET version = 2 WHERE preset_id = :p AND version = 3"), keys)
+        test_db.execute(text("UPDATE ai_presets SET current_version = 2 WHERE id = :p"), keys)
+        test_db.commit()
+        return OK
+    return check
+
+
+def test_a_preset_whose_version_in_use_changed_while_it_was_tested_is_not_made_active(api_client, test_db, ai,
+                                                                                         monkeypatch):
+    """The concern of Abdul's #7 on #175, for making a preset active: it compared the tested version by number, and
+    a switch then a delete gives that number to a version nobody tested."""
+    created = api_client.post("/api/admin/ai/presets", json=_body(_setup(api_client)))
+    preset = next(p for p in _module(created.json(), "search_titles")["presets"] if p["name"] == "Second")
+    url = f"/api/admin/ai/presets/{preset['id']}"
+    for wording in ("Second wording for {target_role}", "Third wording for {target_role}"):
+        assert api_client.patch(url, json={"prompts": {"prompt": wording}}).status_code == 200
+    assert api_client.post(f"{url}/use-version", json={"version": 2}).status_code == 200
+    monkeypatch.setattr(connection, "check_model", _switched_and_renumbered_meanwhile(test_db, preset["id"]))
+    r = api_client.post(f"{url}/activate", json={})
+    assert r.status_code == 409, r.text
+    shown = next(p for p in _module(_setup(api_client), "search_titles")["presets"] if p["id"] == preset["id"])
+    assert shown["is_active"] is False
+
+
+def test_an_edit_built_on_a_version_no_longer_in_use_is_refused_even_under_the_same_number(api_client, test_db, ai,
+                                                                                            monkeypatch):
+    """The same concern for an edit: it checked "the version in use" by number, so an edit built on one version could
+    be saved on top of another that took its number while the edit's model was tested."""
+    api_client.post("/api/admin/ai/models", json={"model_id": "anthropic/claude-sonnet-5"})
+    active, url = _three_versions(api_client)
+    assert api_client.post(f"{url}/use-version", json={"version": 2}).status_code == 200
+    monkeypatch.setattr(connection, "check_model", _switched_and_renumbered_meanwhile(test_db, active["id"]))
+    r = api_client.patch(url, json={"model_id": "anthropic/claude-sonnet-5"})
+    assert r.status_code == 409, r.text
+    test_db.expire_all()
+    assert test_db.execute(text("SELECT count(*) FROM ai_preset_versions WHERE preset_id = :p"),
+                           {"p": active["id"]}).scalar() == 2       # nothing saved
