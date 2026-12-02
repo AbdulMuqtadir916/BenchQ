@@ -22,6 +22,7 @@ jobs:
       frontend: ${{ steps.paths.outputs.frontend }}
       extension: ${{ steps.paths.outputs.extension }}
       backend: ${{ steps.paths.outputs.backend }}
+      backend-shards: ${{ steps.paths.outputs.backend-shards }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -67,6 +68,7 @@ jobs:
             esac
           done < "$RUNNER_TEMP/benchq-changed-paths"
           printf 'frontend=%s\nextension=%s\nbackend=%s\n' "$frontend" "$extension" "$backend" >> "$GITHUB_OUTPUT"
+          printf 'backend-shards=%s\n' "$(jq -cn '[range(12)]')" >> "$GITHUB_OUTPUT"
 
   frontend:
     needs: changes
@@ -115,6 +117,10 @@ jobs:
     if: ${{ always() && !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.backend != 'false') }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.changes.outputs.backend-shards || '[0]') }}
     services:
       # Mirrors docker-compose's db-test service: same image, user and database, on port 5433.
       db-test:
@@ -132,6 +138,8 @@ jobs:
           --health-retries 10
     env:
       TEST_DATABASE_URL: postgresql://jobnavigator:password@localhost:5433/jobnavigator_test
+      BENCHQ_TEST_SHARD: ${{ matrix.shard }}
+      BENCHQ_TEST_SHARD_COUNT: ${{ strategy.job-total }}
     steps:
       - uses: actions/checkout@v4
       # The backend image runs Python 3.12 (Dockerfile.backend).
@@ -142,7 +150,36 @@ jobs:
           cache-dependency-path: backend/requirements.txt
       - run: pip install -r backend/requirements.txt
       # "live" tests hit a running stack over HTTP; there is none here.
-      - run: python -m pytest backend/tests -q -o asyncio_mode=auto -m "not live" -p no:cacheprovider
+      - run: python -m pytest backend/tests -q -o asyncio_mode=auto -m "not live" -p no:cacheprovider -p backend.tests.ci_shard --durations=15
+      - uses: actions/upload-artifact@v4
+        with:
+          name: backend-${{ github.run_attempt }}-${{ matrix.shard }}
+          path: backend-shard.json
+          if-no-files-found: error
+          retention-days: 3
+
+  backend-pure:
+    needs: changes
+    if: ${{ always() && !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.backend != 'false') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      BENCHQ_TEST_SHARD: pure
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - run: pip install -r backend/requirements.txt
+      - run: python -m pytest backend/tests -q -o asyncio_mode=auto -m "not live" -p no:cacheprovider -p backend.tests.ci_shard --durations=15
+      - uses: actions/upload-artifact@v4
+        with:
+          name: backend-${{ github.run_attempt }}-pure
+          path: backend-shard.json
+          if-no-files-found: error
+          retention-days: 3
 
   # Secret scan of the PR with the pinned gitleaks release (not the Marketplace action), rules and allowlists in the
   # base branch's .gitleaks.toml. Runs on every PR, whatever the paths. Two scans, both required to pass:
@@ -230,7 +267,7 @@ jobs:
 
   required:
     name: CI required
-    needs: [changes, frontend, extension, backend, gitleaks]
+    needs: [changes, frontend, extension, backend, backend-pure, gitleaks]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -242,6 +279,7 @@ jobs:
           FRONTEND: ${{ needs.frontend.result }}
           EXTENSION: ${{ needs.extension.result }}
           BACKEND: ${{ needs.backend.result }}
+          BACKEND_PURE: ${{ needs.backend-pure.result }}
           GITLEAKS: ${{ needs.gitleaks.result }}
           EXPECTED_FRONTEND: ${{ needs.changes.outputs.frontend == 'false' && 'skipped' || 'success' }}
           EXPECTED_EXTENSION: ${{ needs.changes.outputs.extension == 'false' && 'skipped' || 'success' }}
@@ -257,5 +295,18 @@ jobs:
           check frontend "$FRONTEND" "$EXPECTED_FRONTEND"
           check extension "$EXTENSION" "$EXPECTED_EXTENSION"
           check backend "$BACKEND" "$EXPECTED_BACKEND"
+          check backend-pure "$BACKEND_PURE" "$EXPECTED_BACKEND"
           # Never path-gated, so anything but success (a skip included) fails.
           check gitleaks "$GITLEAKS" success
+      - uses: actions/checkout@v4
+        if: ${{ needs.changes.outputs.backend != 'false' }}
+      - uses: actions/download-artifact@v4
+        if: ${{ needs.changes.outputs.backend != 'false' }}
+        with:
+          pattern: backend-${{ github.run_attempt }}-*
+          path: ${{ runner.temp }}/backend-shards
+      - name: Verify backend test coverage
+        if: ${{ needs.changes.outputs.backend != 'false' }}
+        env:
+          BACKEND_SHARDS: ${{ needs.changes.outputs.backend-shards }}
+        run: python3 backend/tests/ci_shard.py "$RUNNER_TEMP/backend-shards" "$BACKEND_SHARDS"

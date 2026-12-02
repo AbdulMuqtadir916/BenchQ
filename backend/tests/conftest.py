@@ -33,6 +33,7 @@ def pytest_configure(config):
         "markers",
         "live: hits the running stack over HTTP (read-only); auto-skips when unreachable",
     )
+    config.addinivalue_line("markers", "no_db: verified to run without PostgreSQL")
 
 
 @pytest.fixture(autouse=True)
@@ -156,7 +157,7 @@ def _refuse_unless_test_database():
                     "imported the app before conftest.py; run the tests with `python -m pytest`.", returncode=1)
 
 
-@pytest.fixture(scope="session", autouse=True)
+@pytest.fixture(scope="session")
 def _schema():
     """Build the schema once per run, the way production does: `alembic upgrade head` on an empty database."""
     from sqlalchemy import create_engine, text
@@ -174,9 +175,26 @@ def _schema():
 
 
 @pytest.fixture(autouse=True)
-def _clean_db(_schema):
+def _clean_db(request, monkeypatch):
     """Every test starts from empty tables. Runs for all tests, so one that touches SessionLocal
     without asking for test_db still cannot see another test's rows."""
+    if request.node.get_closest_marker("no_db"):
+        import psycopg2
+        from sqlalchemy import event
+        from sqlalchemy.pool import Pool
+
+        def reject_database(*args, **kwargs):
+            pytest.fail("A no_db test attempted to connect to PostgreSQL")
+
+        monkeypatch.setattr(psycopg2, "connect", reject_database)
+        event.listen(Pool, "checkout", reject_database)
+        try:
+            yield
+        finally:
+            event.remove(Pool, "checkout", reject_database)
+        return
+
+    request.getfixturevalue("_schema")
     from sqlalchemy import text
     from sqlalchemy.orm import close_all_sessions
     import backend.models.db as db_mod

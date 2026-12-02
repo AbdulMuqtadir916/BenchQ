@@ -99,6 +99,7 @@ def test_a_skill_and_its_parts_in_brackets_stay_when_the_resume_states_them():
 CASES = [(RESUMES.get(resume, resume), line, now) for resume, line, now in GRID + THREAD]
 
 
+@pytest.mark.no_db
 @pytest.mark.parametrize("resume,line,now", CASES, ids=[f"{n}:{line[:40]}" for n, (_, line, _) in enumerate(CASES)])
 def test_every_case_gives_its_line(resume, line, now):
     """Every case the reviews of #175 raised, and the fixed grid (competency_gate_cases.py), through the whole check:
@@ -109,6 +110,7 @@ def test_every_case_gives_its_line(resume, line, now):
     assert bool(changes) == (now != line)
 
 
+@pytest.mark.no_db
 @pytest.mark.parametrize("key,line,now", SWEEP, ids=[f"{n}:{key}:{line[:30]}" for n, (key, line, _) in enumerate(SWEEP)])
 def test_every_sweep_case_gives_its_line(key, line, now):
     """The edge-case sweep: every kind of item nobody had raised, against six résumés (competency_gate_cases.py)."""
