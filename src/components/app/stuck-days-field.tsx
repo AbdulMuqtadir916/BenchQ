@@ -4,9 +4,16 @@ import { useId, useState } from "react";
 import { Input } from "@/components/ui/input";
 import { parseStuckDays, STUCK_MAX_DAYS } from "@/lib/derive/stuck";
 
+/** How many days in one status counts as stuck, and how to change it (the `?stuck=` in the URL). */
+export interface StuckSetting {
+  days: number;
+  onChange: (days: number) => void;
+}
+
 /**
- * How many days in one status counts as stuck, typed by the reader (decided 2026-12-01; lib/derive/stuck.ts). A whole
- * number from 1 to 3650 applies as it is typed; anything else waits, and leaving the field puts back the number in use.
+ * The threshold of the "applications in one status" notice, typed by the reader (decided 2026-12-01;
+ * lib/derive/stuck.ts): "Stuck after [5] days". A whole number from 1 to 3650 applies as it is typed; anything else
+ * waits, and leaving the field puts back the number in use. It always sits beside the notice it controls.
  */
 export function StuckDaysField({ days, onChange }: { days: number; onChange: (days: number) => void }) {
   const id = useId();
@@ -15,7 +22,7 @@ export function StuckDaysField({ days, onChange }: { days: number; onChange: (da
   const [draft, setDraft] = useState<string | null>(null);
   return (
     <span className="inline-flex items-center gap-2 text-sm text-[var(--color-text-2)]">
-      <label htmlFor={id}>In one status for</label>
+      <label htmlFor={id}>Stuck after</label>
       <Input
         id={id}
         type="number"
@@ -23,7 +30,7 @@ export function StuckDaysField({ days, onChange }: { days: number; onChange: (da
         min={1}
         max={STUCK_MAX_DAYS}
         step={1}
-        className="w-20"
+        className="w-16"
         aria-describedby={hintId}
         value={draft ?? String(days)}
         onChange={(event) => {
@@ -33,7 +40,7 @@ export function StuckDaysField({ days, onChange }: { days: number; onChange: (da
         }}
         onBlur={() => setDraft(null)}
       />
-      <span id={hintId}>days or more</span>
+      <span id={hintId}>days</span>
     </span>
   );
 }

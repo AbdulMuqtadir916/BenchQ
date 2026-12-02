@@ -13,7 +13,7 @@ import type { Job } from "@/lib/schemas/job";
 import type { User } from "@/lib/schemas/session";
 import { CandidateProgressCard, PaceRing, StageCounts } from "./activity/activity-bde-cards";
 import { AttentionChips, BenchAgingCard, FunnelCard, plural, RankedBars, SpeedStrip } from "./activity/activity-firm-cards";
-import { StuckDaysField } from "@/components/app/stuck-days-field";
+import type { StuckSetting } from "@/components/app/stuck-days-field";
 import { averageDaysToOffer, benchHealth, type BenchHealth, candidateProgress, compareActivity, needsAttention, ratios, roleDemand, sourceEffectiveness, stageSpeeds, stuckAttention } from "./activity/activity-insights";
 import { useListLinks, type ListLinks } from "./activity/activity-links";
 import { DemandCard, SourceCard, type JobsState } from "./activity/activity-market-cards";
@@ -30,11 +30,7 @@ interface ViewProps {
   now: Date;
 }
 
-/** How many days in one status counts as stuck, and how to change it (the dashboard's `?stuck=`). */
-export interface StuckSetting {
-  days: number;
-  onChange: (days: number) => void;
-}
+export type { StuckSetting };
 
 /** Open jobs feed demand and sources; they load on their own, so their state travels with them. */
 export interface JobsData extends JobsState {
@@ -92,7 +88,7 @@ export function FirmView({ managers, users, candidates, applications, period, wi
   const bdes = busiestFirst(bdeRows(users.filter(isBde), candidates, applications, window));
   return <>
     <AttentionChips items={[...needsAttention(users, candidates, applications, window, health), ...stuckAttention(applications, stuck.days, now)]}
-      links={links} onOpenBde={onSelectBde} trailing={<StuckDaysField days={stuck.days} onChange={stuck.onChange} />} />
+      links={links} onOpenBde={onSelectBde} stuck={stuck} />
     <ActivityTiles applications={applications} period={period} window={window} links={links} first={<BenchTile health={health} links={links} />} />
     <div className="grid gap-6 lg:grid-cols-2 [&>*]:min-w-0">
       <FunnelCard applications={submittedIn(applications, window)} ratios={ratios(applications, window)} period={period} links={links} />
@@ -129,7 +125,7 @@ export function ManagerView({ user, bdes, candidates, applications, period, wind
   return <>
     <PersonHeader user={user} detail={`Manager · ${plural(bdes.length, "BDE")} · ${plural(candidates.length, "candidate")}`} />
     <AttentionChips items={[...needsAttention([user, ...bdes], candidates, applications, window, health), ...stuckAttention(applications, stuck.days, now)]}
-      links={links} onOpenBde={onSelectBde} trailing={<StuckDaysField days={stuck.days} onChange={stuck.onChange} />} />
+      links={links} onOpenBde={onSelectBde} stuck={stuck} />
     <ActivityTiles applications={applications} period={period} window={window} links={links} first={<BenchTile health={health} links={links} />} />
     <div className="grid gap-6 lg:grid-cols-2 [&>*]:min-w-0">
       <StackedTrendCard bdes={ordered} bins={stackedByBde(ordered, candidates, applications, window)} onSelectBde={onSelectBde} />

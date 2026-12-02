@@ -30,7 +30,6 @@ import { useUrlState } from "@/lib/routes/use-url-state";
 import { useNow } from "@/lib/hooks/use-now";
 import { parseStuckDays, STUCK_DEFAULT_DAYS } from "@/lib/derive/stuck";
 import { DashboardSearch } from "@/lib/schemas/dashboard-search";
-import { StuckDaysField } from "@/components/app/stuck-days-field";
 import { AttentionChips } from "./activity/activity-firm-cards";
 import { stuckAttention } from "./activity/activity-insights";
 import { useListLinks } from "./activity/activity-links";
@@ -122,7 +121,7 @@ export function BdeDashboard() {
           <SkeletonCard />
         ) : (
           <AttentionChips items={stuckAttention(scopeApplications(principal, applications, candidates), stuckDays, now)} links={links}
-            trailing={<StuckDaysField days={stuckDays} onChange={setStuckDays} />} />
+            stuck={{ days: stuckDays, onChange: setStuckDays }} />
         )}
       </section>
 
