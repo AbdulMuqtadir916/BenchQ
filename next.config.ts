@@ -1,6 +1,8 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
+  // Package the server and its traced dependencies for the frontend runtime image.
+  output: "standalone",
   // Hide the Next.js "N" indicator so it doesn't sit on the design preview.
   // Compile/runtime error overlays still appear.
   devIndicators: false,
