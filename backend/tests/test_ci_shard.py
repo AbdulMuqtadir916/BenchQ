@@ -19,8 +19,10 @@ def test_partition_runs_every_case_once():
     assert sorted(item.nodeid for group in groups for item in group) == sorted(item.nodeid for item in items)
 
 
-@pytest.mark.parametrize("variant", ["valid", "missing", "duplicate", "wrong-universe"])
-def test_verification_checks_complete_unique_execution(tmp_path, variant):
+@pytest.mark.parametrize("variant", ["valid", "missing", "duplicate", "wrong-universe", "failed"])
+def test_verification_checks_complete_unique_execution(tmp_path, variant, monkeypatch, capsys):
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
     sha = collection_digest(["a", "b"])
     rows = [("pure", ["a"]), ("0", ["b"])]
     if variant == "missing":
@@ -33,10 +35,17 @@ def test_verification_checks_complete_unique_execution(tmp_path, variant):
         folder = tmp_path / shard
         folder.mkdir()
         (folder / "backend-shard.json").write_text(
-            json.dumps(dict(shard=shard, universe=sha, count=2, finished=finished)), encoding="utf-8"
+            json.dumps(dict(shard=shard, universe=sha, count=2, finished=finished,
+                            outcomes={"failed" if variant == "failed" and shard == "0" else
+                                      "passed" if shard == "pure" else "skipped": 1})),
+            encoding="utf-8",
         )
     if variant == "valid":
         verify(tmp_path, ["pure", "0"])
+        assert "1 passed, 0 failed, 1 skipped" in capsys.readouterr().out
+        assert "| **Total reported** | **2** |" in summary.read_text(encoding="utf-8")
     else:
         with pytest.raises(ValueError):
             verify(tmp_path, ["pure", "0"])
+        if variant == "failed":
+            assert "| failed | 1 |" in summary.read_text(encoding="utf-8")
