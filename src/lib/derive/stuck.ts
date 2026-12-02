@@ -9,6 +9,7 @@ import type { StoredApplicationStatus } from "@/lib/schemas/enums";
  * - counted from when it entered that status: its last status change when that change led to the status it has now,
  *   else when it was applied to (a history row whose time can't be read is already left out of `events`, by the DTO
  *   mapper, as the backend skips it),
+ * - reviews confirming the same status do not restart the clock,
  * - Saved (not applied to yet), Offer and Move on never count, nor do older (legacy) statuses.
  */
 
@@ -24,7 +25,7 @@ const STUCK_STATUSES: ReadonlySet<StoredApplicationStatus> = new Set<StoredAppli
 
 /** When the application entered the status it is in now, or null when nothing says. */
 export function enteredStatusAt(app: Pick<Application, "status" | "events" | "appliedAt">): string | null {
-  const last = app.events.at(-1);
+  const last = app.events.findLast((event) => event.fromStatus !== event.toStatus);
   return last && last.toStatus === app.status ? last.createdAt : app.appliedAt;
 }
 

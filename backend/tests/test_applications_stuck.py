@@ -63,6 +63,38 @@ def _ago(days):
     return (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
 
 
+def test_same_status_reviews_preserve_the_status_age(anonymous_client, test_db, world):
+    c = _candidate(anonymous_client, world)
+    app = _app(anonymous_client, test_db, world, c, "Confirmed screening", "screening_call", 20)
+    app.status_transitions = [*app.status_transitions,
+                              {"from": "screening_call", "to": "screening_call", "at": _ago(1), "source": "bde_review"},
+                              {"from": "screening_call", "to": "screening_call", "at": _ago(0), "source": "bde_review"}]
+    test_db.commit()
+    assert _stuck(anonymous_client, world, 5) == ["Confirmed screening"]
+    assert _stuck(anonymous_client, world, 20) == ["Confirmed screening"]
+
+
+def test_confirmation_only_history_falls_back_to_applied_at(anonymous_client, test_db, world):
+    c = _candidate(anonymous_client, world)
+    app = _app(anonymous_client, test_db, world, c, "Confirmed applied", "applied", 9, moved=False)
+    app.status_transitions = [{"from": "applied", "to": "applied", "at": _ago(0), "source": "bde_review"}]
+    test_db.commit()
+    assert _stuck(anonymous_client, world, 5) == ["Confirmed applied"]
+
+
+def test_a_genuine_change_after_a_confirmation_restarts_the_clock(anonymous_client, test_db, world):
+    c = _candidate(anonymous_client, world)
+    app = _app(anonymous_client, test_db, world, c, "Assessment after review", "screening_call", 20)
+    app.status_transitions = [*app.status_transitions,
+                              {"from": "screening_call", "to": "screening_call", "at": _ago(3), "source": "bde_review"},
+                              {"from": "screening_call", "to": "assessment", "at": _ago(2), "source": "ui"},
+                              {"from": "assessment", "to": "assessment", "at": _ago(0), "source": "bde_review"}]
+    app.status = "assessment"
+    test_db.commit()
+    assert _stuck(anonymous_client, world, 5) == []
+    assert _stuck(anonymous_client, world, 1) == ["Assessment after review"]
+
+
 def test_a_move_back_starts_the_count_again(anonymous_client, test_db, world):
     """Applied 20 days ago, a screening call 10 days ago, back to Applied 2 days ago: 2 days in Applied, not 20."""
     c = _candidate(anonymous_client, world)

@@ -11,6 +11,9 @@ const move = (to: ApplicationEvent["toStatus"], at: string): ApplicationEvent =>
   id: `e-${to}-${at}`, applicationId: "a", fromStatus: "SAVED", toStatus: to, note: null, actorUserId: null, isAutomated: false,
   createdAt: at, source: "ui", revision: null, emailId: null,
 });
+const confirmation = (status: ApplicationEvent["toStatus"], at: string): ApplicationEvent => ({
+  ...move(status, at), fromStatus: status, source: "bde_review",
+});
 const app = (status: Application["status"], events: ApplicationEvent[], appliedAt: string | null = daysAgo(40)) =>
   ({ id: `${status}-${events.length}`, status, events, appliedAt, candidateId: "c" }) as Application;
 
@@ -20,6 +23,36 @@ describe("stuck applications (the same rule as backend/applications/stuck.py)", 
     expect(isStuck(applied, 5, NOW)).toBe(true);
     expect(isStuck(app("APPLIED", [move("APPLIED", daysAgo(4.99))]), 5, NOW)).toBe(false);
     expect(daysInStatus(applied, NOW)).toBe(5);
+  });
+
+  it("keeps the status age when reviews confirm the existing status", () => {
+    const screening = app("SCREENING_CALL", [
+      move("SCREENING_CALL", daysAgo(20)),
+      confirmation("SCREENING_CALL", daysAgo(1)),
+      confirmation("SCREENING_CALL", daysAgo(0)),
+    ]);
+    expect(enteredStatusAt(screening)).toBe(daysAgo(20));
+    expect(daysInStatus(screening, NOW)).toBe(20);
+    expect(isStuck(screening, 5, NOW)).toBe(true);
+  });
+
+  it("uses appliedAt when the only history is a same-status confirmation", () => {
+    const applied = app("APPLIED", [confirmation("APPLIED", daysAgo(0))], daysAgo(9));
+    expect(enteredStatusAt(applied)).toBe(daysAgo(9));
+    expect(isStuck(applied, 5, NOW)).toBe(true);
+    expect(enteredStatusAt({ ...applied, appliedAt: null })).toBeNull();
+  });
+
+  it("restarts the clock for a genuine change after a confirmation", () => {
+    const assessment = app("ASSESSMENT", [
+      move("SCREENING_CALL", daysAgo(20)),
+      confirmation("SCREENING_CALL", daysAgo(3)),
+      { ...move("ASSESSMENT", daysAgo(2)), fromStatus: "SCREENING_CALL" },
+      confirmation("ASSESSMENT", daysAgo(0)),
+    ]);
+    expect(daysInStatus(assessment, NOW)).toBe(2);
+    expect(isStuck(assessment, 5, NOW)).toBe(false);
+    expect(isStuck(assessment, 1, NOW)).toBe(true);
   });
 
   it("falls back to when it was applied to when its last move led elsewhere, or there was none", () => {

@@ -79,3 +79,13 @@ The actor dropdown has **Extension** (`actor_type=EXTENSION`): every entry whose
   status history row whose time can't be read (`toIsoIfReadable`), as it does for the stage dates. The backend's
   stuck rule now counts from the last history row with a readable time too, so both sides skip the same rows and the
   dashboard's count still matches the list.
+
+## Status-age review fix (2026-12-02)
+
+- Same-status email review confirmations record a human decision, but do not restart time in that status. The
+  backend and website skip those entries when finding the last actual status change, keeping the existing
+  `applied_at` fallback and unreadable-date handling.
+- Regression tests cover repeated confirmations after 20 days, confirmation-only history, and a genuine later
+  status change that starts a new clock.
+- Validation: 1,112 frontend tests and all 16 backend stuck-application tests passed; typecheck passed; lint
+  completed with two existing unused-variable warnings in the extension.
