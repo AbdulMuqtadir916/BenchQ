@@ -2,7 +2,7 @@ import { z } from "zod";
 import { ApplicationStatus, LegacyApplicationStatus, type StoredApplicationStatus } from "@/lib/schemas/enums";
 import type { Application, ApplicationEvent } from "@/lib/schemas/application";
 import { fromBackendId } from "./demo-ids";
-import { toIso, toIsoOrNull } from "./shared";
+import { toIsoIfReadable, toIsoOrNull } from "./shared";
 
 /**
  * backend/api/routes_applications.py `_app_to_dict`. Only the fields the frontend `Application` needs are read.
@@ -72,9 +72,16 @@ export function toBackendStatus(status: ApplicationStatus): string {
   return status.toLowerCase();
 }
 
+/**
+ * The status history as events. A row whose time can't be read is left out: an event needs a time, and one odd old row
+ * must not stop the whole list. The backend skips the same rows when it counts stuck applications
+ * (backend/applications/stuck.py), so the dashboard and the list still agree.
+ */
 function toEvents(dto: BackendApplication): ApplicationEvent[] {
   const events: ApplicationEvent[] = [];
   dto.status_transitions.forEach((transition, index) => {
+    const createdAt = toIsoIfReadable(transition.at);
+    if (createdAt === null) return;
     const to = toFrontendStatus(transition.to);
     events.push({
       id: transition.event_id ?? `${dto.id}:${index}`,
@@ -87,7 +94,7 @@ function toEvents(dto: BackendApplication): ApplicationEvent[] {
       source: transition.source ?? null,
       revision: transition.revision ?? null,
       emailId: transition.email_id ? fromBackendId(transition.email_id) : null,
-      createdAt: toIso(transition.at),
+      createdAt,
     });
   });
   return events;
@@ -105,7 +112,7 @@ function stageDates(dto: BackendApplication): Pick<Application, "firstResponseAt
   const moves = dto.status_transitions
     // An undone automatic move never happened as far as the stage dates go, nor did the Undo that took it back.
     .filter((move) => move.source !== "email_undo" && !(move.event_id && undone.has(move.event_id)))
-    .map((move) => ({ from: move.from ? toFrontendStatus(move.from) : null, to: toFrontendStatus(move.to), at: toIsoOrNull(move.at) }))
+    .map((move) => ({ from: move.from ? toFrontendStatus(move.from) : null, to: toFrontendStatus(move.to), at: toIsoIfReadable(move.at) }))
     .filter((move): move is typeof move & { at: string } => move.at !== null)
     .sort((a, b) => a.at.localeCompare(b.at));
   const firstMove = (test: (move: (typeof moves)[number]) => boolean) => moves.find(test)?.at ?? null;

@@ -25,6 +25,8 @@ import { EmptyState } from "@/components/app/empty-state";
 import { Button } from "@/components/ui/button";
 import { FilterChips, type FilterChip } from "@/components/app/filter-chips";
 import { filterApplications } from "@/lib/derive/list-filters";
+import { daysInStatus, parseStuckDays } from "@/lib/derive/stuck";
+import { StuckDaysField } from "@/components/app/stuck-days-field";
 import { useNow } from "@/lib/hooks/use-now";
 import { useTeam } from "@/lib/hooks/use-team";
 import { useHref } from "@/lib/routes/use-href";
@@ -86,6 +88,8 @@ function ApplicationsList() {
 
   // Until the team arrives there is no name to show, so the chip says nothing rather than "no longer on the team".
   const scopedTeam = teamQuery.data && scopeTeam(principal, teamQuery.data, candidatesQuery.data ?? []);
+  // "In one status for N days or more" (lib/derive/stuck.ts), from a dashboard chip or typed here.
+  const stuckDays = parseStuckDays(search.stuck);
   const personName = (id: string) => scopedTeam?.find((user) => user.id === id)?.name
     ?? (teamQuery.isLoading || candidatesQuery.isLoading ? "…" : "Unknown team member");
   const chips: FilterChip[] = [
@@ -95,8 +99,9 @@ function ApplicationsList() {
     search.manager ? { key: "manager", label: `Team: ${personName(search.manager)}`, onRemove: () => setSearch({ manager: "" }) } : null,
     search.bde ? { key: "bde", label: `BDE: ${personName(search.bde)}`, onRemove: () => setSearch({ bde: "" }) } : null,
     search.candidate ? { key: "candidate", label: `Candidate: ${candidateName(search.candidate)}`, onRemove: () => setSearch({ candidate: "" }) } : null,
+    stuckDays !== null ? { key: "stuck", label: `In one status ${stuckDays}+ days`, onRemove: () => setSearch({ stuck: "" }) } : null,
   ].filter((chip): chip is FilterChip => chip !== null);
-  const clearFilters = () => setSearch({ status: "", reached: "", by: "applied", period: "", manager: "", bde: "", candidate: "" });
+  const clearFilters = () => setSearch({ status: "", reached: "", by: "applied", period: "", manager: "", bde: "", candidate: "", stuck: "" });
 
   const { applications: shown, saving } = useWithPendingMoves(apps);
 
@@ -123,6 +128,9 @@ function ApplicationsList() {
         ))}
       </div>
       <FilterChips chips={chips} onClear={clearFilters} />
+      {stuckDays !== null ? (
+        <div className="mb-4"><StuckDaysField days={stuckDays} onChange={(days) => setSearch({ stuck: String(days) })} /></div>
+      ) : null}
 
       {loadError ? <ErrorState error={loadError} onRetry={retry} /> : applicationsQuery.isLoading || candidatesQuery.isLoading ? <SkeletonCard /> : chips.length && apps.length === 0 ? (
         <EmptyState variant="filtered" icon={SearchX} title="No applications match these filters" description="Remove a filter above, or clear them all to see every application."
@@ -136,7 +144,7 @@ function ApplicationsList() {
             onOpen={(id) => router.push(toHref("applications.detail", { id }))} />
         </>
       ) : view === "table" ? (
-        <TableView apps={apps} candidateName={candidateName} />
+        <TableView apps={apps} candidateName={candidateName} now={stuckDays !== null ? now : null} />
       ) : (
         <CalendarView apps={apps} candidateName={candidateName} />
       )}
@@ -150,13 +158,20 @@ function withoutKey(errors: Record<string, ErrorText>, id: string): Record<strin
   return next;
 }
 
-function TableView({ apps, candidateName }: { apps: Application[]; candidateName: (id: string) => string }) {
+/** `now`: with the stuck filter on, each row also says how long it has been in its status. */
+function TableView({ apps, candidateName, now }: { apps: Application[]; candidateName: (id: string) => string; now: Date | null }) {
+  const inStatus = (app: Application) => (now ? daysInStatus(app, now) : null);
   const columns: ColumnDef<Application, unknown>[] = [
     { id: "candidate", accessorFn: (a) => candidateName(a.candidateId), header: "Candidate", cell: ({ row }) => <span className="text-body-strong">{candidateName(row.original.candidateId)}</span> },
     { id: "job", accessorFn: (a) => a.jobTitleAtApply, header: "Role", cell: ({ row }) => <span className="text-[var(--color-text-2)]">{row.original.jobTitleAtApply}</span> },
     { id: "company", accessorFn: (a) => a.companyNameAtApply, header: "Company" },
     { id: "status", accessorFn: (a) => a.status, header: "Status", cell: ({ row }) => <Tag tone={STATUS_TONE[row.original.status]}>{STATUS_LABEL[row.original.status]}</Tag> },
     { id: "applied", accessorFn: (a) => a.appliedAt ?? "", header: "Applied", cell: ({ row }) => row.original.appliedAt ? <DualTimestamp iso={row.original.appliedAt} format="relative" className="text-[var(--color-text-3)]" /> : <span className="text-[var(--color-text-3)]">—</span> },
+    ...(now ? [{ id: "in-status", accessorFn: (a: Application) => inStatus(a) ?? -1, header: "In this status",
+      cell: ({ row }: { row: { original: Application } }) => {
+        const days = inStatus(row.original);
+        return <span className="tabular text-[var(--color-text-2)]">{days === null ? "—" : `${days} ${days === 1 ? "day" : "days"}`}</span>;
+      } }] : []),
   ];
   return <DataTable columns={columns} data={apps} getRowId={(a) => a.id} isRowSelectable={false} searchPlaceholder="Search applications…" storageKey="applications-table" pagination pageSize={15} />;
 }

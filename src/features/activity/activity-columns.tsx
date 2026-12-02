@@ -17,14 +17,17 @@ interface ActivityColumnOptions {
   summaryAction?: (entry: LedgerEntry) => ReactNode;
 }
 
-/** With dates picked, "When" shows the exact time; otherwise how long ago. */
-export function activityColumns(isExactTime: boolean, { hasFirm, hasNoCandidate, summaryAction }: ActivityColumnOptions = {}): ColumnDef<LedgerEntry, unknown>[] {
+/**
+ * "Date and time" first, in the reader's time zone (time-zone.tsx), and "When", how long ago, last (decided
+ * 2026-12-01). Sorting by either is sorting by time; the column that sorts is "Date and time".
+ */
+export function activityColumns(timeZone: string, { hasFirm, hasNoCandidate, summaryAction }: ActivityColumnOptions = {}): ColumnDef<LedgerEntry, unknown>[] {
   return [
     {
       id: "when",
       accessorFn: (entry) => entry.createdAt,
-      header: "When",
-      cell: ({ row }) => <DualTimestamp iso={row.original.createdAt} format={isExactTime ? "absolute" : "relative"} primary="ist" className="whitespace-nowrap text-[var(--color-text-3)]" />,
+      header: "Date and time",
+      cell: ({ row }) => <DualTimestamp iso={row.original.createdAt} format="zoned" timeZone={timeZone} className="whitespace-nowrap text-[var(--color-text-2)]" />,
     },
     {
       id: "actor",
@@ -77,6 +80,13 @@ export function activityColumns(isExactTime: boolean, { hasFirm, hasNoCandidate,
           {summaryAction?.(row.original)}
         </div>
       ),
+    },
+    {
+      id: "ago",
+      accessorFn: (entry) => entry.createdAt,
+      header: "When",
+      enableSorting: false,
+      cell: ({ row }) => <DualTimestamp iso={row.original.createdAt} format="relative" className="whitespace-nowrap text-[var(--color-text-3)]" />,
     },
   ];
 }

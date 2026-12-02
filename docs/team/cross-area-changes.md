@@ -3,6 +3,21 @@
 When a PR has to change something in another person's area (`docs/team/README.md` §2–§3), it is agreed first and
 listed here: what changed, in whose area, and why. Newest PR first.
 
+## Activity log PR 9 (`activity-log/pr9-extension-actor-stuck-applications`, Umamah, 2026-12-01)
+
+The extension in Activity, a time zone choice, stuck applications
+([pr-changes/activity-log-pr9-extension-actor-stuck-applications.md](./pr-changes/activity-log-pr9-extension-actor-stuck-applications.md)).
+
+| Area (owner) | File | What changed | Why |
+|---|---|---|---|
+| Request log (Uzair) | `backend/request_log.py` | Sets `backend/auth/client.py`'s `client` for each request from `X-BenchQ-Client`, beside the request id, and resets it after. | Activity names an extension action "Name (Extension)". |
+| CORS (Uzair) | `backend/main.py`, `backend/tests/test_cors.py` | `X-BenchQ-Client` joins the allowed headers. | The extension sends it on every call (Arbaz's #169). |
+| Résumé tailoring (Zuhair) | `backend/resume_tailor/runs.py` (`_finish`, `run_tailoring`), `backend/api/routes_resume_tailoring.py`, `backend/tests/test_resume_tailor_routes.py` | A tailored résumé's entry is `ledger.record_agent`'s ("AI agent (Name)", or "AI agent (Name, Extension)"), not the person's; the run carries `from_extension` from its start. Same summary, model and candidate. | Decided 2026-12-01: tailoring shows the AI agent working for the person. |
+| Applications (Samad) | `backend/api/routes_applications.py` (`list_applications`, `_application_scope`), new `backend/applications/stuck.py` | Optional `stuck_days` filter; nothing else changes. | The dashboards' stuck applications, the same list through the API. |
+| Applications page (Samad) | `src/app/[firm]/(app)/(workspace)/applications/page.tsx`, `src/lib/schemas/list-search.ts`, `src/lib/derive/list-filters.ts` | `?stuck=N` filter: a chip, a days field, and an "In this status" column in the table view. | Where the dashboard's chip opens. |
+| BDE dashboard (shared) | `src/features/dashboard/bde-dashboard.tsx`, `src/features/dashboard/dashboard-errors.test.ts` | A "Needs attention" row at the top: the BDE's longest-stuck applications (no days field on the dashboard). | Decided 2026-12-01. |
+| Timestamps (shared) | `src/components/app/dual-timestamp.tsx`, `src/lib/format/timezone.ts` | A `zoned` format: one time zone, named ("28 Nov 2026, 11:42 PM IST"). The other formats are unchanged. | Activity's Date and time column. |
+
 ## Production hardening, backend (`feat/production-hardening-backend`, Uzair, 2026-11-23)
 
 Production layer step 6 ([uzair.md](./uzair.md), "Step 6"). **Abdul to confirm the rows in his areas in review.**

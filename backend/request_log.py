@@ -17,6 +17,7 @@ from starlette.datastructures import MutableHeaders
 from starlette.requests import Request
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from backend.auth import client
 from backend.auth.access import SAVED_ROUTE, route_key
 from backend.logging_setup import LOGGED_MARK, request_id
 
@@ -64,6 +65,8 @@ class RequestLog:
 
         rid = _incoming_id(scope)
         token = request_id.set(rid)
+        # Which app asked (the extension says so in a header), for the Activity entries this request writes.
+        client_token = client.client.set(client.from_scope(scope))
         scope.setdefault("state", {})["request_id"] = rid
         key = route_key(scope["app"], Request(scope)) if "app" in scope else None
         method = scope["method"]
@@ -99,3 +102,4 @@ class RequestLog:
             level = logging.DEBUG if key in QUIET_ROUTES else logging.INFO
             logger.log(level, "%s %s %s %sms", method, route, status, duration_ms, extra={"fields": fields})
             request_id.reset(token)
+            client.client.reset(client_token)

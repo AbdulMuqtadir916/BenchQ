@@ -9,6 +9,13 @@ contract changes and the migration number with Abdul.
 
 ## Status
 
+**Activity log PR 9 (2026-12-01):** branch `activity-log/pr9-extension-actor-stuck-applications` from `main`. Actions
+from the Chrome extension show as "Name (Extension)" in Activity (and "AI agent (Name, Extension)"), with an Extension
+actor filter; tailoring entries are the AI agent's; Activity has Date and time first, When last, and an IST / firm time
+zone choice remembered in the browser; the dashboards show one notice, "N applications stuck in one status for D days" (D = the longest any application has sat in its status), above the period tabs; its link opens Applications, where the days can be changed.
+No new field; the `docs/02` §10 lines are for Abdul to confirm. Change document:
+[pr-changes/activity-log-pr9-extension-actor-stuck-applications.md](./pr-changes/activity-log-pr9-extension-actor-stuck-applications.md).
+
 **Activity logs (from 2026-11-05):** the ledger plan, agreed with Abdul, runs as one branch per PR named `activity/…`.
 PR 1 (`activity/pr1-role-access-on-server`): each role reads only its own part of the ledger on the server (07 Q65).
 Change document: [pr-changes/activity-pr1-role-access-on-server.md](./pr-changes/activity-pr1-role-access-on-server.md).

@@ -12,7 +12,7 @@ import { http } from "./http";
  */
 export type LedgerQuery = LedgerFilters & { limit?: number; offset?: number; sort?: "when" | "actor" | "action"; dir?: "asc" | "desc" };
 
-/** What every read of the log narrows by. Dates are days in the firm's own time zone, YYYY-MM-DD. */
+/** What every read of the log narrows by. Dates are days in `tz`'s time zone (IST unless "firm"), YYYY-MM-DD. */
 export type LedgerFilters = {
   entityType?: string;
   entityId?: string;
@@ -22,10 +22,13 @@ export type LedgerFilters = {
   actorId?: string;
   /** One manager's team, as it was when each row was written. */
   teamId?: string;
-  actorType?: LedgerEntry["actorType"];
+  /** An actor kind, or EXTENSION: every entry sent from the Chrome extension, whoever sent it. */
+  actorType?: LedgerEntry["actorType"] | "EXTENSION";
   fromDate?: string;
   toDate?: string;
   q?: string;
+  /** Whose days: IST (the default) or the firm's own time zone (decided 2026-12-01). */
+  tz?: "ist" | "firm";
 };
 
 const backendId = (value: string | undefined) => (value === undefined ? undefined : toBackendId(value));
@@ -41,6 +44,7 @@ export const filterQuery = (filters: LedgerFilters) => ({
   from_date: filters.fromDate,
   to_date: filters.toDate,
   q: filters.q,
+  tz: filters.tz,
 });
 
 /**

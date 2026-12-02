@@ -304,19 +304,20 @@ def test_search_covers_summary_person_and_record_and_takes_wildcards_literally(a
         assert len(_summaries(anonymous_client, world, world.owner, query)) == expected, query
 
 
-def test_days_are_the_firms_own(anonymous_client, test_db, world):
-    """20:00 UTC on the 3rd is 01:30 on the 4th in Asia/Kolkata, and 20:00 on the 3rd in UTC."""
+def test_days_are_ist_unless_the_reader_picks_the_firms_own(anonymous_client, test_db, world):
+    """20:00 UTC on the 3rd is 01:30 on the 4th in IST, and 20:00 on the 3rd in UTC (decided 2026-12-01)."""
     moment = datetime(2026, 3, 3, 20, 0, tzinfo=timezone.utc)
     ledger.record(test_db, actor=world.bea, action="UPDATE", entity_type="user", entity_id=world.bea.id,
                   entity_label="Bea", summary="Late", firm_id=world.id, candidate_id=None, at=moment)
-    test_db.commit()
-    assert test_db.get(Firm, world.id).primary_timezone == "Asia/Kolkata"
-    assert _summaries(anonymous_client, world, world.owner, "?from_date=2026-03-04&to_date=2026-03-04") == ["Late"]
-    assert _summaries(anonymous_client, world, world.owner, "?from_date=2026-03-03&to_date=2026-03-03") == []
     test_db.get(Firm, world.id).primary_timezone = "UTC"
     test_db.commit()
-    assert _summaries(anonymous_client, world, world.owner, "?from_date=2026-03-03&to_date=2026-03-03") == ["Late"]
-    assert _summaries(anonymous_client, world, world.owner, "?from_date=2026-03-04&to_date=2026-03-04") == []
+    on = lambda day, tz="": _summaries(anonymous_client, world, world.owner, f"?from_date={day}&to_date={day}{tz}")
+    for tz in ("", "&tz=ist"):                                     # IST, the default
+        assert (on("2026-03-04", tz), on("2026-03-03", tz)) == (["Late"], [])
+    assert (on("2026-03-03", "&tz=firm"), on("2026-03-04", "&tz=firm")) == (["Late"], [])
+    assert _people(anonymous_client, world, world.owner)[0]["timezone"] == "Asia/Kolkata"
+    assert _people(anonymous_client, world, world.owner, "?tz=firm")[0]["timezone"] == "UTC"
+    assert anonymous_client.get(f"{world.url}?tz=utc", headers=_as_session(world, world.owner)).status_code == 422
 
 
 # ── Paging ────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -429,7 +430,8 @@ def test_a_day_when_the_clocks_change_is_23_hours_long(anonymous_client, test_db
     start, end = datetime(2026, 3, 8, 5, 0, tzinfo=timezone.utc), datetime(2026, 3, 9, 4, 0, tzinfo=timezone.utc)
     for name, moment in (("end of 7th", start - one), ("start of 8th", start), ("end of 8th", end - one), ("start of 9th", end)):
         _at(test_db, world, name, moment)
-    day = lambda d: _summaries(anonymous_client, world, world.owner, f"?from_date=2026-03-{d}&to_date=2026-03-{d}")
+    query = lambda d: f"?from_date=2026-03-{d}&to_date=2026-03-{d}&tz=firm"
+    day = lambda d: _summaries(anonymous_client, world, world.owner, query(d))
     assert (day("07"), day("08"), day("09")) == (["end of 7th"], ["end of 8th", "start of 8th"], ["start of 9th"])
 
 
@@ -467,7 +469,7 @@ def test_the_owner_gets_everyone_with_derived_counts(anonymous_client, test_db, 
     assert (people["Bea"]["actions"], people["Cara"]["actions"], people["Mira"]["actions"]) == (2, 1, 0)
     assert people["Bea"]["manager_id"] == str(world.mira.id)
     assert body["total"] == 3 and body["timezone"] == "Asia/Kolkata"
-    assert body["actor_types"] == ["USER", "SYSTEM", "AGENT", "PLATFORM_ADMIN"]
+    assert body["actor_types"] == ["USER", "SYSTEM", "AGENT", "PLATFORM_ADMIN", "EXTENSION"]
 
 
 def test_an_ai_action_counts_for_the_person_it_worked_for(anonymous_client, test_db, world):
@@ -481,14 +483,14 @@ def test_an_ai_action_counts_for_the_person_it_worked_for(anonymous_client, test
 def test_a_manager_gets_their_team_and_no_system_filter(anonymous_client, world):
     body, people = _people(anonymous_client, world, world.mira)
     assert set(people) == {"Mira", "Bea", "Ben"}
-    assert body["actor_types"] == ["USER", "AGENT"]
+    assert body["actor_types"] == ["USER", "AGENT", "EXTENSION"]
 
 
-def test_a_bde_gets_only_themselves_and_no_type_filter(anonymous_client, test_db, world):
+def test_a_bde_gets_only_themselves_and_only_the_extension_filter(anonymous_client, test_db, world):
     _log(test_db, world.bea, "One")
     body, people = _people(anonymous_client, world, world.bea)
     assert list(people) == ["Bea"] and people["Bea"]["actions"] == 1
-    assert body["actor_types"] == []
+    assert body["actor_types"] == ["EXTENSION"]          # their own extension actions (PR 9)
 
 
 def test_someone_who_left_is_a_former_member_only_if_they_have_rows(anonymous_client, test_db, world):
@@ -651,9 +653,9 @@ def test_the_calendar_dots_follow_midnight_and_a_day_when_the_clocks_change(anon
                          ("end of 8th", datetime(2026, 3, 9, 3, 59, 59, 999999, tzinfo=timezone.utc)),
                          ("start of 9th", datetime(2026, 3, 9, 4, 0, tzinfo=timezone.utc))):
         _at(test_db, world, name, moment)
-    days = _read(anonymous_client, world, world.owner, "?from_date=2026-03-07&to_date=2026-03-09", "/days")
+    days = _read(anonymous_client, world, world.owner, "?from_date=2026-03-07&to_date=2026-03-09&tz=firm", "/days")
     assert days == ["2026-03-07", "2026-03-08", "2026-03-09"]
-    assert _summaries(anonymous_client, world, world.owner, "?from_date=2026-03-08&to_date=2026-03-08") == [
+    assert _summaries(anonymous_client, world, world.owner, "?from_date=2026-03-08&to_date=2026-03-08&tz=firm") == [
         "end of 8th", "start of 8th"]
 
 

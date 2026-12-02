@@ -4,6 +4,7 @@ import { stageRank } from "@/components/app/applications/status-meta";
 import type { Candidate } from "@/lib/schemas/candidate";
 import type { ApplicationDate, ApplicationsSearchState, BenchBand, CandidatesSearchState, ListPeriod } from "@/lib/schemas/list-search";
 import { effectiveEvents, reachedStatuses } from "./funnel";
+import { isStuck, parseStuckDays } from "./stuck";
 
 /**
  * The rules behind the Applications and Candidates filters. The dashboard counts with the same rules, so a number on
@@ -74,6 +75,7 @@ export function filterApplications(applications: readonly Application[], filters
   candidates: readonly Candidate[], now: Date): Application[] {
   const byId = new Map(candidates.map((candidate) => [candidate.id, candidate]));
   const window = filters.period ? periodWindow(filters.period, now) : null;
+  const stuckDays = parseStuckDays(filters.stuck);
   return applications.filter((app) => {
     const candidate = byId.get(app.candidateId);
     if (filters.candidate && app.candidateId !== filters.candidate) return false;
@@ -82,6 +84,7 @@ export function filterApplications(applications: readonly Application[], filters
     if (filters.status && app.status !== filters.status) return false;
     if (filters.reached && !reachedStatuses(app).has(filters.reached)) return false;
     if (window && !happenedIn(app, filters.by, window)) return false;
+    if (stuckDays !== null && !isStuck(app, stuckDays, now)) return false;
     return true;
   });
 }
