@@ -23,6 +23,7 @@ describe("the extension's manifest", () => {
     expect(manifest.permissions).toEqual(["sidePanel", "scripting", "storage", "webNavigation", "declarativeNetRequest"]);
     expect(manifest.side_panel).toEqual({ default_path: "index.html" });
     expect(Object.keys(manifest.commands)).toEqual(["run-autofill", "mark-applied"]);
+    expect(manifest.commands["run-autofill"].suggested_key.default).toBe("Alt+Shift+F");
     expect(manifest.background.service_worker).toBe("background.js");
     expect(Number(manifest.minimum_chrome_version)).toBeGreaterThanOrEqual(114); // the side panel API
   });

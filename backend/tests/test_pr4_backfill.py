@@ -13,7 +13,7 @@ from backend.tests.test_pr3_matching import matching_case, mailbox_case, email  
 from backend.tests.test_pr3_pipeline import decision, pipeline  # noqa: F401 (fixture)
 
 CFG = SimpleNamespace(provider='openrouter', model='synthetic-test-only', api_key='synthetic-not-real',
-                      prompts={}, preset_id=None, preset_version=None)
+                      prompts={}, preset_id=None, preset_version=None, preset_version_id=None)
 
 
 @pytest.fixture

@@ -48,7 +48,7 @@ describe("the Résumés tab's cards", () => {
   });
 
   it("describes versions without internal terms", () => {
-    const [newest, first] = [{ id: "a", number: 2, createdAt: "", createdByUserId: "", isLatest: true, madeByLead: false }, { id: "b", number: 1, createdAt: "", createdByUserId: "", isLatest: false, madeByLead: false }];
+    const [newest, first] = [{ id: "a", number: 2, createdAt: "", createdByUserId: "", isLatest: true, madeByLead: false, matchScore: null }, { id: "b", number: 1, createdAt: "", createdByUserId: "", isLatest: false, madeByLead: false, matchScore: null }];
     expect(versionLine(newest, "Ben", "4 minutes ago", "UPLOAD")).toBe("Version 2 · current · Ben · 4 minutes ago");
     expect(versionLine(first, "Abdul", "5 hours ago", "UPLOAD")).toBe("Version 1 · uploaded file · Abdul · 5 hours ago");
     expect(versionLine(first, null, "5 hours ago", "PROMOTED")).toBe("Version 1 · copied from another résumé · 5 hours ago");

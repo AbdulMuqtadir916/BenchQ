@@ -10,6 +10,10 @@ export const AiPresetVersionSchema = z.object({
 });
 export type AiPresetVersion = z.infer<typeof AiPresetVersionSchema>;
 
+/** A version in a preset's history: `isUsed` when a run used it, so it can't be deleted (a preset test isn't a run). */
+export const AiPresetHistoryEntrySchema = AiPresetVersionSchema.extend({ isUsed: z.boolean() });
+export type AiPresetHistoryEntry = z.infer<typeof AiPresetHistoryEntrySchema>;
+
 export const AiPresetSchema = z.object({
   id: z.string(),
   module: z.string(),

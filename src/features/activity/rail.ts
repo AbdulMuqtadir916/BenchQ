@@ -130,7 +130,10 @@ export interface ActorOption {
   label: string;
 }
 
-/** The actor list: the people the reader may see, then the AI agent, and System where the reader's rows include it. */
+/**
+ * The actor list: the people the reader may see, then the AI agent, System where the reader's rows include it, and
+ * Extension (everything sent from the Chrome extension) where the backend offers it.
+ */
 export function actorOptions(people: LedgerPerson[], viewer: Viewer, actorTypes: readonly string[]): ActorOption[] {
   const named = people
     .filter((person) => viewer.scope === "own" || isManagerRow(person) || isBdeRow(person))
@@ -140,5 +143,6 @@ export function actorOptions(people: LedgerPerson[], viewer: Viewer, actorTypes:
     ...named,
     { value: "AGENT", label: "AI agent" },
     ...(actorTypes.includes("SYSTEM") ? [{ value: "SYSTEM", label: "System" }] : []),
+    ...(actorTypes.includes("EXTENSION") ? [{ value: "EXTENSION", label: "Extension" }] : []),
   ];
 }

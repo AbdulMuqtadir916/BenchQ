@@ -60,6 +60,11 @@ export const BdeDashboardSchema = z.object({
 export type BdeDashboard = z.infer<typeof BdeDashboardSchema>;
 
 const ActorType = z.enum(["USER", "SYSTEM", "AGENT", "PLATFORM_ADMIN", "UNKNOWN"]);
+/**
+ * What the actor filter offers: an entry's actor type, or EXTENSION, every entry sent from the Chrome extension (an
+ * entry's own type stays USER or AGENT, its actor named "Name (Extension)"; docs/02 §10, 2026-12-01).
+ */
+const ActorFilter = z.enum([...ActorType.options, "EXTENSION"]);
 
 export const LedgerEntrySchema = z.object({
   id: z.string(),
@@ -135,7 +140,7 @@ export type LedgerPerson = z.infer<typeof LedgerPersonSchema>;
 
 export const LedgerPeopleSchema = z.object({
   /** The actor types this reader may filter by. */
-  actorTypes: z.array(ActorType),
+  actorTypes: z.array(ActorFilter),
   /** Rows in the view, whoever is picked. */
   total: z.number().int(),
   /** Rows on show, with the person or team picked. */
@@ -149,7 +154,7 @@ export type LedgerPeople = z.infer<typeof LedgerPeopleSchema>;
 /** The counts beside the Super Admin's log. */
 export const PlatformActivityOverviewSchema = z.object({
   timezone: z.string(),
-  actorTypes: z.array(ActorType),
+  actorTypes: z.array(ActorFilter),
   total: z.number().int(),
   matching: z.number().int(),
   failed: z.number().int(),

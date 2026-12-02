@@ -59,4 +59,15 @@ lab's labelled sets, which are gone):
 7. `ats_match.py` returns `wrong_level` (held at 40 for far more years asked, or a level two rungs away), which a
    search leaves out (2026-11-16, Q70). It changes no score, so the version stays `benchq.2`.
 
+benchq.3 (match-1.7, 2026-11-25; the first measured against a reference: three AI judges on 51 real jobs, rank
+agreement 0.35 → 0.65, false highs 4 → 0; docs/team/ats-score.md "Measured"; tests/test_match_17.py):
+8. `main_skills.py` `technologies(any_tag=)`: the dictionary's lower-case tags count when the posting writes them as a
+   product name, except `PLACE_OR_NOISE`; the résumé's side takes every tag.
+9. `work_auth.py` `GREEN_CARD_ONLY`: "US Citizen or Green Card holder (required)", "USC/GC holders required".
+10. `job_quality.py` `_open_at_home`: a job located abroad whose description takes the candidate's country isn't abroad.
+11. `ats_match.py`: "N years of relevant/professional work" read as years asked; a role for enrolled students held at
+    CAP; `YEARS_SHORT_KEPT`; the title's share half `title_fit`, half word Jaccard; soft skills only (no "other"
+    keywords) and not in a technical use (`_TECHNICAL_USE`); thin evidence (`THIN_WEIGHT`, `THIN_PRIOR`, only
+    lowering); `KEPT_BY_MAIN_SKILLS` 0.6 / 0.75 / 0.9.
+
 `match/score.py` is BenchQ's own: the only door into the package.

@@ -58,6 +58,7 @@ NOT_LOGGED: dict[tuple[str, str], str] = {
     ("api/routes_inbox.py", "start_candidate_google_oauth"): "only starts Google's consent; confirm_mailbox logs the connection",
     ("api/routes_inbox.py", "cancel_mailbox"): "drops an unconfirmed attempt; nothing was connected",
     ("api/routes_ai_presets.py", "test_preset"): "runs a preset on a pasted sample; nothing is saved",
+    ("api/routes_assistant.py", "ask"): "answers a Super Admin from read-only tools; nothing is saved",
 
 
     ("main.py", "telegram_webhook"): NOT_FIRM_ACTIVITY,
@@ -81,6 +82,8 @@ LEDGER_READERS = {
     ("api/routes_ledger.py", "_has_history"): "whether a picked person has rows, inside `_limit_to_reader`",
     ("api/routes_admin.py", "list_audit"): "the Super Admin's audit across the platform",
     ("api/routes_admin_activity.py", "_rows"): "the Super Admin's log, which has no role limit",
+    ("assistant/tools.py", "audit_summary"): "the Super Admin's assistant: counts only, never an entry's text",
+    ("assistant/tools.py", "_last_activity"): "the Super Admin's assistant: each firm's newest date only",
     ("api/routes_admin_activity.py", "entry_ip"): "one failed sign-in's IP, for the Super Admin",
     ("auth/ledger.py", "record_sign_in_failure"): "finds the row a repeat try adds to; serves no one",
     ("scripts/seed_demo.py", "reset"): "clears local demo data; serves no one",

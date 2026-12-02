@@ -62,7 +62,7 @@ def test_the_preflight_lists_only_the_methods_and_headers_benchq_uses(anonymous_
     assert {m.strip() for m in r.headers["access-control-allow-methods"].split(",")} == {
         "GET", "POST", "PUT", "PATCH", "DELETE"}
     assert {h.strip().lower() for h in r.headers["access-control-allow-headers"].split(",")} == SAFELISTED | {
-        "x-request-id"}
+        "x-request-id", "x-benchq-client"}             # the extension names itself (backend/auth/client.py)
     assert r.headers["access-control-max-age"] == "600"
 
 

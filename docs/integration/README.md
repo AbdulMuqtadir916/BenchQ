@@ -296,6 +296,9 @@ docker compose exec -T backend python -m pytest backend/tests -q -o asyncio_mode
 The schema is built once per run by `alembic upgrade head`, and every table is emptied before each test.
 Tests refuse to run against a database whose name does not end in `_test`. To run pytest on your machine
 instead of in the container, set `TEST_DATABASE_URL=postgresql://jobnavigator:password@localhost:5433/jobnavigator_test`.
+Every test needs that database, even one that never touches it (`test_resume_tailor_competency_gate.py`,
+`test_phone_numbers.py`): `backend/tests/conftest.py` empties the tables before each test. To run such a file without
+a database, add `--noconftest`.
 A test that needs a row another table points to (a `Job` for `job_runs.target_job_id`, a `Search` for
 `scrape_log.search_id`) must create it first: the foreign keys are real now (`tests/r4_support.make_job`).
 CI (`.github/workflows/ci.yml`) starts on every PR into `main` and runs the suites affected by its changed files.

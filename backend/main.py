@@ -38,6 +38,8 @@ from backend.api.routes_auth import router as auth_router
 from backend.api.routes_admin import router as admin_router
 from backend.api.routes_admin_activity import router as admin_activity_router
 from backend.api.routes_ai_presets import router as ai_presets_router
+from backend.api.routes_usage import router as usage_router
+from backend.api.routes_assistant import router as assistant_router
 from backend.api.routes_firms import router as firms_router
 from backend.api.routes_invites import router as invites_router
 from backend.api.routes_team import router as team_router
@@ -149,7 +151,7 @@ app.add_middleware(
     allow_origins=ALLOWED_ORIGINS,
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
-    allow_headers=["Content-Type", REQUEST_ID_HEADER],
+    allow_headers=["Content-Type", REQUEST_ID_HEADER, "X-BenchQ-Client"],  # the extension's name (auth/client.py)
     expose_headers=["Retry-After", REQUEST_ID_HEADER],
     max_age=600,
 )
@@ -235,6 +237,8 @@ app.include_router(notifications_router, prefix="/api")
 app.include_router(admin_router, prefix="/api")
 app.include_router(admin_activity_router, prefix="/api")
 app.include_router(ai_presets_router, prefix="/api")
+app.include_router(usage_router, prefix="/api")
+app.include_router(assistant_router, prefix="/api")
 app.include_router(firms_router, prefix="/api")
 app.include_router(invites_router, prefix="/api")
 app.include_router(team_router, prefix="/api")

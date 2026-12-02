@@ -14,8 +14,44 @@ lab's "v18" of 2026-11-13: JobNavigator's match-1.1 with the lab's patches and t
 `backend/match/` (the list of files and changes is in [`backend/UPSTREAM.md`](../../backend/UPSTREAM.md)).
 `backend/match/score.py` is the only door into it; `backend/match/store.py` stores what it works out.
 
-The version is `match-1.6+benchq.2` (`backend/match/ats_match.py` `VERSION`; benchq.2 on 2026-11-16, Q58–Q62).
-Changing the calculator means changing the version: every stored score is then worked out again (below).
+The version is `match-1.7+benchq.3` (`backend/match/ats_match.py` `VERSION`; benchq.2 on 2026-11-16, Q58–Q62;
+benchq.3 on 2026-11-25, below). Changing the calculator means changing the version: every stored score is then worked
+out again (below).
+
+### Measured (benchq.3, 2026-11-25)
+
+The first version measured against a reference: 51 real jobs of two candidates (Adnan, .NET; Zuhair, GenAI), each
+judged 0–100 by three AI recruiters (Claude Haiku 5.5, GPT-6 Luna Pro, DeepSeek V4.1 Flash; they agree with each
+other at 0.73–0.87 rank correlation). Benchmark, labels and scripts: `~/Downloads/match_benchmark` (README there).
+
+| Calculator | Rank agreement with the judges | Mean error | Scored ≥80, judges <50 | Scored <50, judges ≥75 |
+|---|---|---|---|---|
+| match-1.6+benchq.2 | 0.35 | 23.5 | 4 | 1 |
+| **match-1.7+benchq.3** | **0.65** | **13.8** | **0** | **0** |
+| TF-IDF cosine (open-source checkers) | 0.43 | 19.9 | 1 | 4 |
+| Keyword coverage, whole dictionary (SkillNER-style) | 0.35 | 18.6 | 1 | 3 |
+| 70% TF-IDF + 30% coverage | 0.47 | 17.3 | 1 | 3 |
+| Jaccard of words / of skills | 0.46 / 0.26 | — | 0 | 9 |
+
+What changed, each found in the benchmark and pinned in `backend/tests/test_match_17.py`:
+
+1. **The dictionary's tags count.** 14,196 of its 14,540 names are lower-case Stack Overflow tags, and all were left
+   out, so a job's headline platform (Sitefinity, OpenText, CRM) was invisible and the job scored 99 without it. A
+   tag now counts when the posting writes it as a product name (a capital, a digit or symbol), except a few place
+   names (`PLACE_OR_NOISE`); on the résumé's side every tag counts (`technologies(any_tag=True)`).
+2. **"US Citizen or Green Card holder (required)"** and "USC/GC holders required" rule out an H-1B candidate.
+3. **A job located abroad that takes US candidates** ("for candidates based in the United States or Canada") is not
+   abroad.
+4. **"2–5 years of relevant work"** is read as years asked.
+5. **A role for enrolled students** ("currently enrolled in…") is held at 40. "Intern" in the title alone isn't.
+6. **Under half the years asked** (2+) keeps 70% of the total; before, it only cost the years part.
+7. **The title** is half `title_fit`, half the Jaccard of the title's words against the wanted title's, so
+   "… (Sitefinity CMS)" or "… & Martech" no longer fits "AI Engineer" 100%. The caps still read `title_fit` alone.
+8. **Soft skills are soft skills**: the dictionary's "other" keywords ("data pipelines", "monitoring") are left out,
+   and a soft-skill word used about software ("API communication") doesn't count.
+9. **Thin evidence**: a posting with one or two recognised technologies no longer reads as certain (a high share is
+   pulled toward 60%; never raised).
+10. **Main-skill scaling** keeps 60 / 75 / 90% (was 40 / 60 / 85%).
 
 ## What it compares
 
@@ -34,11 +70,12 @@ points shared among the rest):
 | Level | 5 | junior / mid / senior against the candidate's |
 | Degree | 5 | the degree asked against the résumé's |
 | Certifications | 5 | the ones asked that the résumé names |
-| Soft skills and other keywords | 5 | |
+| Soft skills | 5 | the soft skills the posting asks for that the résumé shows (a technical use of the word doesn't count) |
 | Industry | 5 | |
 
 The total is then scaled by the share of the job's main technologies the candidate has used in a role (keeping no
-less than 40% of it). A core concept is never a main technology.
+less than 60% of it), and by 70% when the candidate holds under half the years asked. A core concept is never a main
+technology.
 
 ## What holds it at 40
 
@@ -48,6 +85,7 @@ A score is **held at 40** (never more) when a recruiter would screen the candida
   role;
 - it asks far more years than the résumé covers, or its level is two rungs away;
 - it requires a degree, a certification or a language the résumé doesn't have;
+- it is for enrolled students ("currently enrolled in a Bachelor's or Master's program");
 - the posting is in another country;
 - it says no C2C and the candidate works only C2C or 1099;
 - its work-authorization terms rule the candidate out (below).

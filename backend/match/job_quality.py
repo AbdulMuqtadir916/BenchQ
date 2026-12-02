@@ -222,6 +222,12 @@ def _abroad_in_description(text: str, country: str) -> str:
     return ""
 
 
+def _open_at_home(text: str, country: str) -> bool:
+    """Whether the description says the job is open where the candidate is ("Fully remote ... for candidates based in
+    the United States or Canada"): a posting located abroad that also takes the candidate's country (match-1.7)."""
+    return any(_names_home_place(next(g for g in match.groups() if g), country) for match in _OPEN_WHERE.finditer(text or ""))
+
+
 def outside_country(posting, country: str = "US") -> str:
     """The place outside `country` a posting names in its title or location, says it is open in, or pays in; "" when
     none.
@@ -233,7 +239,7 @@ def outside_country(posting, country: str = "US") -> str:
     code = re.search(r",\s*([a-z]{2})\s*$", where)        # freehire's own lower-case country code
     if code and code.group(1).upper() != country:
         return code.group(1).upper()
-    where_home = _names_home_place(where, country)
+    where_home = _names_home_place(where, country) or _open_at_home(posting.description or "", country)
     if not _names_home_place(title, country) and (not where_home or _REMOTE_WORD.search(title)):
         if abroad := _first_abroad(title, country):
             return abroad

@@ -27,7 +27,7 @@ import { ALL_DAYS, dayOptions, readPick } from "@/lib/derive/job-days";
 import { SOURCE_FILTER, defaultJobSource, readJobSource, type JobSourceKey } from "@/lib/derive/job-source";
 import type { JobSort } from "@/lib/api/jobs";
 import { ErrorState } from "@/components/app/error-state";
-import { formatRelative } from "@/lib/format/timezone";
+import { formatPostedAge } from "@/lib/format/timezone";
 import { cn } from "@/lib/cn";
 import { EASE_OUT, POPOVER_TRANSITION } from "@/lib/motion";
 import { Button } from "@/components/ui/button";
@@ -375,7 +375,7 @@ export function JobExplorer({
                             <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-caption text-[var(--color-text-3)]">
                               <span className="inline-flex items-center gap-1"><PortalLogo portal={rowPortal} domain={job.company.domain} size={16} />{PORTALS[rowPortal].label}</span>
                               {job.rateMax ? <span className="font-mono">${job.rateMin}–{job.rateMax}/hr</span> : null}
-                              {job.postedAt ? <span>{formatRelative(job.postedAt)}</span> : null}
+                              {job.postedAt ? <span>{formatPostedAge(job.postedAt)}</span> : null}
                               {job.excludesC2C ? <Tag tone="amber">No C2C</Tag> : null}
                             </div>
                           </div>
@@ -426,7 +426,7 @@ export function JobExplorer({
                 onHide={canMark ? () => toggleHidden(selected.job.id) : null}
                 onOpenSource={onOpenSource}
               />
-              <SourcePreview job={selected.job} portal={selected.portal} onOpenSource={onOpenSource} />
+              <SourcePreview candidateId={context?.id} job={selected.job} portal={selected.portal} onOpenSource={onOpenSource} />
             </motion.div>
           ) : (
             <div className="flex h-full min-h-[520px] items-center justify-center p-8 text-center">
@@ -478,7 +478,7 @@ function JobDetailHeader({
   const principal = useSignedInPrincipal();
   const canTailor = context ? canManageResume(principal, context) : false;
   const sourceUrl = job.provenance.sourceUrl ?? job.applyUrl ?? toHref("jobs.detail", { id: job.id }, { candidate: context?.id });
-  const openSource = <Button asChild variant="secondary" size="sm"><a href={sourceUrl} target="_blank" rel="noreferrer" onClick={() => onOpenSource?.(job)}>{openSourceLabel(portalForJob(job))}<ExternalLink size={13} /></a></Button>;
+  const openSource = <Button asChild variant="secondary" size="sm"><a data-benchq-job={job.id} data-candidate={context?.id} href={sourceUrl} target="_blank" rel="noreferrer" onClick={() => onOpenSource?.(job)}>{openSourceLabel(portalForJob(job))}<ExternalLink size={13} /></a></Button>;
   const more = <Button variant="secondary" size="icon" aria-label="More job actions" aria-expanded={menuOpen} onClick={onMenuToggle}><MoreHorizontal size={15} /></Button>;
   return (
     <div className="relative border-b border-[var(--color-border)]">
@@ -486,7 +486,7 @@ function JobDetailHeader({
         <div className="min-w-0">
           <div className="mb-2 flex flex-wrap items-center gap-2 text-mono-sm uppercase tracking-[0.12em] text-[var(--color-text-3)]">
             <PortalLogo portal={portal} domain={job.company.domain} size={20} />
-            <span>{job.company.name}</span><span>·</span><span>{PORTALS[portal].label}</span>{job.postedAt ? <><span>·</span><span>{formatRelative(job.postedAt)}</span></> : null}
+            <span>{job.company.name}</span><span>·</span><span>{PORTALS[portal].label}</span>{job.postedAt ? <><span>·</span><span>{formatPostedAge(job.postedAt)}</span></> : null}
           </div>
           <h2 className="max-w-3xl text-h1 text-[var(--color-text)]">{job.title}</h2>
           <div className="mt-2 flex flex-wrap items-center gap-2 text-sm text-[var(--color-text-2)]">
@@ -521,7 +521,7 @@ function JobDetailHeader({
         {menuOpen ? (
           <motion.div initial={{ opacity: 0, y: -4, scale: 0.98 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: -3, scale: 0.985 }} transition={POPOVER_TRANSITION} className="absolute right-5 top-16 z-30 w-56 overflow-hidden rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-surface)] p-1 shadow-[var(--shadow-md)]">
             <button type="button" onClick={onCopy} className="flex w-full items-center gap-2 rounded-[var(--radius-md)] px-2.5 py-2 text-left text-sm text-[var(--color-text-2)] hover:bg-[var(--color-surface-2)] hover:text-[var(--color-text)]">{copied ? <Check size={14} /> : <Copy size={14} />}{copied ? "Link copied" : "Copy job link"}</button>
-            <a href={sourceUrl} target="_blank" rel="noreferrer" onClick={() => onOpenSource?.(job)} className="flex w-full items-center gap-2 rounded-[var(--radius-md)] px-2.5 py-2 text-sm text-[var(--color-text-2)] hover:bg-[var(--color-surface-2)] hover:text-[var(--color-text)]"><ExternalLink size={14} />Open in new tab</a>
+            <a data-benchq-job={job.id} data-candidate={context?.id} href={sourceUrl} target="_blank" rel="noreferrer" onClick={() => onOpenSource?.(job)} className="flex w-full items-center gap-2 rounded-[var(--radius-md)] px-2.5 py-2 text-sm text-[var(--color-text-2)] hover:bg-[var(--color-surface-2)] hover:text-[var(--color-text)]"><ExternalLink size={14} />Open in new tab</a>
             {onHide ? (
               <button type="button" onClick={onHide} className="flex w-full items-center gap-2 rounded-[var(--radius-md)] px-2.5 py-2 text-left text-sm text-[var(--color-danger-fg)] hover:bg-[var(--color-danger-bg)]">{isHidden ? <><Eye size={14} />Unhide this job</> : <><EyeOff size={14} />Hide this job</>}</button>
             ) : null}

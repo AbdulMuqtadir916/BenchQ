@@ -28,6 +28,8 @@ WRITE = {"POST", "PUT", "PATCH", "DELETE"}
 
 # "METHOD path" -> why a request that goes through still writes no entry.
 NO_ENTRY: dict[str, str] = {
+    "POST /api/admin/ai/presets/{preset_id}/use-version":
+        "choosing the version already in use changes nothing; a real switch logs (test_ai_presets.py)",
     "DELETE /api/support-views/current":
         "no support view was open, so nothing ended; closing an open one logs ADMIN_ACCESS_END (test_support_views.py)",
     "PATCH /api/applications/interviews/{interview_id}":

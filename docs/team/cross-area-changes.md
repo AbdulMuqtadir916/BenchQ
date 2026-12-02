@@ -3,6 +3,21 @@
 When a PR has to change something in another person's area (`docs/team/README.md` §2–§3), it is agreed first and
 listed here: what changed, in whose area, and why. Newest PR first.
 
+## Activity log PR 9 (`activity-log/pr9-extension-actor-stuck-applications`, Umamah, 2026-12-01)
+
+The extension in Activity, a time zone choice, stuck applications
+([pr-changes/activity-log-pr9-extension-actor-stuck-applications.md](./pr-changes/activity-log-pr9-extension-actor-stuck-applications.md)).
+
+| Area (owner) | File | What changed | Why |
+|---|---|---|---|
+| Request log (Uzair) | `backend/request_log.py` | Sets `backend/auth/client.py`'s `client` for each request from `X-BenchQ-Client`, beside the request id, and resets it after. | Activity names an extension action "Name (Extension)". |
+| CORS (Uzair) | `backend/main.py`, `backend/tests/test_cors.py` | `X-BenchQ-Client` joins the allowed headers. | The extension sends it on every call (Arbaz's #169). |
+| Résumé tailoring (Zuhair) | `backend/resume_tailor/runs.py` (`_finish`, `run_tailoring`), `backend/api/routes_resume_tailoring.py`, `backend/tests/test_resume_tailor_routes.py` | A tailored résumé's entry is `ledger.record_agent`'s ("AI agent (Name)", or "AI agent (Name, Extension)"), not the person's; the run carries `from_extension` from its start. Same summary, model and candidate. | Decided 2026-12-01: tailoring shows the AI agent working for the person. |
+| Applications (Samad) | `backend/api/routes_applications.py` (`list_applications`, `_application_scope`), new `backend/applications/stuck.py` | Optional `stuck_days` filter; nothing else changes. | The dashboards' stuck applications, the same list through the API. |
+| Applications page (Samad) | `src/app/[firm]/(app)/(workspace)/applications/page.tsx`, `src/lib/schemas/list-search.ts`, `src/lib/derive/list-filters.ts` | `?stuck=N` filter: a chip, a days field, and an "In this status" column in the table view. | Where the dashboard's chip opens. |
+| BDE dashboard (shared) | `src/features/dashboard/bde-dashboard.tsx`, `src/features/dashboard/dashboard-errors.test.ts` | A "Needs attention" row at the top: the BDE's longest-stuck applications (no days field on the dashboard). | Decided 2026-12-01. |
+| Timestamps (shared) | `src/components/app/dual-timestamp.tsx`, `src/lib/format/timezone.ts` | A `zoned` format: one time zone, named ("28 Nov 2026, 11:42 PM IST"). The other formats are unchanged. | Activity's Date and time column. |
+
 ## Health and readiness (`feat/health-readiness`, Uzair, 2026-11-27)
 
 Production layer step 5 ([uzair.md](./uzair.md), "Step 5"). **Abdul to confirm the rows in his areas in review.**
@@ -88,6 +103,10 @@ Agreed with Abdul. Rules: [08-ai-presets.md](../integration/08-ai-presets.md).
 | Production limits (Uzair) | `backend/job_monitor.py`, `routes_settings.py` | A parser gate of 10; the tailor's limit now applies without a restart | One key shares one rate limit |
 | Email classification (Samad) | `backend/inbox/decider_request.py` (new), `decider.py`, `backend/ai/connection.py`, `pr3-email-classification/OPERATIONS.md` | State and Question are editable on the preset, within save checks; activating or editing the active one tests that exact setup | A Super Admin can see and change what the Decider receives without breaking its parser |
 | AI presets and permissions (Abdul) | `backend/api/routes_ai_presets.py`, `backend/auth/access.py`, migration `0032`, `src/features/admin/ai-presets/` | One prompt box unlocks at a time; a preset on a removed model can't go active; `POST /presets/{id}/restore` | Approved models stay enforced, and archiving can be undone |
+| AI presets (Abdul) | `backend/ai/modules.py`, `backend/ai/test_run.py`, migration `0032` | A fifth use case, `admin_assistant` (docs/02 §3.6), seeded at start like the rest; 0032 copies only the four use cases it knew, so a database upgrading through it no longer fails on a use case added later; a test run of the assistant is refused (it is tried on its own page) | The admin assistant (Zuhair, 2026-11-27) | **Pending: Abdul** |
+| AI presets (Abdul) | `backend/api/routes_ai_presets.py`, `backend/auth/access.py`, `docs/02-DATA-CONTRACTS.md` §3.5, `src/features/admin/ai-presets/` | `GET /presets/{id}/versions` (read-only, `current`'s shape) and a History dialog: every version, what it changed, and going back as a new version through the ordinary edit | A version number a Super Admin can't look at or return to isn't version control (Zuhair, 2026-11-27) | **Pending: Abdul** |
+| AI presets (Abdul) | migration `0036` (`ai_presets.current_version`), `backend/ai/store.py` (`version_in_use`), `backend/api/routes_ai_presets.py` (`POST /presets/{id}/use-version`) | Choosing an older version makes it the one in use without saving a new version; every read of "the preset's version" reads the one in use; an edit saves the next number and makes it the one in use | A restore that made a copy (v13 = v2) hid which setup ran (Zuhair, 2026-11-27) | **Pending: Abdul** |
+| AI presets (Abdul) | `backend/api/routes_ai_presets.py` (`DELETE /presets/{id}/versions/{version}`), `llm_call_log.preset_version` | Deleting any version but the one in use (replaces 08 Q15 for versions); the later versions and their runs' call-log records move down a number; a deleted version's runs keep their cost, without a version | Zuhair, 2026-11-27 | **Pending: Abdul** |
 | Candidate assignment (Abdul approves) | `docs/07-ROUTES-AND-RBAC.md` Q70 | Confirmed: 3 candidates per BDE in every firm, replacing the brief of 2, or 3 for the recent client | Zuhair's decision, 2026-11-22; **Abdul to confirm in review** |
 | Job limits and list (shared docs) | `docs/02-DATA-CONTRACTS.md`, `docs/04-SCREENS.md`, `docs/integration/02-jobs.md`, `docs/team/ats-score.md`, `src/components/app/jobs/job-explorer.tsx`, `src/lib/hooks/use-jobs.ts` | 50 new jobs per candidate per work day everywhere; the list opens on All days, 50 jobs then 10 per Load more | A repeat search no longer looks empty; every role gets the same list |
 

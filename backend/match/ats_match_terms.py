@@ -268,7 +268,7 @@ class ResumeFacts:
         titles = list(dict.fromkeys(one for t in [str(header.get("title") or "")] + [str(r.get("title") or "")
                                                                                        for r in roles[:1]]
                                     for one in split_title(t) if one))
-        return cls(resume=resume, text=text, used=used, listed=frozenset(technologies(skills_text)) - used,
+        return cls(resume=resume, text=text, used=used, listed=frozenset(technologies(skills_text, any_tag=True)) - used,
                    titles=titles, latest_role=str(roles[0].get("title") or "") if roles else "",
                    years=years_from_dates(resume, today), degree=degree_held(resume), words=folded_words(text),
                    mentions=skills_in(text), industries=frozenset(industries_in(text)))

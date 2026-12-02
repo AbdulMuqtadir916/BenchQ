@@ -24,6 +24,7 @@ from backend.problem import NOT_CONFIGURED, Problem
 from backend.api.routes_auth import current_principal
 from backend.api.routes_candidate_resumes import _writer
 from backend.api.routes_candidates import _candidate, _member_of
+from backend.auth.client import is_extension
 from backend.auth.policy import can_manage_resume, require
 from backend.auth.sessions import Principal
 from backend.job_monitor import launch_background
@@ -73,7 +74,8 @@ async def start_tailoring(firm_id: uuid.UUID, candidate_id: uuid.UUID, body: Tai
                                    func_kwargs={"firm_id": firm_id, "candidate_id": candidate_id,
                                                 "source_resume_id": uuid.UUID(meta["source_resume_id"]),
                                                 "job_posting_id": uuid.UUID(meta["job_posting_id"]),
-                                                "user_id": uuid.UUID(meta["user_id"])})
+                                                "user_id": uuid.UUID(meta["user_id"]),
+                                                "from_extension": is_extension()})
     finally:
         await asyncio.to_thread(db.commit)
     return {"run_id": run_id}
