@@ -10,8 +10,8 @@ move. OWNER, VIEWER and a support view read the whole firm. A MANAGER reads thei
 their AI agents'. Each also sees the assignments on their side, and, once a candidate is picked, everything on it from
 while it was theirs.
 
-Days are the firm's own (`firms.primary_timezone`). `cursor` pages by the last row seen, so a row added meanwhile
-never repeats or skips one.
+Days are in the time zone the reader chose (`tz`): IST, the default, or the firm's own (`firms.primary_timezone`)
+(decided 2026-12-01). `cursor` pages by the last row seen, so a row added meanwhile never repeats or skips one.
 """
 from collections import Counter
 from datetime import date, datetime, time, timedelta, timezone
@@ -24,6 +24,7 @@ from sqlalchemy.orm import Session as DbSession
 
 from backend.api.routes_auth import current_principal
 from backend.auth import support
+from backend.auth.ledger import extension_actor
 from backend.auth.scoping import own_scope, reader_firm_id, scoped, team_scope
 from backend.auth.serialize import _RESTRICTED, EPOCH, ledger_entry_json
 from backend.auth.sessions import Principal
@@ -37,6 +38,9 @@ router = APIRouter(prefix="/firms/{firm_id}", tags=["ledger"])
 # What a support view reads replaced (serialize._RESTRICTED), so it can't search for it either.
 RESTRICTED_SUMMARIES = tuple(_RESTRICTED)
 RESTRICTED_LABELS = tuple(entity_type for entity_type, (label, _) in _RESTRICTED.items() if label is not None)
+IST = "Asia/Kolkata"
+# The actor filter's extra choice: every entry sent from the extension, whoever sent it (ledger.EXTENSION_SUFFIX).
+EXTENSION = "EXTENSION"
 
 
 class Filters:
@@ -47,18 +51,27 @@ class Filters:
                  candidate_id: uuid.UUID | None = None, actor_id: uuid.UUID | None = None,
                  team_id: uuid.UUID | None = None, actor_type: str | None = Query(None, max_length=32),
                  from_date: date | None = None, to_date: date | None = None,
-                 q: str | None = Query(None, min_length=1, max_length=100)):
+                 q: str | None = Query(None, min_length=1, max_length=100),
+                 tz: str = Query("ist", pattern="^(ist|firm)$")):
         self.entity_type, self.entity_id, self.action = entity_type, entity_id, action
         self.candidate_id, self.actor_id, self.team_id, self.actor_type = candidate_id, actor_id, team_id, actor_type
-        self.from_date, self.to_date, self.q = from_date, to_date, q
+        self.from_date, self.to_date, self.q, self.tz = from_date, to_date, q, tz
+
+    def zone(self, firm_zone: str | None) -> str:
+        """Where the reader's days start and end: IST, or the firm's own time zone when they chose it and there is one
+        firm on show."""
+        return firm_zone if self.tz == "firm" and firm_zone else IST
 
     def apply(self, entries, zone: str, *, hide_email: bool, person: bool = True, candidate: bool = True):
         """`person=False` leaves out who was picked, for the counts beside them; `candidate=False` the candidate, for
         the list to pick one from."""
+        actor_type = None if self.actor_type == EXTENSION else self.actor_type
         for column, value in ((ActivityEntry.entity_type, self.entity_type), (ActivityEntry.entity_id, self.entity_id),
-                              (ActivityEntry.action, self.action), (ActivityEntry.actor_type, self.actor_type)):
+                              (ActivityEntry.action, self.action), (ActivityEntry.actor_type, actor_type)):
             if value is not None:
                 entries = entries.filter(column == value)
+        if self.actor_type == EXTENSION:
+            entries = entries.filter(extension_actor(ActivityEntry.actor_name))
         if candidate and self.candidate_id is not None:
             entries = entries.filter(ActivityEntry.candidate_id == self.candidate_id)
         if person and self.actor_id is not None:
@@ -81,7 +94,7 @@ class Filters:
 
 
 def _start_of(day: date, zone: str):
-    """The moment a day starts in the firm's time zone."""
+    """The moment a day starts in `zone`."""
     return func.timezone(zone, literal(datetime.combine(day, time.min), DateTime()))
 
 
@@ -113,8 +126,9 @@ def _visible(db: DbSession, principal: Principal, firm_id: uuid.UUID, filters: F
     picked = any_candidate or (candidate and filters.candidate_id is not None)
     firm_rows = scoped(db, ActivityEntry, firm_id).filter(ActivityEntry.action.notin_(SUPER_ADMIN_ONLY_ACTIONS))
     entries = _limit_to_reader(firm_rows, db, principal, firm_id, picked=picked)
-    return filters.apply(entries, db.get(Firm, firm_id).primary_timezone, hide_email=principal.support_view_id is not None,
-                         person=person, candidate=candidate)
+    zone = filters.zone(db.get(Firm, firm_id).primary_timezone)
+    return filters.apply(entries, zone, hide_email=principal.support_view_id is not None, person=person,
+                         candidate=candidate)
 
 
 def _after_cursor(entries, cursor: str):
@@ -182,7 +196,9 @@ def ledger_people(firm_id: uuid.UUID, filters: Filters = Depends(), principal: P
     bde, manager = own_scope(principal), team_scope(principal)
     picked = filters.actor_id if filters.actor_id is not None and _has_history(db, principal, my_firm, filters.actor_id) else None
     types = [] if bde is not None else [t for t in LEDGER_ACTOR_TYPES if manager is None or t in ("USER", "AGENT")]
-    return {"timezone": db.get(Firm, my_firm).primary_timezone, "actor_types": types, "total": entries.count(),
+    types.append(EXTENSION)          # everyone, a BDE included: what they did in the extension (PR 9 review)
+    zone = filters.zone(db.get(Firm, my_firm).primary_timezone)
+    return {"timezone": zone, "actor_types": types, "total": entries.count(),
             "matching": _visible(db, principal, my_firm, filters).count(),
             "people": people_in_view(db, my_firm, entries, bde=bde, manager=manager, picked=picked),
             "team_actions": team_counts(entries)}
@@ -218,13 +234,13 @@ def team_counts(entries) -> list[dict]:
     return [{"manager_id": str(team), "actions": count} for team, count in sorted(teams, key=str)]
 
 
-@router.get("/ledger/days", summary="The days with activity the reader can see, in the firm's time zone")
+@router.get("/ledger/days", summary="The days with activity the reader can see, in the chosen time zone")
 def ledger_days(firm_id: uuid.UUID, filters: Filters = Depends(), principal: Principal = Depends(current_principal),
                 my_firm: uuid.UUID = Depends(reader_firm_id), db: DbSession = Depends(get_db)):
     """For the calendar's dots: `from_date` and `to_date` name the month on show."""
     if firm_id != my_firm:
         raise HTTPException(status_code=404, detail="Not found.")
-    zone = db.get(Firm, my_firm).primary_timezone
+    zone = filters.zone(db.get(Firm, my_firm).primary_timezone)
     day = func.to_char(func.timezone(zone, ActivityEntry.created_at), "YYYY-MM-DD")
     return sorted(row[0] for row in _visible(db, principal, my_firm, filters).with_entities(day).distinct())
 

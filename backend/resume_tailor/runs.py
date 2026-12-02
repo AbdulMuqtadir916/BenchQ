@@ -349,7 +349,7 @@ def _step_recorder(run_id):
 
 
 def _finish(run_id, firm_id, candidate_id, source_resume_id, job_posting_id, user_id, setup, tailored,
-            job_title: str) -> int:
+            job_title: str, from_extension: bool = False) -> int:
     """The TAILORED version, written with the candidate locked, once everything it names is still there; its
     number (not the row: its session is closed when this returns). A source that isn't a v1 gets its base here, so a
     failed tailoring leaves none (decided 2026-11-12, part 3 R3-Q1)."""
@@ -389,12 +389,12 @@ def _finish(run_id, firm_id, candidate_id, source_resume_id, job_posting_id, use
         db.flush()
         match_store.score_tailored(db, candidate, row, posting)    # its Match against the job (decided 2026-11-14, Q39)
         number = versions.base_numbers(db, candidate)[base.id]
-        entry = ledger.record(db, actor=actor, action="CREATE", entity_type="resume",
-                              entity_id=row.id,
-                              entity_label=f"{versions._label(candidate, number)} (tailored) v{row.version}"[:200],
-                              summary=f"Tailored Base {number} for {job_title or 'a job'}"[:500], firm_id=firm_id,
-                              candidate_id=candidate.id)
-        entry.model_id = setup.model
+        # The AI agent made it for the person who asked: "AI agent (Name)", or "AI agent (Name, Extension)" when it was
+        # started in the extension (decided 2026-12-01).
+        ledger.record_agent(db, person=actor, action="CREATE", entity_type="resume", entity_id=row.id,
+                            entity_label=f"{versions._label(candidate, number)} (tailored) v{row.version}"[:200],
+                            summary=f"Tailored Base {number} for {job_title or 'a job'}"[:450],
+                            candidate_id=candidate.id, model_id=setup.model, from_extension=from_extension)
         merge_meta(db, run_id, {"resume_id": str(row.id), "base_resume_id": str(base.id), "counts": tailored.counts})
         db.commit()
         return row.version
@@ -418,8 +418,10 @@ async def _failed(run_id, code: str) -> str:
     return f"Tailoring failed ({code})"
 
 
-async def run_tailoring(firm_id, candidate_id, source_resume_id, job_posting_id, user_id) -> str:
-    """One tailoring, launched by the route through launch_background (job type JOB_TYPE, the tailor's gate)."""
+async def run_tailoring(firm_id, candidate_id, source_resume_id, job_posting_id, user_id,
+                        from_extension: bool = False) -> str:
+    """One tailoring, launched by the route through launch_background (job type JOB_TYPE, the tailor's gate).
+    `from_extension`: it was started in the extension, which its Activity entry says."""
     run_id = uuid.UUID(current_run_id.get())       # launch_background's wrapper sets it for its task
     try:
         setup, content, job_text, job_title = await asyncio.to_thread(
@@ -428,7 +430,7 @@ async def run_tailoring(firm_id, candidate_id, source_resume_id, job_posting_id,
         tailored = await tailor_version(content, job_text, job_title, setup=setup, firm_id=firm_id, on_step=on_step)
         await on_step(SAVE_STEP)
         version = await asyncio.to_thread(_finish, run_id, firm_id, candidate_id, source_resume_id, job_posting_id,
-                                          user_id, setup, tailored, job_title)
+                                          user_id, setup, tailored, job_title, from_extension)
     except (_Stop, TailorFailed) as e:
         logger.warning("Résumé tailor: run %s failed (%s)", run_id, e.code)
         return await _failed(run_id, e.code)

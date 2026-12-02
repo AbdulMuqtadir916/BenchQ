@@ -38,3 +38,18 @@ export function formatPostedAge(iso: string, now: Date = new Date()): string {
 export function formatDueDate(iso: string): string {
   return formatLocal(iso, "EEE, dd MMM yyyy");
 }
+
+export const IST_ZONE = "Asia/Kolkata";
+
+/** A zone's short name at that moment: "IST", "EST", "EDT", or "GMT+4" where a zone has no common abbreviation. */
+export function zoneLabel(iso: string, timeZone: string): string {
+  if (timeZone === IST_ZONE) return "IST";
+  const part = new Intl.DateTimeFormat("en-US", { timeZone, timeZoneName: "short" }).formatToParts(new Date(iso))
+    .find((piece) => piece.type === "timeZoneName");
+  return part?.value ?? timeZone;
+}
+
+/** "28 Nov 2026, 11:42 PM IST": the full date and time in `timeZone`, named. */
+export function formatInZone(iso: string, timeZone: string): string {
+  return `${formatInTimeZone(new Date(iso), timeZone, "d MMM yyyy, h:mm a")} ${zoneLabel(iso, timeZone)}`;
+}

@@ -8,17 +8,18 @@ import { ActivityRail } from "@/features/activity/activity-rail";
 import { ActivityTable, PAGE_SIZE, useEscapeBack } from "@/features/activity/activity-table";
 import { DateRangeFilter, rangeLabel, type DateRange } from "@/features/activity/date-range-filter";
 import { actorOptions, backStep, buildRail, resolveSelection, viewTitle, type Selection, type Viewer } from "@/features/activity/rail";
+import { TimeZoneSelect, useActivityZone } from "@/features/activity/time-zone";
 import { useActivityParams } from "@/features/activity/use-activity-params";
 import type { LedgerFilters } from "@/lib/api/analytics";
 import { platformApi, type ActivityView } from "@/lib/api/platform";
 import { useAdminActivity, useAdminActivityCandidates, useAdminActivityOverview, useAdminActivityPeople } from "@/lib/hooks/use-admin-activity";
+import { usePlatformFirms } from "@/lib/hooks/use-platform";
 import { useQuery } from "@tanstack/react-query";
 import { queryKeys } from "@/lib/query/keys";
 import type { LedgerEntry } from "@/lib/schemas/analytics";
 import { PlatformRail, type PlatformPick } from "./platform-rail";
 import { SignInIpButton } from "./sign-in-ip-button";
 
-const IST = "Asia/Kolkata";
 const IMMUTABLE = "Entries can't be edited or deleted.";
 /** Inside a firm the Super Admin reads as its owner does, but isn't one of its people. */
 const FIRM_READER: Viewer = { userId: "", scope: "firm" };
@@ -27,12 +28,19 @@ const ALL_FIRMS: Selection = {};
 const isSignInFailure = (entry: LedgerEntry) => entry.action === "SIGN_IN_FAILED" || entry.action === "LOCKED_OUT";
 const signInIp = (entry: LedgerEntry) => (isSignInFailure(entry) ? <SignInIpButton entryId={entry.id} /> : null);
 
-/** /admin/audit: everything on the platform and in every firm, read-only (07 A13). Days are IST (docs/04 §14). */
+/**
+ * /admin/audit: everything on the platform and in every firm, read-only (07 A13). Days are IST (docs/04 §14); inside
+ * one firm (or its team or person) the Super Admin may read in that firm's time zone instead (time-zone.tsx).
+ */
 export function AdminActivityPage() {
   const [params, update] = useActivityParams();
   const isFailed = params.view === "failed";
   const view: ActivityView = useMemo(() => ({ firmId: params.firm, isFailed }), [params.firm, isFailed]);
-  const viewFilters: LedgerFilters = { candidateId: params.candidate, actorType: params.type, fromDate: params.from, toDate: params.to, q: params.q };
+  // The firm on show's own time zone, which the Super Admin may read in instead of IST.
+  const firmsQuery = usePlatformFirms({ enabled: params.firm !== undefined });
+  const firmZone = params.firm ? firmsQuery.data?.find((row) => row.id === params.firm)?.primaryTimezone ?? null : null;
+  const zone = useActivityZone(params, update, firmZone);
+  const viewFilters: LedgerFilters = { candidateId: params.candidate, actorType: params.type, fromDate: params.from, toDate: params.to, q: params.q, tz: zone.choice };
   const filters: LedgerFilters = { ...viewFilters, actorId: params.person, teamId: params.team };
 
   const overviewQuery = useAdminActivityOverview(view, filters);
@@ -56,7 +64,7 @@ export function AdminActivityPage() {
   const ledgerQuery = useAdminActivity(view, { ...filters, limit: PAGE_SIZE, offset: (params.page - 1) * PAGE_SIZE, sort: params.sort, dir: params.dir }, { isEnabled: !isUnknownFirm });
   const candidatesQuery = useAdminActivityCandidates(view, { ...viewFilters, candidateId: undefined, actorId: params.person, teamId: params.team });
 
-  const columns = useMemo(() => activityColumns(Boolean(params.from), { hasFirm: !params.firm, hasNoCandidate: isFailed, summaryAction: signInIp }), [params.from, params.firm, isFailed]);
+  const columns = useMemo(() => activityColumns(zone.zone, { hasFirm: !params.firm, hasNoCandidate: isFailed, summaryAction: signInIp }), [zone.zone, params.firm, isFailed]);
   // On the whole platform there are no firm people to list, but "Your actions" filters by the Super Admin: name them.
   const actors = useMemo(() => {
     const options = actorOptions(people, FIRM_READER, overview?.actorTypes ?? []);
@@ -78,7 +86,7 @@ export function AdminActivityPage() {
   const pickActor = (value: string) => {
     if (value === "ALL") update({ type: undefined, person: undefined });
     else if (value === "SYSTEM") update({ type: "SYSTEM", person: undefined, team: undefined });
-    else if (value === "AGENT") update({ type: "AGENT" });                  // the AI within the team or person picked
+    else if (value === "AGENT" || value === "EXTENSION") update({ type: value });   // within the team or person picked
     else update({ person: value, team: undefined, type: undefined });
   };
 
@@ -113,7 +121,8 @@ export function AdminActivityPage() {
           update={update}
           toolbarActions={
             <>
-              <DateRangeFilter from={params.from} to={params.to} timeZone={overview?.timezone ?? IST} onChange={({ from, to }: DateRange) => update({ from, to })} filters={filters} useDays={useDays} />
+              {zone.isOffered && firmZone ? <TimeZoneSelect choice={zone.choice} firmZone={firmZone} onChoose={zone.choose} /> : null}
+              <DateRangeFilter from={params.from} to={params.to} timeZone={zone.zone} onChange={({ from, to }: DateRange) => update({ from, to })} filters={filters} useDays={useDays} />
               <SearchableSelect className="w-40" aria-label="Filter by actor" searchPlaceholder="Find an actor…" value={params.type ?? params.person ?? "ALL"} options={actors} onValueChange={pickActor} />
               <SearchableSelect className="w-40" aria-label="Filter by candidate" searchPlaceholder="Find a candidate…" value={params.candidate ?? "ALL"} options={candidates} onValueChange={(value) => update({ candidate: value === "ALL" ? undefined : value })} />
             </>

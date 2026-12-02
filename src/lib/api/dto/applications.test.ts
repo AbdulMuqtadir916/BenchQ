@@ -138,4 +138,17 @@ describe("applications DTO mapper", () => {
     expect(toBackendStatus("MOVE_ON")).toBe("move_on");
     expect(toBackendStatus("INCOMPLETE_APPLICATION")).toBe("incomplete_application");
   });
+
+  it("leaves out a history row whose time can't be read, instead of failing the whole list (CodeRabbit on #176)", () => {
+    const application = toApplication(row({
+      status: "applied",
+      applied_at: "2026-11-05T11:00:00+00:00",
+      status_transitions: [
+        { from: "saved", to: "applied", at: "2026-11-05T11:00:00+00:00", source: "ui", actor_user_id: null, note: null },
+        { from: "applied", to: "screening_call", at: "last tuesday", source: "ui", actor_user_id: null, note: null },
+      ],
+    }), "firm_1");
+    expect(ApplicationSchema.safeParse(application).success).toBe(true);
+    expect(application?.events.map((event) => [event.toStatus, event.createdAt])).toEqual([["APPLIED", "2026-11-05T11:00:00.000Z"]]);
+  });
 });
