@@ -313,12 +313,13 @@ these are assigned setup tasks rather than an unresolved access concern.
 
 ### Implementation tracker
 
-Last updated: **2026-12-02**. Status: **review gaps being closed: packaged backend verification and CI guards added; backend-owner review pending**.
+Last updated: **2026-12-02**. Status: **review fixes committed; actual packaged images verified locally; GitHub CI and backend-owner review pending**.
 Branch: `chore/frontend-docker`; existing [draft #178](https://github.com/AbdulMuqtadir916/BenchQ/pull/178)
 is the combined PR. The user reviewed the implementation and selected read-only production validation;
-scoped commits and a draft update follow verification. Unrelated cost guides, `aws-setup.md`, and QA files are excluded.
-Base main is `466dbfee`; the pending merge resolution is being finalized. Production is unchanged.
-Next: verify actual image artifacts and PR CI, finish review/merge of combined PR 1, then start **T05** in PR 2. T09–T16 remain uncompleted setup/rollout tasks.
+scoped commits contain only CI/CD work. Unrelated cost guides, `aws-setup.md`, and QA files are excluded.
+The existing draft is updated for normal CI/review; it is not approved or merged.
+Base main is `466dbfee`; its merge was completed in `1be50143`. Production is unchanged.
+Next: pass GitHub CI, finish review/merge of combined PR 1, then start **T05** in PR 2. T09–T16 remain uncompleted setup/rollout tasks.
 
 Use `[x]` only when a task's exit criteria and applicable checks pass. Local implementation, PR merge,
 and production activation are distinct states. After completing a task, record evidence, update the
@@ -344,12 +345,16 @@ include credentials, personal data, or sensitive command output in evidence. Upd
 - Production Compose/maintenance contracts: **7 passed**, including an unprivileged nginx worker,
   marker persistence through proxy restart, and fail-closed missing control state.
 - Docker backend build checks: no warnings. Actual native Linux arm64 backend image now builds;
-  commit-identified packaged smoke verification is in progress. PR CI adds Linux amd64 backend/frontend
+  source commit `1be50143e7c157d2d2f20d48407270bfdec8248f` baked in. Its image-only check passes with
+  zero source/configuration mounts: production-mode validation leaves disposable DB content unchanged;
+  functional sign-in/session/sign-out passes only on isolated synthetic data. PR CI adds Linux amd64 backend/frontend
   builds and isolated image checks, plus operations checks, all gated by `CI required`. Workflow syntax
   passes actionlint. No GHCR publication/deployment workflow is introduced by these PR checks.
 - Recreated the local API/worker using `docker compose up -d --wait`; all four app services healthy.
   Both container readiness commands pass; frontend sign-in and health return 200, signed-out auth 401.
-  Normal mode is `serving`; existing 24 active firm users and one admin remain intact.
+  Local API/worker now use the newly built image, not the November image; `/health` reports the baked
+  `1be50143` commit and `serving` mode. Existing 24 active firm users, one admin, six firms, and schema
+  revision `0036` remain intact. The frontend Linux amd64 image build and smoke check also pass.
 - The disposable test DB was stopped after verification. No production access, image publishing,
   secret delivery or database restore was performed. Scoped commits and updating the existing draft
   are part of closing the review; it remains a draft until normal review is complete.
@@ -399,9 +404,15 @@ include credentials, personal data, or sensitive command output in evidence. Upd
 
 **Setup and rollout — not extra PRs**
 
-- [ ] **T09 — Inventory production and record owners.** Verify actual platform, proxy (live server
-      inventory is authoritative), revision/digests, volumes/auth/files, capacity, AWS credits/expiry,
-      incident responder, and escalation path. Do not infer the live proxy from code comments alone.
+- [ ] **T09 — Inventory production and record owners (Abdul; still unverified).** Verify actual platform,
+      proxy, revision/digests, volumes/auth/files, capacity, AWS credits/expiry, responder and escalation.
+      Do not infer the live proxy from code comments alone or assume local storage exists on the server.
+      - [ ] Verify exact `DB_VOLUME`, `CODEX_AUTH_VOLUME`, and `ANTIGRAVITY_AUTH_VOLUME` identities.
+      - [ ] Verify existing `LINKEDIN_AUTH_DIR`, `BACKUP_DIR`, and private `DEPLOYMENT_STATE_DIR` paths,
+        ownership and permissions; verify the separate nginx maintenance control directory if applicable.
+      - [ ] Identify used/unused provider auth. Preserve existing data; any empty storage for an unused
+        provider needs an explicit one-time setup decision, never silent creation during deployment.
+      - [ ] Confirm actual proxy/TLS/HSTS and measured image/backup/scratch capacity before cutover.
 - [ ] **T10 — Prepare credentials, storage, and disabled deployer.** Abdul configures GitHub `production`
       environment secrets/variables and branch restriction, registry/deployment access, and reviews the
       setup. Configure off-instance backups/retention, alerts, and restricted host helper; install the

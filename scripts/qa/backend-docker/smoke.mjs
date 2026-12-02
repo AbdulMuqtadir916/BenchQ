@@ -45,6 +45,12 @@ const common = [
   "--env", "MATCH_PASS_ON_START=false",
   "--env", "ALLOWED_ORIGINS=http://localhost:3000",
 ];
+// Production validation semantics, with synthetic settings and this isolated DB only.
+const productionValidation = [
+  "--env", "BENCHQ_ENV=production", "--env", "ALLOWED_ORIGINS=https://app.example.test",
+  "--env", "PASSWORD_RESET_BASE_URL=https://app.example.test",
+  "--env", "SESSION_COOKIE_SECURE=true", "--env", "TRUSTED_PROXY_HOPS=1",
+];
 function snapshot() {
   const dump = docker(["exec", database, "pg_dump", "-U", "image_check", "-d", "benchq_image_test",
     "--data-only", "--no-owner", "--no-privileges"]);
@@ -54,6 +60,7 @@ function snapshot() {
 }
 function startApi(validating) {
   docker(["run", "--detach", "--name", api, ...common,
+    ...(validating ? productionValidation : []),
     "--env", "BENCHQ_VALIDATION_MODE=" + validating, "--publish", "127.0.0.1::8000", image]);
   const port = docker(["port", api, "8000/tcp"]).split(":").at(-1);
   const origin = "http://127.0.0.1:" + port;
@@ -79,6 +86,7 @@ try {
 
   let request = startApi(true);
   docker(["run", "--detach", "--name", worker, ...common, "--env", "BENCHQ_VALIDATION_MODE=true",
+    ...productionValidation,
     image, "sh", "backend/scripts/start_worker.sh"]);
   await waitFor(async () => {
     const response = await request("/health");
