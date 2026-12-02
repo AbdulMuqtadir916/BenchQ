@@ -3,7 +3,6 @@
 import Link from "next/link";
 import { AlertTriangle, ArrowRight, CheckCircle2 } from "lucide-react";
 import { STATUS_LABEL } from "@/components/app/applications/status-meta";
-import { StuckDaysField, type StuckSetting } from "@/components/app/stuck-days-field";
 import { Card, CardHeader, CardTitle } from "@/components/ui/card";
 import { Tag } from "@/components/ui/tag";
 import { cn } from "@/lib/cn";
@@ -16,47 +15,39 @@ import { linkSurface, type ListLinks } from "./activity-links";
 export const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
 export const Hint = ({ children }: { children: string }) => <p className="mt-1 text-caption text-[var(--color-text-3)]">{children}</p>;
 const focusRing = "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]";
+const attentionIcon = <AlertTriangle size={14} aria-hidden className="text-[var(--color-warning-fg)]" />;
 const chip = cn("inline-flex items-center gap-2 rounded-full border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-1.5 text-sm text-[var(--color-text)] hover:bg-[var(--color-surface-2)]", focusRing);
 
-/**
- * What to act on first, as chips that open the list behind them. Empty is good news, and says so. `stuck` adds the
- * applications-in-one-status notice, joined to its "Stuck after [n] days" field in one pill so the field is plainly that
- * notice's (it shows even at zero, so the number can be tried).
- */
-export function AttentionChips({ items, links, onOpenBde, stuck }: { items: Attention[]; links: ListLinks; onOpenBde?: (bdeId: string) => void; stuck?: StuckSetting }) {
-  const icon = <AlertTriangle size={14} aria-hidden className="text-[var(--color-warning-fg)]" />;
-  const others = items.filter((item) => item.kind !== "stuck");
-  const stuckItem = items.find((item) => item.kind === "stuck");
+/** What to act on first, as chips that open the list behind them. Empty is good news, and says so. */
+export function AttentionChips({ items, links, onOpenBde, emptyText = "Nothing needs attention right now." }: { items: Attention[]; links: ListLinks; onOpenBde?: (bdeId: string) => void; emptyText?: string | null }) {
+  if (items.length === 0) {
+    if (emptyText === null) return null;
+    return <p className="flex items-center gap-2 pr-2 text-sm text-[var(--color-success-fg)]"><CheckCircle2 size={16} aria-hidden />{emptyText}</p>;
+  }
   return (
-    <div className="flex flex-wrap items-center gap-2">
-      {others.length === 0 && !stuckItem ? (
-        <p className="flex items-center gap-2 pr-2 text-sm text-[var(--color-success-fg)]"><CheckCircle2 size={16} aria-hidden />Nothing needs attention right now.</p>
-      ) : others.length > 0 ? (
-        <ul aria-label="Needs attention" className="flex flex-wrap gap-2">
-          {others.map((item) => (
-            <li key={item.kind === "quiet-bde" ? item.bde.id : item.kind}>
-              {item.kind === "without-bde" ? <Link className={chip} href={links.candidates({ assignment: "needs-bde" })}>{icon}{plural(item.count, "candidate")} waiting for a BDE</Link>
-                : item.kind === "aging" ? <Link className={chip} href={links.candidates({ bench: "over30" })}>{icon}{plural(item.count, "candidate")} on the bench 30+ days</Link>
-                  : item.kind === "quiet-bde" ? (onOpenBde ? <button type="button" className={chip} onClick={() => onOpenBde(item.bde.id)}>{icon}{item.bde.name}: nothing submitted this period</button>
-                    : <Link className={chip} href={links.candidates({ bde: item.bde.id })}>{icon}{item.bde.name}: nothing submitted this period</Link>) : null}
-            </li>
-          ))}
-        </ul>
-      ) : null}
-      {stuck ? (
-        <div role="group" aria-label="Applications in one status" className="inline-flex flex-wrap items-center gap-x-3 gap-y-1 rounded-full border border-[var(--color-border)] bg-[var(--color-surface)] py-1 pl-3 pr-3">
-          {stuckItem && stuckItem.kind === "stuck" ? (
-            <Link className={cn("inline-flex items-center gap-2 rounded-full text-sm text-[var(--color-text)] hover:underline", focusRing)} href={links.applications({ stuck: String(stuckItem.days) })}>
-              {icon}{plural(stuckItem.count, "application")} in one status {stuckItem.days}+ days
-            </Link>
-          ) : (
-            <span className="text-sm text-[var(--color-text-3)]">No applications in one status {stuck.days}+ days</span>
-          )}
-          <span aria-hidden className="h-4 w-px bg-[var(--color-border)]" />
-          <StuckDaysField days={stuck.days} onChange={stuck.onChange} />
-        </div>
-      ) : null}
-    </div>
+    <ul aria-label="Needs attention" className="flex flex-wrap gap-2">
+      {items.map((item) => (
+        <li key={item.kind === "quiet-bde" ? item.bde.id : item.kind}>
+          {item.kind === "without-bde" ? <Link className={chip} href={links.candidates({ assignment: "needs-bde" })}>{attentionIcon}{plural(item.count, "candidate")} waiting for a BDE</Link>
+            : item.kind === "aging" ? <Link className={chip} href={links.candidates({ bench: "over30" })}>{attentionIcon}{plural(item.count, "candidate")} on the bench 30+ days</Link>
+              : item.kind === "stuck" ? <StuckNotice item={item} links={links} />
+                : onOpenBde ? <button type="button" className={chip} onClick={() => onOpenBde(item.bde.id)}>{attentionIcon}{item.bde.name}: nothing submitted this period</button>
+                  : <Link className={chip} href={links.candidates({ bde: item.bde.id })}>{attentionIcon}{item.bde.name}: nothing submitted this period</Link>}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/**
+ * Applications stuck the longest in one status ("3 applications stuck in one status for 13 days"). It opens Applications
+ * with that many days, where the reader can change them; the period tabs don't move it.
+ */
+export function StuckNotice({ item, links }: { item: Extract<Attention, { kind: "stuck" }>; links: ListLinks }) {
+  return (
+    <Link className={chip} href={links.applications({ stuck: String(item.days) })}>
+      {attentionIcon}{plural(item.count, "application")} stuck in one status for {plural(item.days, "day")}
+    </Link>
   );
 }
 

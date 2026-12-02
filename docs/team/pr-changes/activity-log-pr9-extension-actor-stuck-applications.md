@@ -38,9 +38,9 @@ The actor dropdown has **Extension** (`actor_type=EXTENSION`): every entry whose
 
 ## 3. Applications stuck in one status
 
-- "Needs attention" on the dashboards: **"12 applications in one status 5+ days"**, which opens Applications with
-  `?stuck=5` (table view, with an "In this status" column). A days field beside it (default 5, 1 to 3650) changes the
-  number; it lives in the URL.
+- The dashboards show one notice (see "Stuck notice, changed 2026-12-02" below for how it is worded and placed). It
+  opens Applications with `?stuck=<days>` (table view, with an "In this status" column), where a "Stuck after [n] days"
+  field (1 to 3650) changes the days; it lives in the URL.
 - The rule (`backend/applications/stuck.py`, `src/lib/derive/stuck.ts`, kept the same): full days (24 hours) in the
   current status, from the last status change when it led there, else from `applied_at`. Saved, Offer and Move on never
   count.
@@ -79,3 +79,13 @@ The actor dropdown has **Extension** (`actor_type=EXTENSION`): every entry whose
   status history row whose time can't be read (`toIsoIfReadable`), as it does for the stage dates. The backend's
   stuck rule now counts from the last history row with a readable time too, so both sides skip the same rows and the
   dashboard's count still matches the list.
+
+## Stuck notice, changed 2026-12-02
+
+- The dashboard shows **one number, for the longest stuck**: "3 applications stuck in one status for 13 days", where 13
+  is the most days any application has sat in its current status and 3 is how many are stuck that long
+  (`stuckAttention`). Nothing shows when no application has been in its status a full day.
+- It sits **above the period tabs** on the owner and manager Activity dashboards (the period doesn't move it), and the
+  dashboard's days field is gone (and `stuck` from the dashboard's URL). On the BDE dashboard it is the "Needs attention" row.
+- Clicking it opens Applications with `?stuck=13`; the days are changed there, in the "Stuck after [n] days" field.
+- Saved, Offer and Move on are still left out. The backend is unchanged.

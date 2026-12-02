@@ -12,7 +12,7 @@ contract changes and the migration number with Abdul.
 **Activity log PR 9 (2026-12-01):** branch `activity-log/pr9-extension-actor-stuck-applications` from `main`. Actions
 from the Chrome extension show as "Name (Extension)" in Activity (and "AI agent (Name, Extension)"), with an Extension
 actor filter; tailoring entries are the AI agent's; Activity has Date and time first, When last, and an IST / firm time
-zone choice remembered in the browser; the dashboards show "N applications in one status 5+ days" with a days field.
+zone choice remembered in the browser; the dashboards show one notice, "N applications stuck in one status for D days" (D = the longest any application has sat in its status), above the period tabs; its link opens Applications, where the days can be changed.
 No new field; the `docs/02` §10 lines are for Abdul to confirm. Change document:
 [pr-changes/activity-log-pr9-extension-actor-stuck-applications.md](./pr-changes/activity-log-pr9-extension-actor-stuck-applications.md).
 

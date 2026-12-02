@@ -4,16 +4,10 @@ import { useId, useState } from "react";
 import { Input } from "@/components/ui/input";
 import { parseStuckDays, STUCK_MAX_DAYS } from "@/lib/derive/stuck";
 
-/** How many days in one status counts as stuck, and how to change it (the `?stuck=` in the URL). */
-export interface StuckSetting {
-  days: number;
-  onChange: (days: number) => void;
-}
-
 /**
- * The threshold of the "applications in one status" notice, typed by the reader (decided 2026-12-01;
+ * The threshold of the Applications list's stuck filter, typed by the reader (decided 2026-12-01;
  * lib/derive/stuck.ts): "Stuck after [5] days". A whole number from 1 to 3650 applies as it is typed; anything else
- * waits, and leaving the field puts back the number in use. It always sits beside the notice it controls.
+ * waits, and leaving the field puts back the number in use. It sits on the Applications list, above the stuck filter it changes.
  */
 export function StuckDaysField({ days, onChange }: { days: number; onChange: (days: number) => void }) {
   const id = useId();

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Application, ApplicationEvent } from "@/lib/schemas/application";
-import { DashboardSearch } from "@/lib/schemas/dashboard-search";
 import { ApplicationsSearch } from "@/lib/schemas/list-search";
+import { stuckAttention } from "@/features/dashboard/activity/activity-insights";
 import { filterApplications } from "./list-filters";
 import { daysInStatus, enteredStatusAt, isStuck, parseStuckDays } from "./stuck";
 
@@ -50,7 +50,19 @@ describe("stuck applications (the same rule as backend/applications/stuck.py)", 
 
   it("keeps only 1 to 3650 days in a link, so a pasted 3651 isn't kept and then ignored", () => {
     expect(ApplicationsSearch.parse({ stuck: "3650" }).stuck).toBe("3650");
-    expect([ApplicationsSearch.parse({ stuck: "3651" }).stuck, DashboardSearch.parse({ stuck: "9999" }).stuck, DashboardSearch.parse({ stuck: "05" }).stuck])
-      .toEqual(["", "", ""]);
+    expect([ApplicationsSearch.parse({ stuck: "3651" }).stuck, ApplicationsSearch.parse({ stuck: "05" }).stuck]).toEqual(["", ""]);
+  });
+
+  it("the dashboard notice counts the applications stuck the longest, and says how long", () => {
+    const apps = [
+      app("APPLIED", [], daysAgo(13.5)), app("SCREENING_CALL", [], daysAgo(13.1)), app("SHORTLISTED", [], daysAgo(7)),
+      app("OFFER", [], daysAgo(40)), app("SAVED", [], daysAgo(60)), app("MOVE_ON", [], daysAgo(90)),
+    ];
+    expect(stuckAttention(apps, NOW)).toEqual([{ kind: "stuck", count: 2, days: 13 }]);
+  });
+
+  it("the dashboard notice is absent when nothing has been in its status a full day", () => {
+    expect(stuckAttention([app("APPLIED", [], daysAgo(0.5)), app("OFFER", [], daysAgo(30))], NOW)).toEqual([]);
+    expect(stuckAttention([], NOW)).toEqual([]);
   });
 });

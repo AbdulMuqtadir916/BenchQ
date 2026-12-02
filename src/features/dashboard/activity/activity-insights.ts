@@ -1,7 +1,7 @@
 import { isBde } from "@/lib/auth/roles";
 import { reachedStatuses } from "@/lib/derive/funnel";
 import { applicationDate, benchDays, roleKey } from "@/lib/derive/list-filters";
-import { isStuck } from "@/lib/derive/stuck";
+import { daysInStatus, isStuck } from "@/lib/derive/stuck";
 import { isWorkingCandidate } from "@/lib/derive/tenancy";
 import type { Application } from "@/lib/schemas/application";
 import type { Candidate } from "@/lib/schemas/candidate";
@@ -157,10 +157,16 @@ export type Attention =
   | { kind: "aging"; count: number }
   | { kind: "stuck"; count: number; days: number };
 
-/** Applications in one status for `days` full days or more (lib/derive/stuck.ts): the chip the four dashboards share. */
-export function stuckAttention(applications: readonly Application[], days: number, now: Date): Attention[] {
-  const count = applications.filter((app) => isStuck(app, days, now)).length;
-  return count ? [{ kind: "stuck", count, days }] : [];
+/**
+ * The longest any application has sat in one status, and how many are stuck for that long (decided 2026-12-02): the
+ * dashboards' one notice, whose link opens Applications with `?stuck=<days>`, where the reader can change the days.
+ * Nothing when no application has been in its status a full day.
+ */
+export function stuckAttention(applications: readonly Application[], now: Date): Attention[] {
+  const longest = Math.max(0, ...applications.map((app) => daysInStatus(app, now) ?? 0));
+  if (longest < 1) return [];
+  const count = applications.filter((app) => isStuck(app, longest, now)).length;
+  return [{ kind: "stuck", count, days: longest }];
 }
 
 /** What someone should act on: candidates nobody is working, BDEs with candidates and no submissions, a long bench. */
