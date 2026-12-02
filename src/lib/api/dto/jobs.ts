@@ -86,10 +86,54 @@ const PROVIDER = { type: "AGGREGATOR", basis: "LICENSED_API" } as const;
 /** The source's H-1B mark (docs/02 §6.z): a known sponsor only; nothing known is `null`, never "doesn't sponsor". */
 const KNOWN_SPONSOR = { sponsorsH1b: true, lcaCount: null, lcaYear: null, medianLcaWage: null, topLcaTitles: [], dataSource: "freehire.me", lastCheckedAt: null };
 
+const ATS_SUBDOMAINS = new Set(["www", "req", "jobs", "careers", "apply", "hire", "work", "talent", "boards", "recruiting"]);
+
+/**
+ * ATS platforms that brand their URLs as {company}.{ats} — the first segment IS the company name.
+ * For these we derive {company}.com to get the right favicon.
+ */
+const BRANDED_ATS_PARENTS = new Set([
+  "phenompro.com", "greenhouse.io", "lever.co", "ashbyhq.com", "icims.com",
+  "jobvite.com", "bamboohr.com", "smartrecruiters.com",
+]);
+
+/** Job boards and ATS platforms where the domain has no relation to the hiring company. */
+const JOB_BOARD_DOMAINS = new Set([
+  "careers-page.com", "workday.com", "myworkdayjobs.com", "taleo.net",
+  "rippling.com", "ultipro.com", "oraclecloud.com", "ziprecruiter.com",
+  "indeed.com", "freehire.me", "linkedin.com", "comeet.com",
+]);
+
+const COMPANY_SEGMENT_PREFIXES = ["careers-", "career-", "jobs-", "job-", "work-", "talent-", "apply-", "hire-"];
+
+/** The company domain from an apply URL, or null when the URL belongs to a generic job board. */
+function hostnameFrom(url: string | null): string | null {
+  if (!url) return null;
+  try {
+    const hostname = new URL(url).hostname;
+    if (!hostname) return null;
+    const parts = hostname.split(".");
+    const parent = parts.length > 2 ? parts.slice(1).join(".") : "";
+    // {company}.greenhouse.io → greenhouse hosts that company → try {company}.com
+    // Also strip ATS-added prefixes: careers-mercuryinsurance.icims.com → mercuryinsurance.com
+    if (parent && BRANDED_ATS_PARENTS.has(parent)) {
+      let company = parts[0];
+      for (const prefix of COMPANY_SEGMENT_PREFIXES) {
+        if (company.startsWith(prefix)) { company = company.slice(prefix.length); break; }
+      }
+      // BambooHR and others sometimes append a number to the slug: mpathic2 → mpathic
+      company = company.replace(/\d+$/, "") || company;
+      return `${company}.com`;
+    }
+    const domain = parts.length > 2 && ATS_SUBDOMAINS.has(parts[0]) ? parts.slice(1).join(".") : hostname;
+    return JOB_BOARD_DOMAINS.has(domain) ? null : domain;
+  } catch { return null; }
+}
+
 /** The name, and whether the source knows it sponsors H-1B: the rest of the company is unknown (`null`). */
-function companyFrom(name: string, isKnownSponsor: boolean): Company {
+function companyFrom(name: string, isKnownSponsor: boolean, domain: string | null): Company {
   return CompanySchema.parse({
-    id: `company:${normalise(name)}`, name, normalisedName: normalise(name), domain: null, websiteUrl: null,
+    id: `company:${normalise(name)}`, name, normalisedName: normalise(name), domain, websiteUrl: null,
     linkedinUrl: null, employeeBand: null, hasUsPresence: null, clientType: "UNKNOWN", atsProvider: null,
     h1b: isKnownSponsor ? KNOWN_SPONSOR : null, verification: null,
   });
@@ -98,7 +142,7 @@ function companyFrom(name: string, isKnownSponsor: boolean): Company {
 /** One posting (or one job's newest posting) as a `Job` (docs/02 §6.z). */
 export function toJob(dto: z.infer<z.ZodObject<typeof posting>>, firmId: string, candidateIds: string[],
   matches: Record<string, { score: number | null; note: string | null }> = {}): Job {
-  const company = companyFrom(dto.company, dto.h1b_sponsor);
+  const company = companyFrom(dto.company, dto.h1b_sponsor, hostnameFrom(urlOrNull(dto.apply_url)));
   const applyUrl = urlOrNull(dto.apply_url);
   const source = SOURCE_TYPE[dto.source] ?? PROVIDER;
   const location = dto.location?.trim() || null;

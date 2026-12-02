@@ -1,4 +1,5 @@
 import { statusOptionFor } from "./authorization";
+import { CANADA_REGIONS, countryNamed, INDIA_REGIONS } from "./countries";
 import { polarity } from "./polarity";
 import { raceOptionFor } from "./race";
 import type { FieldOption } from "./types";
@@ -28,6 +29,69 @@ export const US_STATES: Record<string, string> = {
 /** A US state by its code or its name, already canonical: "tx", "texas". */
 export const isUsState = (name: string) =>
   Object.prototype.hasOwnProperty.call(US_STATES, name) || Object.values(US_STATES).includes(name);
+
+const STATE_CODES = new Map(Object.entries(US_STATES).map(([code, name]) => [name, code]));
+
+/** The US state a canonical name or code names, as its code: "texas" and "tx" are both "tx". */
+export const usStateCode = (name: string): string | null =>
+  (Object.prototype.hasOwnProperty.call(US_STATES, name) ? name : STATE_CODES.get(name) ?? null);
+
+/** A state written the way it ends a place: its code in capitals ("TX", so "in" and "or" stay words) or its name. */
+const isStateWord = (text: string) => usStateCode(canonical(text)) !== null && (canonical(text).length > 2 || /^[A-Z]{2}$/.test(text));
+
+/** "Dallas TX" is "Dallas, TX": a US state that ends a place's last part (the one before its country), written without
+ * the comma before it. A ZIP code after it stays with it ("Dallas TX 75201" is "Dallas, TX 75201"). A part that's only a
+ * state ("West Virginia") or ends in none ("Kansas City", "Virginia Beach") stays as it is. */
+export function withStateComma(place: string): string {
+  const parts = place.split(",");
+  const at = parts.length > 1 && countryNamed(parts.at(-1)!.trim()) ? parts.length - 2 : parts.length - 1;
+  const [, before = "", zip = ""] = /^(.*?)(?:\s+(\d{5}(?:-\d{4})?))?$/.exec(parts[at]!.trim()) ?? [];
+  const words = before.split(/\s+/).filter(Boolean);
+  if (words.length < 2 || isStateWord(words.join(" "))) return place;
+  for (let size = Math.min(4, words.length - 1); size >= 1; size -= 1) {
+    const state = words.slice(-size).join(" ");
+    if (!isStateWord(state)) continue;
+    parts.splice(at, 1, words.slice(0, -size).join(" "), [state, zip].filter(Boolean).join(" "));
+    return parts.map((part) => part.trim()).join(", ");
+  }
+  return place;
+}
+
+/** City names as lookups spell them out: "St. Louis" is "Saint Louis", "Ft. Lauderdale" "Fort Lauderdale". */
+const CITY_WORDS: Record<string, string> = { st: "saint", ste: "sainte", ft: "fort", mt: "mount" };
+const cityOf = (part: string) => canonical(part).split(" ").map((word) => CITY_WORDS[word] ?? word).join(" ");
+
+const dialLabel = (value: string) => {
+  const digits = /\+(\d{1,4})\b/.exec(value)?.[1];
+  const name = digits ? value.replace(/\+\d{1,4}\b/, "").replace(/[()\[\],-]/g, " ").trim() : value;
+  return { code: digits, country: countryNamed(name) };
+};
+
+/** The option that is the US state the answer names, however the list writes it: "TX", "Texas", "TX - Texas",
+ * "Texas (TX)", "Texas, US". "Virginia" is never "WV - West Virginia", nor "Washington" "Washington DC". */
+function stateFor(wanted: string, options: FieldOption[]): string | null {
+  const code = usStateCode(wanted);
+  if (!code) {
+    const variants = [INDIA_REGIONS, CANADA_REGIONS].flatMap(regions => {
+      const name = regions[wanted] ?? wanted;
+      return Object.entries(regions).filter(([, value]) => value === name).flat();
+    });
+    return only(options.filter(({ label }) => variants.includes(canonical(label))));
+  }
+  const name = US_STATES[code]!;
+  return only(options.filter((option) => {
+    const label = ` ${canonical(option.label)} `;
+    const isNamed = label.includes(` ${name} `) || label.includes(` ${code} `);
+    const rest = label.replace(` ${name} `, " ").replace(` ${code} `, " ").replace(/ (?:united states(?: of america)?|usa|us) /, " ");
+    return isNamed && rest.trim() === "";
+  }));
+}
+
+/** The option that is the country the answer names, under any of its names: "United States" is "US" or "U.S.A.". */
+function countryFor(answer: string, options: FieldOption[]): string | null {
+  const country = countryNamed(answer.trim());
+  return country ? only(options.filter((option) => countryNamed(option.label.trim()) === country)) : null;
+}
 
 /** Words forms use for the same answer. */
 const SAME_THING = [
@@ -75,13 +139,42 @@ export function numberIn(answer: string): string | null {
 
 /** "Dallas, TX" in a city lookup: what names both, and of those the city itself, not "Dallas County, Texas". */
 function placeFor(answer: string, options: FieldOption[]): string | null {
-  const wanted = canonical(answer);
-  const words = wanted.split(" ").map((word) => US_STATES[word] ?? word);
-  if (words.length < 2 && words[0] === wanted) return null;
-  const named = options.filter((option) => words.every((word) => hasPhrase(canonical(option.label), word)));
+  // A country at the end is the option's country however each writes it: "Baltimore, MD, USA" is Lever's "Baltimore,
+  // Maryland, United States". A state code there ("Dallas, TX") is the state, never a country with the same code.
+  const parts = withStateComma(answer).split(",").map((part) => part.trim()).filter(Boolean);
+  const last = parts[parts.length - 1] ?? "";
+  const country = parts.length > 1 && !isUsState(canonical(last)) ? countryNamed(last) : null;
+  // An option ending in a US state is in the United States: "Hyderabad, Texas" is never "Hyderabad, India".
+  const countryOf = (place: string) => {
+    const end = place.split(",").pop()!.trim();
+    return isUsState(canonical(end)) ? countryNamed("United States") : countryNamed(end);
+  };
+  const head = country ? parts.slice(0, -1) : parts;
+  const wanted = canonical(head.join(", "));
+  // A state code as the address's own country writes it: "TS" is Telangana in India, "ON" Ontario in Canada, "OR"
+  // Oregon in the US. Without a country, a US code first, then India's or Canada's. Only after the city: "La Jolla" and
+  // "De Pere" keep their words.
+  const regions = country === "India" ? INDIA_REGIONS : country === "Canada" ? CANADA_REGIONS : US_STATES;
+  const region = (word: string) => regions[word] ?? (country ? null : INDIA_REGIONS[word] ?? CANADA_REGIONS[word]) ?? word;
+  const words = head.flatMap((part, index) => (index === 0 ? cityOf(part).split(" ") : canonical(part).split(" ").map(region)));
+  if (!country && words.length < 2 && words[0] === wanted) return null;
+  // An option in the US writes its state either way too: "Dallas, TX, USA" is in Texas.
+  const placeText = (label: string) => {
+    const inUs = [null, "United States"].includes(countryOf(label));
+    return label.split(",").map((part, index) => (index === 0 ? cityOf(part)
+      : canonical(part).split(" ").map((word) => (inUs ? US_STATES[word] ?? word : word)).join(" "))).join(" ");
+  };
+  const named = options.filter((option) => words.every((word) => hasPhrase(placeText(option.label), word))
+    && (!country || [null, country].includes(countryOf(option.label))));
+  // The state written another way, or not at all ("Hyderabad, IND"): the city alone, when just one option names it in
+  // the address's own country. Two such cities still need the state to tell them apart.
+  const city = cityOf(parts[0] ?? "");
+  if (named.length === 0 && country) {
+    const sameCity = options.filter((option) => cityOf(option.label.split(",")[0]!) === city && countryOf(option.label) === country);
+    return sameCity.length === 1 ? sameCity[0]!.id : null;
+  }
   if (named.length < 2) return named[0]?.id ?? null;
-  const city = canonical(answer.split(",")[0]!);
-  const plain = named.filter((option) => canonical(option.label.split(",")[0]!) === city);
+  const plain = named.filter((option) => cityOf(option.label.split(",")[0]!) === city);
   return plain.sort((left, right) => left.label.length - right.label.length)[0]?.id ?? null;
 }
 
@@ -143,6 +236,17 @@ export function optionFor(saved: string, options: FieldOption[]): string | null 
   const wanted = canonical(answer);
   const exact = options.filter((option) => sameAnswer(canonical(option.label), wanted));
   if (exact.length > 0) return only(exact);
+  const dial = dialLabel(answer);
+  if (dial.code && dial.country) {
+    const sameCountry = options.filter(({ label }) => {
+      const shown = dialLabel(label);
+      return shown.country === dial.country && (!shown.code || shown.code === dial.code);
+    });
+    if (sameCountry.length) return only(sameCountry);
+    return only(options.filter(({ label }) => label.trim() === `+${dial.code}`));
+  }
+  const place = stateFor(wanted, options) ?? countryFor(answer, options);
+  if (place) return place;
   const race = raceOptionFor(answer, options);
   if (race !== undefined) return race;
   const status = statusOptionFor(answer, options);
@@ -173,6 +277,69 @@ export function optionFor(saved: string, options: FieldOption[]): string | null 
     if (wanted === "indian" && hasPhrase(label, "american indian")) return false;
     return hasPhrase(wanted, label) || hasPhrase(label, wanted);
   }));
+}
+
+export const LOCATION_NOT_FOUND = "BenchQ couldn't match this location. Choose the city and state from the form's list.";
+export const LOCATION_AMBIGUOUS = "More than one location matches. Choose the correct city and state from the form's list.";
+
+const ZIP_SUFFIX = /(?:,\s*|\s+)\d{5}(?:-\d{4})?$/;
+const US_COUNTRY_SUFFIX = /(?:,\s*|\s+)(united states(?: of america)?|u\.?s\.?(?:a\.?)?)$/i;
+const REGION_SEPARATOR = /(?:,\s*|\s*)\(([^()]+)\)(?=,|$)|\s+[-–—]\s+([^,]+)(?=,|$)/g;
+
+/** Keep explicit state suffixes that a generic address parser might treat as notes. */
+export function withUsLocationSeparators(value: string): string {
+  return value.replace(US_COUNTRY_SUFFIX, ", $1")
+    .replace(REGION_SEPARATOR, (suffix, inParens: string | undefined, afterDash: string | undefined) => {
+      const name = (inParens ?? afterDash ?? "").trim();
+      return isUsState(canonical(name)) ? `, ${name}` : suffix;
+    });
+}
+
+function locationParts(value: string) {
+  const place = withUsLocationSeparators(value.trim().replace(ZIP_SUFFIX, ""));
+  const segments = place.split(",").map(part => part.trim()).filter(Boolean);
+  const last = segments.at(-1) ?? "";
+  const country = segments.length > 1 && !isUsState(canonical(last)) ? countryNamed(last) : null;
+  if (country) segments.pop();
+  const address = segments.join(", ");
+  const parts = withStateComma(!country || country === "United States" ? address.replace(ZIP_SUFFIX, "") : address)
+    .split(",").map(part => part.trim()).filter(Boolean);
+  if (parts.length === 1 && parts[0]) {
+    const regionHint = /^(.*\S)\s+([A-Z]{2})$/.exec(parts[0]);
+    const code = regionHint?.[2]?.toLowerCase();
+    if (code && (INDIA_REGIONS[code] || CANADA_REGIONS[code])) parts.splice(0, 1, regionHint![1]!, code);
+  }
+  const region = canonical((parts[1] ?? "").replace(/\s+\d{5}(?:-\d{4})?$/, ""));
+  const codes = country === "India" ? INDIA_REGIONS : country === "Canada" ? CANADA_REGIONS : US_STATES;
+  const cityLabel = parts[0] ?? "";
+  return { cityLabel, city: cityOf(cityLabel), country, region: codes[region] ?? (country ? null : INDIA_REGIONS[region] ?? CANADA_REGIONS[region]) ?? region };
+}
+
+export const locationSearch = (answer: string) => locationParts(answer).cityLabel;
+
+/** Match an actual city label. Equivalent city and region results keep the dropdown's order. */
+export function locationOption(answer: string, options: FieldOption[]) {
+  const listed = new Set<string>();
+  const unique = options.filter(({ label }) => {
+    const key = canonical(label);
+    if (listed.has(key)) return false;
+    listed.add(key);
+    return true;
+  });
+  const wanted = locationParts(answer);
+  const cities = unique.map((option) => ({ option, ...locationParts(option.label) })).filter(({ city, country }) =>
+    city === wanted.city && (!wanted.country || !country || country === wanted.country));
+  const regionMatches = wanted.region ? cities.filter(({ region }) => region === wanted.region) : [];
+  if (regionMatches.length) {
+    const countries = new Set(regionMatches.map(({ country }) => country).filter(Boolean));
+    return { id: countries.size > 1 ? null : regionMatches[0]!.option.id, reason: LOCATION_AMBIGUOUS };
+  }
+  const exact = unique.find(({ label }) => canonical(label) === canonical(answer));
+  if (exact) return { id: exact.id, reason: LOCATION_AMBIGUOUS };
+  const country = countryFor(answer, unique);
+  if (country) return { id: country, reason: LOCATION_NOT_FOUND };
+  const matching = (wanted.region ? cities.filter(({ region }) => !region) : cities).map(({ option }) => option);
+  return { id: only(matching), reason: matching.length > 1 ? LOCATION_AMBIGUOUS : LOCATION_NOT_FOUND };
 }
 
 /** Why an answer that fits several options stays with the BDE: "Asian" on a form listing East Asian and South Asian.

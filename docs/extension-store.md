@@ -1,4 +1,4 @@
-# BenchQ Apply: Chrome Web Store submission
+# BenchQ Autofill Apply: Chrome Web Store submission
 
 Everything the store asks for, drafted, plus the one-time setup the pipeline needs. The pipeline itself is
 `.github/workflows/extension-publish.yml` (see `docs/team/arbaz.md`). **The drafts below are for the owner to read and
@@ -25,7 +25,8 @@ correct. The privacy text in particular needs a person who is responsible for it
 5. Put `chrome-extension://<the item's ID>` in the production backend's `ALLOWED_ORIGINS`, next to
    `https://app.benchq.io`, **before submitting**: the reviewer marks a job applied, and without it every write the
    extension makes (Mark applied, Add job, saving an answer, tailoring) is refused with 403 "Cross-origin request
-   refused" (`backend/auth/access.py`). Never `chrome-extension://*`.
+   refused" (`backend/auth/access.py`). Never `chrome-extension://*`. Exactly the 32-letter ID, lower-case, no
+   trailing slash: production refuses to start with any other shape (`backend/startup_checks.py`).
 6. **Production backend up to date:** redeploy it from `main`, with its migrations, so every route the extension calls
    is there, including `GET /api/firms/{firm_id}/candidates/{candidate_id}/resumes/{resume_id}/file` (a résumé as a
    file, which the extension attaches to a form; PR #148). A reviewer who meets a missing route sees a broken extension.
@@ -55,14 +56,14 @@ Never upload a package with a `key` to the store: the store owns the ID.
 
 ## 1. Listing
 
-- **Name:** BenchQ Apply (12 characters; the store allows 75).
+- **Name:** BenchQ Autofill Apply (21 characters; the store allows 75).
 - **Summary (limit 132):** Fill job application forms from a candidate's BenchQ answers, and track each application.
 - **Category:** Productivity. **Language:** English.
 - **Single purpose** (the store requires one): *Fills a job application form in the open tab with the answers saved for the
   chosen candidate in BenchQ, and records the application in BenchQ.*
 - **Description:**
-  > BenchQ Apply is for recruiting teams that use BenchQ. Open a saved job from BenchQ, and the side panel connects to the
-  > employer's application page. BenchQ Apply shows which fields it can fill from the candidate's saved answers, fills them
+  > BenchQ Autofill Apply is for recruiting teams that use BenchQ. Open a saved job from BenchQ, and the side panel connects to the
+  > employer's application page. BenchQ Autofill Apply shows which fields it can fill from the candidate's saved answers, fills them
   > and attaches the candidate's résumé when you press Autofill, lets you undo, and records the application in BenchQ when
   > you mark it applied. You always review and submit the form yourself. Found a job on a board or an employer's site?
   > Add it to the candidate's jobs in BenchQ from the panel.

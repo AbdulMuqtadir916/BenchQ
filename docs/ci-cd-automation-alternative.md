@@ -43,7 +43,7 @@ BenchQ/
 The backend is beside `src/`, not inside the frontend source tree. Target runtime:
 
 ```text
-Internet -> host nginx :443 -> loopback frontend port -> frontend container
+Internet -> host reverse proxy :443 -> loopback frontend port -> frontend container
                                                         -> backend:8000
 Compose network: frontend, backend, worker, db
 API, worker, and one-shot migration command use the same backend image digest.
@@ -51,12 +51,16 @@ API, worker, and one-shot migration command use the same backend image digest.
 
 Observed implementation requirements:
 
+Current main (`466dbfee`) names **Caddy** in `next.config.ts`, while the supplied live-site audit reports
+**nginx** and no HSTS header. T09 must establish the actual server routing/TLS/HSTS configuration before
+cutover. Preserve the verified existing proxy; no proxy migration is requested by this plan.
+
 - `.dockerignore` currently excludes everything except `backend/`. Introduce separate Dockerfile-specific
   ignore rules and narrow COPY instructions; exclude env files, backups, credentials, and auth storage.
 - Add a multi-stage `Dockerfile.frontend`, using Node 22, the locked pnpm version, and `pnpm build`
   (`next build --webpack` today). Enable standalone output; include `public` and `.next/static`.
   Run the runtime image as nonroot, listening on the container interface.
-- Keep host nginx/TLS initially. Publish the frontend port on loopback only; keep backend and DB
+- Keep host reverse proxy/TLS initially. Publish the frontend port on loopback only; keep backend and DB
   private unless an explicitly required host-only endpoint is retained. Test origins, proxy headers,
   secure cookies, and server-side session requests. Preserve existing persistent volumes explicitly.
 - Build and smoke-test both images for the server's verified platform, expected `linux/amd64`.
@@ -68,11 +72,12 @@ Observed implementation requirements:
   Container restart policies handle runtime restarts after reboot.
 - Use a separate production Compose file: no source bind mounts, test DB, development mode, or fallback
   development passwords. Do not recreate or rename the production DB/auth volumes accidentally.
-- API and worker start scripts currently run `db_upgrade`; both also enforce an exact schema head.
-  API startup seeds data and launches background work. All must be accounted for before automation.
+- API and worker start scripts now use the common runtime helper: local startup still migrates by
+  default, while production delegates explicitly. Schema mismatches still fail unless a trusted exact-pair
+  record authorizes them. Normal API startup seeds/launches background work; validation mode skips it.
 - Existing CI is PR-only. Release CI must validate the exact merged `main` commit as well.
 - Abdul and the backend owner review their areas. Existing CODEOWNERS covers `.github/` but not
-  `operations/`; add explicit operations ownership as implementation work.
+  `operations/`; PR 1 adds explicit CODEOWNER coverage for operations and backend deployment controls.
 
 ## Frontend build settings and backend secrets
 
@@ -174,13 +179,12 @@ releases, and remove obsolete structures only after the rollback target no longe
 - Migration execution belongs to one deployer command. API and worker startup must not independently
   upgrade the database once this alternative is enabled.
 
-**Existing rollback blocker:** both API and worker call `check_schema_at_head()` in `backend/db_schema.py`.
-It refuses any DB revision different from the image's own head. Therefore a schema-compatible old image
-still cannot currently restart after a migration. A backend-owner-reviewed prerequisite release must add
-a narrow compatibility mechanism identifying an exact tested image/revision pair, controlled by the
-trusted deployer and auditable. Keep rejection of unknown/incompatible revisions as the default; do not
-globally disable the check or accept arbitrary newer heads. This support must be deployed before relying
-on migration rollback. If the actual previous image cannot start on the target schema, hold that release.
+**Rollback bootstrap requirement:** API and worker still default to `check_schema_at_head()` strict
+revision equality. PR 1 now supplies a narrow deployer-controlled exception for one tested image/revision
+pair; see [the runtime contract](../operations/README.md). This code must receive backend-owner review
+and be deployed before relying on migration rollback. The existing pre-bootstrap production image has
+no such support and remains ineligible. The runtime record is authorization from verified evidence, not
+a substitute for actual previous/candidate image tests; hold releases without that evidence.
 
 Create isolated Postgres at the production starting revision, seed synthetic representative fixtures,
 upgrade with the candidate command, check revision/data integrity, then start both the new and actual
@@ -231,12 +235,18 @@ readiness after deployment. Record measured limits; do not assume the existing h
 
 ## Automatic deployment sequence
 
+**Release-check decision (2026-12-02): production remains read-only throughout validation.** Successful
+sign-in/session/API-flow checks run only against isolated synthetic test data, using the packaged images.
+Production validation permits backend `GET /health`, read-only container readiness, and anonymous frontend
+HTML/static assets. Business API routes must return 503. Do not switch the API to normal mode just to
+exercise sign-in against production while claiming writes remain paused.
+
 1. Acquire an exclusive deployment lock. Read the last successful release and current database revision.
    Refuse another run if an earlier deployment has unresolved migration or recovery state.
 2. Accept the ready `main` release from the workflow. Verify trusted manifests, immutable artifact identities, and required
    checks for every intervening release. Missing, failed, or bypassed checks hold deployment.
 3. Pull both image digests and run API/worker configuration validation against staged server configuration.
-   A standalone validation command is implementation work, not an assumed existing script. Check disk capacity
+   Current main provides `backend/scripts/check_config.py`; reuse and verify its role-specific behavior. Check disk capacity
    for current, candidate, rollback artifacts, backup, and scratch restore.
 4. Verify migration eligibility and the tested live-revision/rollback-image pair. Persist a deployment
    journal with old/candidate image pairs, configuration versions, database revision, and each completed step.
@@ -244,16 +254,19 @@ readiness after deployment. Record measured limits; do not assume the existing h
    procedure above, then run the explicit migration command once with the candidate image.
 6. Confirm that the database reached the manifest's expected revision. Activate candidate configuration
    and start candidate frontend/API and a paused worker using the selected image digests.
-7. Before reopening writes, verify frontend and API behavior through nginx using restricted deployment
-   probes, static assets, session/origin behavior, the API's expected commit, database revision, and exactly
-   one healthy worker. The worker must remain paused from processing business jobs until validation completes.
-   Account for API startup seeds and background tasks; they must not launch uncontrolled business work.
-8. Reopen traffic and worker processing. Verify public health, write the successful release to
+7. While validation mode remains enabled for both API and worker, verify anonymous frontend HTML/assets,
+   proxied `/health`, the expected commit/schema, read-only readiness, and exactly one paused worker.
+   Verify business API routes are refused with 503. Require passing isolated sign-in/session/API-flow
+   evidence from the image checks; do not exercise those writes on production. API seeds/background
+   work and worker jobs must remain suppressed until this validation phase is complete.
+8. Journal validation completion. Then recreate API/worker in normal mode while public maintenance still
+   holds, explicitly beginning the activation/write phase. Check normal readiness, reopen public traffic,
+   and verify public read-only health/assets. Write the successful release to
    `DEPLOYED_COMMIT`, and send a success alert. Retain current and previous artifacts; prune older artifacts
    only after success. Preserve the migration journal and backup according to retention policy.
 
-Maintenance mode at nginx, worker/background pausing, and deployment probes are implementation work,
-not assumed existing features. Prevent writes from direct callers and external writers as well as browser
+PR 1 supplies the tested nginx maintenance include and API/worker validation controls. Installing them
+on the actual server, generating release evidence, and durable deployer/probe integration remain T06/T09–T13 work. Prevent writes from direct callers and external writers as well as browser
 traffic, and drain in-flight requests/jobs. Persist maintenance state across restart. The deployer must
 reconcile safely after SSH loss, runner cancellation, or host reboot, without blindly replaying a migration.
 Routine deployments can have downtime; this plan does not promise zero-downtime migration.
@@ -281,116 +294,143 @@ same compatibility and data-loss checks.
 
 ## Implementation and rollout
 
+### Two-PR delivery plan
+
+Updated by user decision on **2026-12-02**: combine frontend packaging and deployment prerequisites
+in the first PR. The automation is the second PR. The original eight-PR breakdown is replaced by this
+table; task IDs stay stable so completion evidence is preserved.
+
+| PR | Scope | Tasks | Merge/activation rule |
+|---|---|---|---|
+| **PR 1 — App packaging and deployment prerequisites** | Separate images, one-command local Compose startup, production Compose/routing, configuration/readiness checks, schema compatibility, and configurable migration ownership | T01, T02, T03, T04, T07 | Same branch/PR; tasks do not wait for individual merges. Preserve current local startup behavior and keep production migration ownership unchanged until the deployer is installed and rehearsed. |
+| **PR 2 — CI/CD automation** | Merged-SHA checks, GHCR publishing, runtime-secret delivery, deployer, backup verification, alerts, tested rollback, and deployment/configuration-refresh workflows | T05, T06, T08 | Starts after PR 1 merges; keep automatic deployment disabled until rollout acceptance. |
+
+This grouping supersedes the earlier per-task PR boundaries. Within a PR, complete dependency tasks
+in order without requiring separate merges. The repository's no-stacked-PR rule applies between the
+two PRs. Backend and CODEOWNER review requirements remain. Abdul owns creating the GitHub production
+environment restricted to `main`, its environment secrets/variables, and reviewing/merging the PRs;
+these are assigned setup tasks rather than an unresolved access concern.
+
 ### Implementation tracker
 
-Last updated: **2026-12-02**. Implementation status: **T01 implemented and locally verified; review/merge pending**.
-Branch: `chore/frontend-docker`. Review: [draft PR #178](https://github.com/AbdulMuqtadir916/BenchQ/pull/178).
-No production services or credentials changed.
-Next task: **T02 — production Compose and routing**, waiting for T01 review/merge under the no-stacked-PR rule.
+Last updated: **2026-12-02**. Status: **review gaps being closed: packaged backend verification and CI guards added; backend-owner review pending**.
+Branch: `chore/frontend-docker`; existing [draft #178](https://github.com/AbdulMuqtadir916/BenchQ/pull/178)
+is the combined PR. The user reviewed the implementation and selected read-only production validation;
+scoped commits and a draft update follow verification. Unrelated cost guides, `aws-setup.md`, and QA files are excluded.
+Base main is `466dbfee`; the pending merge resolution is being finalized. Production is unchanged.
+Next: verify actual image artifacts and PR CI, finish review/merge of combined PR 1, then start **T05** in PR 2. T09–T16 remain uncompleted setup/rollout tasks.
 
-This is the progress record for this plan. Use `[ ]` for unfinished work and `[x]` only when the
-task's exit criteria and applicable checks pass. Record implementation, validation, and deployment
-separately: a local implementation does not mean a PR merged or production changed. Never record
-secret values, production personal data, or sensitive command output in completion evidence.
+Use `[x]` only when a task's exit criteria and applicable checks pass. Local implementation, PR merge,
+and production activation are distinct states. After completing a task, record evidence, update the
+next-task pointer, and start the next unblocked authorized task. Record blockers explicitly. Do not
+include credentials, personal data, or sensitive command output in evidence. Update before handoff.
 
-After finishing a task, update its checkbox and evidence row, update the next-task pointer, and begin
-the next unblocked task without another routine confirmation. Follow the dependencies below and the
-repository's no-stacked-PR rule. If approval, credentials, server access, or an external merge is required,
-record the exact blocker and continue independent authorized work where available; do not bypass the
-gate or mark blocked work complete. Update this tracker during implementation, including before handoff.
-
-| ID | State | Evidence, result, or blocker |
+| ID | State | Evidence / remaining work |
 |---|---|---|
-| T01 | Done (implementation); review/merge pending | 2026-12-02: `Dockerfile.frontend`, frontend ignore rules, standalone config, packaging guide, and isolated smoke script. Pinned Node 22.23.4 Linux amd64 image built; Docker build checks passed with no warnings; smoke checks passed for nonroot, static/public assets, health/API rewrites, and expired-session cookie forwarding. Omitted module configuration rejected as expected. Node 22 typecheck and lint passed; 129 test files / 1,073 tests passed. No real-backend login, nginx/TLS, or production rollout claimed. |
-| T02 | Blocked on prerequisite merge | T01 must be reviewed/merged before its dependent PR starts (`CONTRIBUTING.md`). |
-| T03–T16 | Pending | Follow the dependencies below; record individual rows as work begins |
+| T01 | Done locally; review/merge pending in combined PR 1 | Node 22.23.4 Linux amd64 nonroot image built. Standalone/static assets, health/API routing, cookie forwarding, security headers and fresh script CSP nonces pass. Current-main typecheck and 1,143 tests / 144 files pass. Lint has no errors and two existing extension warnings. User also confirmed the local application works. |
+| T02 | Done locally; review/merge pending | T02a verified: `docker compose config --quiet`, frontend build, and repeatable `docker compose up -d` pass. Compose owns frontend/API/worker/DB; frontend/API/DB healthy, one worker running. Frontend restart policy is `unless-stopped`; sign-in/health return 200 and signed-out auth returns 401. Existing 24 active firm users and one admin preserved. T02b now supplies `operations/compose.production.yml`, fail-closed configuration validation, tested nginx maintenance include, cutover runbook, and CODEOWNERS. Seven isolated operations checks pass. Actual server volume/proxy inventory remains T09; live cutover remains T12. |
+| T03 | Done locally; review/merge pending | Exact tested-pair authorization, root-only record checks, immutable baked build identity, and strict default schema rejection added. Actual per-release image/data compatibility evidence still belongs to T05/T11. |
+| T04 | Done locally; review/merge pending | Validation-only API/worker startup, business-route 503 gate, worker process/freshness checks, read-only DB/API identity readiness, and backend commit/mode health fields added. |
+| T07 | Done locally; review/merge pending | Common startup helper preserves local migration default, suppresses it for validation/deployer ownership, and never execs the app after migration failure. Production activation remains T13. |
+| T05, T06, T08 | Pending in PR 2 | Begin after combined PR 1 merges. |
+| T09–T16 | Pending | Assigned setup, rehearsals, acceptance, activation, and handoff below. |
 
-**Repository implementation** — corresponds to the eight PR scopes below:
+**Verification evidence (2026-12-02):**
 
-- [x] **T01 — Frontend Docker packaging (PR 1).** Add the multi-stage frontend Dockerfile and ignore
-      rules; enable standalone output; verify static files, rewrites, server sessions, target platform,
-      and secret exclusion. Record image smoke-test and applicable frontend check results.
-- [ ] **T02 — Production Compose and routing (PR 2).** Configure digest-based services, private
-      networking, nginx maintenance/cutover, persistent volume mapping, and operations ownership.
-      Validate Compose using dummy configuration without printing secrets; keep dev setup working.
-      Depends on T01 being merged.
-- [ ] **T03 — Schema compatibility prerequisite (PR 3).** Implement the exact tested image/revision
-      compatibility mechanism in API and worker; retain unknown-schema rejection. Record focused
-      integration test results and backend-owner review. Depends on T02 being merged.
-- [ ] **T04 — Backend deployment controls (PR 4).** Add configuration/readiness checks, build identity,
-      and worker/background controls; verify validation cannot launch business work. Depends on T03
-      being merged.
-- [ ] **T05 — Build/publish workflow and release manifest (PR 5).** Check exact merged SHA; build,
-      smoke-test, and publish both images with baseline compatibility evidence. Verify manifest identity,
-      digests, permissions, ordering, and failure gates. Keep automatic deployment disabled. Depends on
-      T04 being merged.
-- [ ] **T06 — Deployer, configuration delivery, backups, and recovery (PR 6).** Implement locking,
-      durable state, secure runtime configuration, backup verification, deployment/rollback, and independent
-      alerts. Record isolated failure-drill results. Depends on T05 being merged.
-- [ ] **T07 — Transfer migration ownership (PR 7).** Remove production startup upgrades while retaining
-      validation and a documented local migration path. Coordinate activation with the installed, tested
-      deployer in T10; merging code alone is not production activation. Depends on T06 being merged.
-- [ ] **T08 — Connect deployment and configuration-refresh jobs (PR 8).** Wire trusted jobs to the server
-      helper; test configuration refresh and stale/concurrent workflow handling. Retain the disable gate
-      until acceptance. Depends on T07 being merged.
+- Full non-live backend suite: **7,281 passed**, 46 skipped, 48 deselected, 10 expected failures; six
+  existing warnings. Final startup/readiness refinements additionally passed **163 focused checks**
+  (exact command in `operations/README.md`). The user independently reran the final suite and reported
+  **7,289 passed**, 46 skipped and 10 expected failures, with no failures.
+- Production Compose/maintenance contracts: **7 passed**, including an unprivileged nginx worker,
+  marker persistence through proxy restart, and fail-closed missing control state.
+- Docker backend build checks: no warnings. Actual native Linux arm64 backend image now builds;
+  commit-identified packaged smoke verification is in progress. PR CI adds Linux amd64 backend/frontend
+  builds and isolated image checks, plus operations checks, all gated by `CI required`. Workflow syntax
+  passes actionlint. No GHCR publication/deployment workflow is introduced by these PR checks.
+- Recreated the local API/worker using `docker compose up -d --wait`; all four app services healthy.
+  Both container readiness commands pass; frontend sign-in and health return 200, signed-out auth 401.
+  Normal mode is `serving`; existing 24 active firm users and one admin remain intact.
+- The disposable test DB was stopped after verification. No production access, image publishing,
+  secret delivery or database restore was performed. Scoped commits and updating the existing draft
+  are part of closing the review; it remains a draft until normal review is complete.
 
-**Infrastructure and rollout** — preparatory work may proceed alongside independent repository work:
+**Combined PR 1 — app packaging and prerequisites**
 
-- [ ] **T09 — Inventory production and record owners.** Capture platform, deployed image/schema,
-      nginx/systemd paths, volume names, storage/auth needs, resource capacity, AWS expiry/credits,
-      incident responder, and escalation path using read-only checks.
-- [ ] **T10 — Prepare access, storage, and disabled deployer.** Configure GitHub variables/secrets, GHCR
-      pull access, verified deployment connection, restricted helper, off-instance backups/retention,
-      and alerts. Install the reviewed deployer and initialize trusted state with automation disabled.
-      Depends on T06 and T09; requires the infrastructure access/approvals described in this plan.
-- [ ] **T11 — Complete isolated recovery rehearsals and budgets.** Exercise migration success/failure,
-      partial state, rollback, backup/upload/verification failure, actual restore, interruption/reboot,
-      rapid/stale/concurrent workflows, secret handling/rotation, and alerting. Record measured downtime,
-      resources, and recovery limits. Depends on T03–T06 and production-like setup; T08's workflow wiring
-      must also be exercised before declaring this task complete.
-- [ ] **T12 — Controlled frontend Docker cutover.** Verify a pre-cutover backup, preserve volumes and
-      public routing, retire the systemd frontend with a rehearsed fallback, and ensure only one business
-      worker runs. Keep schema unchanged where possible. Depends on T01–T06 and T09–T11.
+- [x] **T01 — Frontend Docker packaging.** Separate build context, digest-pinned multistage image,
+      standalone output, static/public assets, public build inputs, nonroot runtime, and repeatable
+      packaging smoke checks. Real production reverse-proxy/TLS acceptance remains rollout work.
+- [x] **T02 — Whole-app Compose and production runtime implementation.** Local `docker compose up -d` starts frontend,
+      API, one worker, and DB. Add restart/health behavior and retain optional test/tool profiles. Complete
+      separate production digest-based Compose, preserve actual volumes and host proxy/TLS ownership,
+      provide maintenance/cutover configuration, and add operations CODEOWNERS. Depends on T01 completion,
+      not a separate merge. Local startup alone does not complete the production portion of T02.
+      - [x] **T02a — Local full-app startup.** Compose manages `benchq-frontend-1`, API, one worker,
+        and DB; restart/health checks and real local backend routing verified on 2026-12-02. README and
+        packaging guide document the command, rebuild behavior, and hot-reload alternative.
+      - [x] **T02b — Production runtime implementation.** Digest-based manifest, explicit existing-volume
+        mapping contract, fail-closed nginx maintenance include/cutover runbook, and operations ownership
+        implemented and verified with seven isolated checks. Actual server mapping/proxy verification is T09;
+        production cutover remains T12.
+- [x] **T03 — Backend schema-compatibility gate.** Exact digest/build/head/target/evidence authorization
+      with root-only metadata and strict default refusal implemented. Disposable-DB tests cover API/worker
+      startup with matching and missing records. Actual previous/candidate image reads/writes for each
+      future migration remain mandatory in T05/T11; this does not certify the old production image.
+- [x] **T04 — Backend deployment controls.** Configuration checks, baked build identity, read-only
+      readiness, fresh worker-process state, and validation-only startup implemented. Tests confirm no
+      validation SQL writes, seeds, scheduler, business heartbeat, or provider warmups. Live local API/worker
+      readiness passed after recreation. The packaged backend image check requires the checked baked commit and forbids source mounts;
+      production readiness refuses unknown builds. Actual per-release image digests remain a T05 gate. Backend-owner review pending.
+- [x] **T07 — Configurable migration ownership implementation.** Shared runtime helper preserves local
+      startup upgrades, skips them for deployer/validation modes, validates before executing, and never
+      starts the app after migration failure. API is explicitly one process. Production defaults on the
+      existing server are unchanged; the installed deployer takes ownership only during T13.
+
+**PR 2 — CI/CD automation; after PR 1 merges**
+
+- [ ] **T05 — Merged-SHA checks, image publishing, and manifest.** Build/smoke-test both images, publish
+      GHCR digests, authenticate release identity, and collect exact production-baseline compatibility
+      evidence. Test failure gates, permissions, ordering, and superseded releases. Deployment disabled.
+- [ ] **T06 — Deployer, runtime delivery, backup verification, rollback, and alerts.** Durable journal,
+      exclusive locking, secure configuration activation, capacity checks, isolated restore verification,
+      deployment/rollback, and independent alerts. Depends on T05's manifest contract, not its own merge.
+- [ ] **T08 — Deployment and configuration-refresh jobs.** Wire trusted jobs to the server helper;
+      exercise rotation and stale/concurrent workflows. Depends on T06 and merged PR 1 prerequisites.
+      Retain the disable gate until acceptance. No per-release manual approval or timer is introduced.
+
+**Setup and rollout — not extra PRs**
+
+- [ ] **T09 — Inventory production and record owners.** Verify actual platform, proxy (live server
+      inventory is authoritative), revision/digests, volumes/auth/files, capacity, AWS credits/expiry,
+      incident responder, and escalation path. Do not infer the live proxy from code comments alone.
+- [ ] **T10 — Prepare credentials, storage, and disabled deployer.** Abdul configures GitHub `production`
+      environment secrets/variables and branch restriction, registry/deployment access, and reviews the
+      setup. Configure off-instance backups/retention, alerts, and restricted host helper; install the
+      reviewed deployer with automation off and initialize actual state. Depends on T06 and T09.
+- [ ] **T11 — Isolated recovery rehearsals and measured budgets.** Exercise migration/partial failure,
+      rollback/failed rollback, backup/upload/restore verification, actual restore, disconnection/reboot,
+      rapid/stale/concurrent jobs, secret rotation, and alerts. Measure downtime and capacity. Depends on
+      T03–T06 and T08; keep production data out of ordinary CI.
+- [ ] **T12 — Controlled frontend Docker cutover.** Verify backup, preserve actual proxy routing and
+      volumes, retire systemd frontend with fallback, avoid duplicate workers, and prefer unchanged schema.
+      Depends on T01–T06 and T09–T11.
 - [ ] **T13 — Activate compatibility and deployer-owned migrations.** Deploy compatibility support before
-      relying on old-image rollback; activate startup-upgrade removal only with a working installed
-      migration command. Verify the actual production baseline and journal. Depends on T07 and T10–T12.
-- [ ] **T14 — Close every acceptance check below.** Attach results/reviews, confirm budgets and emergency
-      disable, and resolve all blockers. Depends on T08 and T11–T13. Do not check production automation
-      success in advance; use a controlled acceptance run while general triggering remains disabled.
-- [ ] **T15 — Enable immediate automatic deployment.** Remove the disable gate after T14; verify an
-      approved normal release and a compatible migration release deploy after CI, with no timer or
-      recurring manual command. Record production results and alert receipt.
-- [ ] **T16 — Verify operation and hand off.** Complete post-release observation, confirm retention and
-      restart behavior, record active digests/configuration/schema without secrets, and document incident
-      ownership and remaining maintenance work. Depends on T15. Mark the implementation complete only
-      after this task and every acceptance check pass.
+      relying on old-image rollback; switch migration ownership only with an installed/tested deployer.
+      Verify actual revision and journal. Depends on T07 and T10–T12.
+- [ ] **T14 — Close acceptance checks.** Attach evidence/reviews and resolve blockers; use controlled
+      acceptance runs while general deployment remains disabled. Depends on T08 and T11–T13.
+- [ ] **T15 — Enable immediate deployment.** After T14, verify approved normal and compatible migration
+      releases deploy after CI with no timer, recurring key entry, or manual migration command.
+- [ ] **T16 — Observe and hand off.** Record active nonsecret release/schema/configuration identities,
+      verify restart/retention behavior and alerts, and document incident ownership. Depends on T15.
 
-For each implementation task, add a separate evidence row with its files/PR, test result, reviewer/merge
-state where required, completion date, and next task. Use `In progress`, `Blocked`, or `Done` as work
-advances. Split large tasks into numbered subtasks without losing the parent's exit criteria. Planning
-and tracker creation do not count as implementation completion. T01's checkbox records local implementation
-and packaging verification only; required review/merge and later real-backend acceptance remain separate.
-
-Implement in small PRs from merged `main`, one concern per PR, without stacked open PRs. Split a row
-further if needed; merge prerequisites before dependent work. Backend owners approve backend changes.
-
-| Order | Scope and proposed files | Exit criteria |
-|---|---|---|
-| 1 | Frontend packaging: `Dockerfile.frontend`, Dockerfile-specific ignore rules, `next.config.ts` | Standalone image works with static assets, rewrites, and server-side sessions; secrets excluded |
-| 2 | Production runtime: `operations/compose.production.yml`, nginx maintenance/cutover config, operations CODEOWNERS | Digest-based services, production settings, private networking, persistent storage preserved; dev Compose unaffected |
-| 3 | Schema compatibility prerequisite: `backend/db_schema.py`, API/worker call sites, focused integration tests | Exact tested rollback pair can start; unknown/incompatible schema still refused; bootstrap release rehearsed |
-| 4 | Backend deployment controls: configuration validation, commit-aware readiness, worker/background pause controls | Validation cannot launch business jobs; health and pause/resume behavior pass checks |
-| 5 | Build/publish workflow and manifest contract: `.github/workflows/release.yml`, shared CI definitions where appropriate | Exact merged SHA checked; both images smoke-tested/published; production-baseline evidence captured; deploy disabled |
-| 6 | Deployer and recovery: `operations/deploy.sh`, backup/restore-verification helpers, `operations/alert.sh`, runtime delivery helper | Journal/locking, preflight, config delivery, backup, deploy, rollback, and independent alerts pass isolated drills |
-| 7 | Transfer migration ownership: backend start scripts and local setup docs/config where needed | Installed deployer is sole production migration owner; startup validation retained; local migration path documented |
-| 8 | Wire trusted deployment and configuration-refresh jobs to the installed deployer | Automatic deploy remains disabled until server setup, controlled cutover, and acceptance below complete |
-
-Use existing `backend/scripts/db_upgrade.py` as the starting explicit migration command. Never assume
-a failed migration can simply be rerun. No DB model change is required just to implement this plan.
+Use existing `backend/scripts/db_upgrade.py` as the explicit migration command's starting point.
+No DB model change is needed for this infrastructure work. Do not blindly retry a failed migration.
+All remaining validation/recovery requirements elsewhere in this plan still apply; combining PRs does
+not remove them. Finish both combined PR 1's checklist and required review before beginning PR 2.
 
 Server setup and activation:
 
-1. Inventory actual CPU/platform, nginx/systemd paths, Compose project/volume names, live DB revision,
+1. Inventory actual CPU/platform, reverse proxy/systemd paths, Compose project/volume names, live DB revision,
    persistent auth/files, disk/RAM, existing release identity, and AWS plan/credits/expiry. Do not assume
    local Compose matches production.
 2. Configure GitHub production variables/secrets, private GHCR pull access, verified deployment connection,
@@ -417,8 +457,10 @@ before expiry. CI/CD cannot prevent hosting expiry. Preserve off-instance recove
 ## Acceptance checks before enabling
 
 - [ ] Images run on the verified production platform, without embedded backend secrets or dev source mounts.
-- [ ] Production-like nginx/TLS verifies static assets, API paths, origin checks, proxy headers, secure
+- [ ] Production-like reverse proxy/TLS verifies static assets, API paths, origin checks, proxy headers, secure
       cookies, sign-in, and server-side authenticated requests.
+- [ ] Production-like functional auth/API tests use isolated synthetic data. Production validation stays
+      read-only until explicitly completed; normal-mode activation and its possible writes are journaled separately.
 - [ ] Exact merged-SHA checks, manifest trust, digest validation, missing-secret rejection, multiline
       serialization, configuration refresh, rotation, and restart persistence work.
 - [ ] Full pending migration chain, candidate read/write checks, and exact previous API/worker restart

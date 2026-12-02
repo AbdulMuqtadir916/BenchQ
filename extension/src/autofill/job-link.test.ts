@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { isJobLink as pageRule } from "../page/job";
-import { isJobLink } from "./job-link";
+import { isJobLink, isSameJob } from "./job-link";
 
 describe("the panel's copy of the job-link rule", () => {
   it("answers as the page's own does, link for link", () => {
@@ -17,5 +17,13 @@ describe("the panel's copy of the job-link rule", () => {
       "https://research.acme.com/careers/research-scientist", "https://acme.test/opportunities?gh_jid=8329677",
       "https://news.example.com/2026/11/story", "https://news.example.test/jobsearch-tips", "https://acme.com/about/", "not a link",
     ]) expect(isJobLink(url), url).toBe(pageRule(url));
+  });
+
+  it("matches LinkedIn posting aliases while keeping separate jobs distinct", () => {
+    const source = "https://www.linkedin.com/jobs/view/123/";
+    expect(isSameJob(source, "https://in.linkedin.com/jobs/view/qa-engineer-at-acme-123?currentJobId=456")).toBe(true);
+    expect(isSameJob(source, "https://www.linkedin.com/jobs/view/qa-engineer-at-acme-124")).toBe(false);
+    const search = "https://www.linkedin.com/jobs/search/?currentJobId=123";
+    expect(isSameJob(search, "https://www.linkedin.com/jobs/search/?currentJobId=124")).toBe(false);
   });
 });

@@ -20,3 +20,13 @@ export function toIso(value: string): string {
 export function toIsoOrNull(value: string | null | undefined): string | null {
   return value ? toIso(value) : null;
 }
+
+/** Like `toIsoOrNull`, but an unreadable value is null instead of an error: for history rows, where one odd old row
+ * must not stop the whole list (CodeRabbit on #176). */
+export function toIsoIfReadable(value: string | null | undefined): string | null {
+  try {
+    return toIsoOrNull(value);
+  } catch {
+    return null;
+  }
+}

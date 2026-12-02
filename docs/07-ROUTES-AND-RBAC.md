@@ -181,6 +181,7 @@ routes (`settings/preferences`), which are `—`.
 | `/admin/audit`                   | Platform audit log: firm created/suspended, plan changed, support views, admin sign-ins                                                                     |
 | `/admin/system`                  | Backend health, scraper runs, AI spend by firm/model                                                                                                        |
 | `/admin/team`                    | BenchQ staff with `PLATFORM_ADMIN`; invite / deactivate                                                                                                     |
+| `/admin/usage`                   | AI spend by use case, firm, model, preset version and day, with totals; job search activity (docs/02 §3.2)      |
 | `/admin/ai-presets`              | The one AI provider and key, approved models, each use case's presets and limits (docs/integration/08)        |
 | `/admin/notifications`           | Super Admin's notifications in the main sidebar → Preferences; its own sidebar of inboxes                                                                       |
 | `/admin/notifications/requests`  | The Requests inbox, in the Notifications sidebar: approve Owner password-reset requests                                                                      |

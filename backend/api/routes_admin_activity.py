@@ -1,7 +1,8 @@
 """The Super Admin's activity log: every entry on the platform and in every firm, read-only (07 A13).
 
 Entries a firm reader never gets are here too: failed sign-ins and lockouts. Email text stays out, as in a support view.
-An IP address is never in a list: it comes one row at a time, from `/{entry_id}/ip`. Days are IST (docs/04 §14).
+An IP address is never in a list: it comes one row at a time, from `/{entry_id}/ip`. Days are IST (docs/04 §14), or,
+when the page is narrowed to one firm, that firm's time zone if the Super Admin chose it (`tz=firm`, 2026-12-01).
 """
 import uuid
 from collections import defaultdict
@@ -11,7 +12,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session as DbSession
 
 from backend.api.routes_auth import current_principal
-from backend.api.routes_ledger import SORTS, Filters, candidate_options, people_in_view, team_counts
+from backend.api.routes_ledger import EXTENSION, SORTS, Filters, candidate_options, people_in_view, team_counts
 from backend.auth import support
 from backend.auth.serialize import ledger_entry_json
 from backend.auth.sessions import Principal
@@ -23,7 +24,7 @@ from backend.models.tenancy import (ACTIVITY_ACTOR_TYPES, SUPER_ADMIN_ONLY_ACTIO
 
 router = APIRouter(prefix="/admin/activity", tags=["admin"])
 
-ZONE = "Asia/Kolkata"
+ACTOR_TYPES = [*ACTIVITY_ACTOR_TYPES, EXTENSION]
 
 
 class View:
@@ -39,7 +40,13 @@ def _rows(db: DbSession, view: View, filters: Filters, *, person: bool = True, c
         entries = entries.filter(ActivityEntry.firm_id == view.firm_id)
     if firm and view.failed:
         entries = entries.filter(ActivityEntry.action.in_(SUPER_ADMIN_ONLY_ACTIONS))
-    return filters.apply(entries, ZONE, hide_email=True, person=person, candidate=candidate)
+    return filters.apply(entries, _zone(db, view, filters), hide_email=True, person=person, candidate=candidate)
+
+
+def _zone(db: DbSession, view: View, filters: Filters) -> str:
+    """IST, or the firm's own time zone when one firm is on show and the Super Admin chose it."""
+    firm = db.get(Firm, view.firm_id) if view.firm_id is not None else None
+    return filters.zone(firm.primary_timezone if firm else None)
 
 
 @router.get("", summary="Every entry on the platform, newest first")
@@ -73,7 +80,7 @@ def overview(view: View = Depends(), filters: Filters = Depends(), principal: Pr
                     .group_by(User.firm_id).all())
     me = db.get(PlatformUser, principal.user_id)
     return {
-        "timezone": ZONE, "actor_types": list(ACTIVITY_ACTOR_TYPES), "total": entries.count(),
+        "timezone": _zone(db, view, filters), "actor_types": ACTOR_TYPES, "total": entries.count(),
         "matching": _rows(db, view, filters).count(),
         "failed": entries.filter(ActivityEntry.action.in_(SUPER_ADMIN_ONLY_ACTIONS)).count(),
         "me": {"user_id": str(me.id), "name": me.name, "actions": entries.filter(ActivityEntry.actor_user_id == me.id).count()},
@@ -89,14 +96,14 @@ def people(firm_id: uuid.UUID, filters: Filters = Depends(), db: DbSession = Dep
         raise HTTPException(status_code=404, detail="Not found.")
     view = View(firm_id=firm_id)
     entries = _rows(db, view, filters, person=False)
-    return {"timezone": ZONE, "actor_types": list(ACTIVITY_ACTOR_TYPES), "total": entries.count(),
+    return {"timezone": _zone(db, view, filters), "actor_types": ACTOR_TYPES, "total": entries.count(),
             "matching": _rows(db, view, filters).count(), "people": people_in_view(db, firm_id, entries),
             "team_actions": team_counts(entries)}
 
 
-@router.get("/days", summary="The days with activity, in IST")
+@router.get("/days", summary="The days with activity, in IST or the firm's time zone")
 def days(view: View = Depends(), filters: Filters = Depends(), db: DbSession = Depends(get_db)):
-    day = func.to_char(func.timezone(ZONE, ActivityEntry.created_at), "YYYY-MM-DD")
+    day = func.to_char(func.timezone(_zone(db, view, filters), ActivityEntry.created_at), "YYYY-MM-DD")
     return sorted(row[0] for row in _rows(db, view, filters).with_entities(day).distinct())
 
 

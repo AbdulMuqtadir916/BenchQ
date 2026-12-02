@@ -15,17 +15,22 @@ import logging
 import signal
 
 from backend.logging_setup import configure_logging
+from backend import deployment
 
 logger = logging.getLogger("jobnavigator.worker")
 
 # Stops this process's heartbeat (job_monitor.start_heartbeat); set by start().
 _stop_heartbeat = None
+_scheduler_started = False
 
 
 def start() -> None:
     """Startup checks, then the scheduler. Mirrors the API's start (main.py `lifespan`) for what the jobs need."""
-    from backend import statement_timeout
-    from backend.config import CANDIDATE_GMAIL_ENABLED
+    from backend import startup_checks, statement_timeout
+
+    # The settings first (backend/startup_checks.py). The inbox jobs decrypt mailbox tokens, so a missing or bad Gmail
+    # key stops this process here, not mid-sync; in production the AI key's secret too.
+    startup_checks.require_config("worker")
     from backend.db_schema import check_schema_at_head
     from backend.job_monitor import start_heartbeat
     from backend.models.db import engine
@@ -33,22 +38,29 @@ def start() -> None:
 
     statement_timeout.install(engine)
     check_schema_at_head()
-    if CANDIDATE_GMAIL_ENABLED:
-        # The inbox jobs decrypt mailbox tokens: a missing or bad key stops this process at start, not mid-sync.
-        from backend.inbox.google_oauth import _fernet
-        _fernet()
-    global _stop_heartbeat
+    global _stop_heartbeat, _scheduler_started
+    if deployment.validation_mode():
+        logger.info("Worker validated; business processing remains paused.")
+        return
     _stop_heartbeat = start_heartbeat()
     configure_scheduler()
     scheduler.start()
+    _scheduler_started = True
     logger.info("Worker started: scheduler running.")
 
 
 def stop() -> None:
-    from backend.scheduler import scheduler
-    scheduler.shutdown()
-    if _stop_heartbeat is not None:
-        _stop_heartbeat()
+    global _stop_heartbeat, _scheduler_started
+    started, stop_heartbeat = _scheduler_started, _stop_heartbeat
+    _stop_heartbeat = None
+    _scheduler_started = False
+    try:
+        if started:
+            from backend.scheduler import scheduler
+            scheduler.shutdown()
+    finally:
+        if stop_heartbeat is not None:
+            stop_heartbeat()
     logger.info("Worker stopped.")
 
 
@@ -61,17 +73,26 @@ async def run(stop_event: asyncio.Event | None = None) -> None:
             loop.add_signal_handler(sig, stop_event.set)
         except (NotImplementedError, RuntimeError):  # Windows, or not the main thread
             pass
-    start()
-    # Prices for the AI cost the classifier logs (non-fatal), as the API does at its start.
+    deployment.WORKER_STATE.unlink(missing_ok=True)
     try:
-        from backend.analyzer.llm_cost import refresh_openrouter_prices
-        await refresh_openrouter_prices(force=True)
-    except Exception as e:
-        logger.warning(f"OpenRouter price warmup failed: {e}")
-    try:
-        await stop_event.wait()
+        start()
+        # No provider calls while validating an image.
+        if not deployment.validation_mode():
+            try:
+                from backend.analyzer.llm_cost import refresh_openrouter_prices
+                await refresh_openrouter_prices(force=True)
+            except Exception as e:
+                logger.warning(f"OpenRouter price warmup failed: {e}")
+        while True:
+            deployment.write_worker_state()
+            try:
+                await asyncio.wait_for(stop_event.wait(), timeout=5)
+                break
+            except asyncio.TimeoutError:
+                pass
     finally:
         stop()
+        deployment.WORKER_STATE.unlink(missing_ok=True)
 
 
 def main() -> None:

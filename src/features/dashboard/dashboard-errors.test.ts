@@ -50,6 +50,7 @@ const DASHBOARDS: Dashboard[] = [
   { name: "VIEWER", as: "user_adnan", component: () => createElement(ManagerDashboard, { role: "VIEWER" }), queries: ["candidates", "applications", "team"], groups: floorGroups },
   { name: "BDE", as: "user_adnan", component: BdeDashboard, queries: ["candidates", "applications", "jobs"], groups: {
     numbers: { reads: ["candidates", "applications"], labels: ["Candidates", "Responses"] },
+    attention: { reads: ["candidates", "applications"], labels: ["stuck in one status"] }, // "Needs attention": stuck applications
     mine: { reads: ["candidates", "applications"], labels: ["apps</span>"] }, // per-candidate app counts in the list body
     queue: { reads: ["candidates", "applications", "jobs"], labels: ["Tailor resume"] }, // the queue rows' action
     newAssignments: { reads: ["candidates"], labels: ["No new candidates this week."] }, // its empty state: no ASSIGN entries on mocks (05 §7)

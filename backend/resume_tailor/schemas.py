@@ -42,14 +42,15 @@ STATUSES = ["matched", "adjacent", "gap"]
 ROLE_TYPES = ["technical", "domain", "consulting", "leadership"]
 REVIEW_REASONS = ["keyword", "reframing", "style", "grounding"]
 COVERAGE = ["covered", "synonym-only", "missing (have it)", "missing (gap)"]
-VERIFY_REASONS = ["keyword", "grounding", "bullet count", "repetition", "verb", "length", "style"]
+VERIFY_REASONS = ["keyword", "grounding", "repetition", "verb", "length", "style"]
 
+# Edits are what the model writes most of, so their field names are short (2026-11-28: output tokens cost 5x input).
 _EDITS = lambda reasons, where: _list(  # noqa: E731
-    f"Exact text replacements to apply to {where}; empty when nothing needs changing.",
-    {"old_string": _text(f"Text copied character for character from {where}, long enough to occur exactly once; "
-                         "no list marker in front of it."),
-     "new_string": _text("The replacement: final CV text only, never a note, an instruction or a bracketed comment. "
-                         "Empty to remove a bullet."),
+    f"Exact replacements to apply to {where}; empty when nothing needs changing.",
+    {"old": _text(f"Text copied character for character from {where}, long enough to occur exactly once; no list "
+                  "marker in front of it."),
+     "new": _text("The replacement: final CV text only, never a note, an instruction or a bracketed comment. Empty "
+                  "to remove a bullet."),
      "reason": _choice("Why the edit is made.", reasons)},
     "One exact replacement.")
 
@@ -59,14 +60,15 @@ ANALYSIS_SCHEMA = _object("The posting evaluated against the resume.", {
     "outside_home_domain": _flag("True when the role sits outside the candidate's home domain."),
     "requirements": _list(
         "Every requirement the posting states, one per entry: each required skill, each preferred (nice-to-have) "
-        "skill and each responsibility it lists.",
-        {"requirement": _text("The requirement in the posting's own words."),
+        "skill and each responsibility.",
+        {"requirement": _text("The requirement in the posting's own terms, cut to its point (at most about 12 "
+                              "words)."),
          "priority": _choice("required, preferred (nice-to-have) or duty (a responsibility the role carries).",
                              PRIORITIES),
          "status": _choice("matched: the resume shows it; adjacent: the resume shows something that does the same job "
                            "or a close relative; gap: the resume has nothing.", STATUSES),
-         "evidence": _text("The resume's role and bullet number(s) that show it, or the adjacent thing; \"\" for a "
-                           "gap.")},
+         "evidence": _text("Where the resume shows it, as numbers only (\"ROLE 2: 3, 5\", \"SKILLS LIST\"); \"\" for "
+                           "a gap.")},
         "One requirement."),
     "keywords": _list(
         "The posting's required and preferred keywords: tools, technologies, methods and qualifications.",
@@ -74,6 +76,8 @@ ANALYSIS_SCHEMA = _object("The posting evaluated against the resume.", {
          "priority": _choice("required or preferred.", ["required", "preferred"])},
         "One keyword."),
     "headline_keyword": _text("The most relevant keyword from the posting for the headline."),
+    "domain": _text("The industry the job serves, in one or two words (healthcare, banking, retail...); \"\" when "
+                    "it is not clear."),
 })
 
 DRAFT_SCHEMA = _object("The CV drafted for this posting.", {
@@ -81,50 +85,42 @@ DRAFT_SCHEMA = _object("The CV drafted for this posting.", {
         "location": _text("The candidate's location exactly as the resume's contact line prints it, or \"\"."),
         "work_authorization": _text("The work authorization exactly as the resume's contact line prints it, or \"\"."),
     }),
-    "headline": _text("The title line under the candidate's name, by the headline formula."),
-    "profile_statement": _text("The elevator pitch, as prose: 3-4 lines, at most about 80 words, no pronouns, total "
-                               "years only and no dates; about the candidate, never about what the resume lists or "
-                               "lacks."),
+    "headline": _text("The title line under the candidate's name, by the headline rule."),
+    "profile_statement": _text("The profile statement as prose, by the CV rules: at most about 80 words."),
     "core_competencies": _list(
-        "5-7 competencies tailored to this posting, the ones the posting stresses first.",
-        {"label": _text("The bold category label, in the posting's own term where it truthfully applies; plain text, "
-                        "no ** or other markup."),
-         "text": _text("One short line (at most about 20 words) of noun phrases naming the candidate's real tools "
-                       "and areas, never a claim of work done; never commentary about the resume (\"is listed\", "
-                       "\"is not listed\").")},
+        "The competencies for this posting, as many as the CV rules ask for, the ones the posting stresses first.",
+        {"label": _text("The category label, in the posting's own term where it truthfully applies; plain text, no ** "
+                        "or other markup."),
+         "text": _text("One line (at most about 20 words) of noun phrases naming the candidate's real tools and "
+                       "areas; never a claim of work done; never commentary about the resume (\"is listed\").")},
         "One competency."),
     "experience": _list(
         "One entry per resume role, in the resume's order; every role stays.",
         {"role_number": _number("The role's number as the resume numbers it (ROLE 1 is the most recent)."),
-         "bullets": _texts("The role's bullets, most relevant to this posting first: exactly 6 for the most recent "
-                           "role, 4 for the previous one, 3 for each older role (fewer only when the resume role "
-                           "holds fewer).",
-                           "One bullet as plain text: no list marker, at most about 30 words, no pronouns.")},
+         "bullets": _texts("The role's bullets, most relevant to this posting first: 8 (fewer only when the resume "
+                           "role holds fewer).",
+                           "One bullet: plain text with no list marker, at most about 30 words.")},
         "One role."),
     "projects": _list(
         "Only the resume projects worth keeping for this posting; empty when none.",
         {"project_number": _number("The project's number as the resume numbers it."),
-         "bullets": _texts("The project's bullets.", "One bullet as plain text, no list marker.")},
+         "bullets": _texts("The project's bullets.", "One bullet: plain text with no list marker.")},
         "One project."),
     "certifications": _texts("The resume's certifications relevant to this posting, named as the resume names them.",
                              "One certification."),
     "awards": {"type": "array", "description": "The numbers of the resume's awards to keep; empty when it has none.",
                "items": _number("An award's number as the resume numbers it.")},
-    "gaps": _texts("The requirements the candidate genuinely lacks; reported beside the CV, never printed in it.",
+    "gaps": _texts("The requirements the candidate lacks; reported beside the CV, never printed in it.",
                    "One requirement in the posting's words."),
-    "stretch_flags": _list(
-        "Each bullet in the \"flag it\" zone of the interview backtrack test; empty when none.",
-        {"bullet": _text("The bullet, quoted."), "why": _text("Why it is a stretch.")},
-        "One stretch."),
 })
 
 REVIEW_SCHEMA = _object("The reviewer's feedback on the CV draft.", {
     "edits": _EDITS(REVIEW_REASONS, "the CV DRAFT"),
-    "missed_requirements": _text("Part B: missed keywords or requirements (skills and responsibilities) the resume "
-                                 "supports, what to add and where: a role's bullet only when that role's own lines "
-                                 "state it, otherwise a core competency; \"no issues\" when there are none."),
-    "reframing": _text("Part B: passive, generic or low-energy statements and action-oriented rewrites, including "
-                       "structural weakness; \"no issues\" when there are none."),
+    "missed_requirements": _text("Part B: missed keywords or requirements the resume supports, what to add and where "
+                                 "(a role's bullet only when that role's own lines state it, otherwise a core "
+                                 "competency); \"no issues\" when there are none."),
+    "reframing": _text("Part B: passive, generic or low-energy statements, with action-oriented rewrites; \"no "
+                       "issues\" when there are none."),
     "tone_and_style": _text("Part B: tone, formality or voice issues (cliches, hedging, over-humility, pronouns, "
                             "inconsistent register); \"no issues\" when there are none."),
 })
@@ -133,14 +129,15 @@ VERIFY_SCHEMA = _object("The verification of the tailored CV.", {
     "keyword_coverage": _list(
         "One row for each keyword of step 1.",
         {"keyword": _text("The keyword as the posting spells it."),
-         "priority": _choice("required or preferred.", ["required", "preferred"]),
          "status": _choice("covered, synonym-only, missing (have it) or missing (gap).", COVERAGE),
-         "note": _text("Where it appears, or why it is absent.")},
+         "note": _text("For synonym-only or missing (have it), where the resume states it, as numbers only (\"ROLE 2: "
+                       "4\", \"SKILLS LIST\"); otherwise \"\".")},
         "One keyword's coverage."),
     "checklist": _list(
         "One row for each checklist item, in the order given.",
-        {"item": _text("The checklist item."), "passed": _flag("True when the CV meets it."),
-         "note": _text("What fails and where; \"\" when it passes.")},
+        {"item": _text("The item's name as the checklist gives it (\"Grounding\")."),
+         "passed": _flag("True when the CV meets it."),
+         "note": _text("What fails and where, in a few words; \"\" when it passes.")},
         "One checklist item."),
     "edits": _EDITS(VERIFY_REASONS, "THE TAILORED CV"),
 })

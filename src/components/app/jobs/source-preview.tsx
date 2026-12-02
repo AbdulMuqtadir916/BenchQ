@@ -2,7 +2,7 @@
 
 import { ArrowUpRight, Clock3 } from "lucide-react";
 import type { Job } from "@/lib/schemas/job";
-import { formatRelative } from "@/lib/format/timezone";
+import { formatPostedAge } from "@/lib/format/timezone";
 import { jobLocation } from "@/lib/format/job";
 import { useJob } from "@/lib/hooks/use-jobs";
 import { Button } from "@/components/ui/button";
@@ -15,7 +15,7 @@ import { JobDescription } from "@/components/app/jobs/job-description";
  * The selected job as its source shows it. The list leaves descriptions out (a list of up to 400 jobs stays small,
  * docs/02 §6.z), so the description comes from the one job's read, the same the job page makes (decided 2026-11-11).
  */
-export function SourcePreview({ job, portal, onOpenSource = null }: { job: Job; portal: PortalKey; onOpenSource?: ((job: Job) => void) | null }) {
+export function SourcePreview({ job, portal, candidateId, onOpenSource = null }: { candidateId?: string; job: Job; portal: PortalKey; onOpenSource?: ((job: Job) => void) | null }) {
   const sourceUrl = job.provenance.sourceUrl ?? job.applyUrl;
   return (
     <div className="flex-1 bg-[var(--color-surface-2)] p-4">
@@ -25,12 +25,12 @@ export function SourcePreview({ job, portal, onOpenSource = null }: { job: Job; 
             <PortalLogo portal={portal} domain={job.company.domain} size={32} />
             <div className="min-w-0"><div className="text-body-strong text-[var(--color-text)]">Source preview · {PORTALS[portal].label}</div><div className="truncate text-caption text-[var(--color-text-3)]">{sourceUrl ?? job.company.websiteUrl ?? "Source URL unavailable"}</div></div>
           </div>
-          {sourceUrl ? <a href={sourceUrl} target="_blank" rel="noreferrer" onClick={() => onOpenSource?.(job)} className="inline-flex shrink-0 items-center gap-1 text-sm text-[var(--color-primary)] hover:underline">{portal === "LINKEDIN" ? "Open on LinkedIn" : "Open original"}<ArrowUpRight size={13} /></a> : null}
+          {sourceUrl ? <a data-benchq-job={job.id} data-candidate={candidateId} href={sourceUrl} target="_blank" rel="noreferrer" onClick={() => onOpenSource?.(job)} className="inline-flex shrink-0 items-center gap-1 text-sm text-[var(--color-primary)] hover:underline">{portal === "LINKEDIN" ? "Open on LinkedIn" : "Open original"}<ArrowUpRight size={13} /></a> : null}
         </header>
         <div className="p-5">
           <div className="mb-5 flex items-start gap-3">
             <PortalLogo portal="COMPANY" domain={job.company.domain} size={40} />
-            <div><h3 className="text-h2 text-[var(--color-text)]">{job.title}</h3><p className="mt-0.5 text-sm text-[var(--color-text-2)]">{job.company.name} · {jobLocation(job)}</p><p className="mt-1 inline-flex items-center gap-1 text-caption text-[var(--color-text-3)]"><Clock3 size={12} />{job.postedAt ? `Posted ${formatRelative(job.postedAt)}` : "Posting date not given"}{job.applicantCount ? ` · ${job.applicantCount} applicants` : ""}</p></div>
+            <div><h3 className="text-h2 text-[var(--color-text)]">{job.title}</h3><p className="mt-0.5 text-sm text-[var(--color-text-2)]">{job.company.name} · {jobLocation(job)}</p><p className="mt-1 inline-flex items-center gap-1 text-caption text-[var(--color-text-3)]"><Clock3 size={12} />{job.postedAt ? `Posted ${formatPostedAge(job.postedAt)}` : "Posting date not given"}{job.applicantCount ? ` · ${job.applicantCount} applicants` : ""}</p></div>
           </div>
           {portal === "LINKEDIN" && sourceUrl ? <LinkedInFrame url={sourceUrl} title={job.title} /> : <Description job={job} portal={portal} />}
           {job.requirements.length > 0 ? (
@@ -55,7 +55,7 @@ function LinkedInFrame({ url, title }: { url: string; title: string }) {
       <iframe src={url} title={`LinkedIn posting: ${title}`} loading="lazy"
         className="h-screen w-full rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface)]" />
       <p className="text-caption text-[var(--color-text-3)]">
-        Shown by the BenchQ Apply extension (Posting preview). Blank? Turn it on in the extension, or open it on LinkedIn.
+        Shown by the BenchQ Autofill Apply extension (Posting preview). Blank? Turn it on in the extension, or open it on LinkedIn.
       </p>
     </div>
   );

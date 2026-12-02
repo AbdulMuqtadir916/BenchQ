@@ -4,6 +4,7 @@ import { CircleDot, CloudCheck, Download, FileCheck2, FileUser, LoaderCircle, Sa
 import type { ResumeDocument } from "@/lib/schemas/resume-document";
 import { Button } from "@/components/ui/button";
 import { Tag } from "@/components/ui/tag";
+import { MatchScore } from "@/components/app/match-score";
 import { useStudio, type StudioTab } from "./studio-store";
 import { StudioTabs } from "./studio-tabs";
 
@@ -24,6 +25,8 @@ interface StudioTopbarProps {
   onTab: (tab: StudioTab) => void;
   /** A saved version has an Autofill tab (07 Q13); a new, unsaved draft doesn't. */
   hasAutofill: boolean;
+  /** A tailored version's Match against its job (Q39); null for a base, or until it is worked out. */
+  matchScore?: number | null;
 }
 
 /**
@@ -33,7 +36,7 @@ interface StudioTopbarProps {
  * accessible names. The Autofill tab keeps Save (a draft may be waiting); Tailor and Export act on the page, so they
  * stay with the Builder and the Viewer.
  */
-export function StudioTopbar({ doc, name, subtitle, canEdit, onSave, isSaving = false, isSaveBlocked = false, onClose, onExport, tab, onTab, hasAutofill }: StudioTopbarProps) {
+export function StudioTopbar({ doc, name, subtitle, canEdit, onSave, isSaving = false, isSaveBlocked = false, onClose, onExport, tab, onTab, hasAutofill, matchScore = null }: StudioTopbarProps) {
   const Icon = doc.isMaster ? FileUser : FileCheck2;
   const isOnPage = tab !== "autofill";
 
@@ -57,6 +60,12 @@ export function StudioTopbar({ doc, name, subtitle, canEdit, onSave, isSaving = 
               className="min-w-0 max-w-64 truncate lg:max-w-md rounded-[var(--radius-sm)] bg-transparent px-1 text-h3 text-[var(--color-text)] hover:bg-[var(--color-surface-2)] focus-visible:bg-[var(--color-surface-2)]"
             />
             <Tag tone={doc.isMaster ? "blue" : "teal"} className="hidden shrink-0 sm:inline-flex">{doc.isMaster ? "Base" : "Tailored"}</Tag>
+            {matchScore !== null ? (
+              <span className="hidden shrink-0 items-center gap-1.5 text-caption text-[var(--color-text-3)] md:inline-flex" title="Match against its job">
+                <span aria-hidden>Match</span>
+                <MatchScore score={matchScore} />
+              </span>
+            ) : null}
           </div>
           <p className="hidden truncate px-1 text-caption text-[var(--color-text-3)] md:block">{subtitle}</p>
         </div>

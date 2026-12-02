@@ -216,11 +216,18 @@ ROUTE_ACCESS: dict[str, Access] = {
     "DELETE /api/admin/ai/models/{model_uuid}": A,
     "POST /api/admin/ai/presets": A,
     "PATCH /api/admin/ai/presets/{preset_id}": A,
+    "GET /api/admin/ai/presets/{preset_id}/versions": A,
+    "POST /api/admin/ai/presets/{preset_id}/use-version": A,
+    "DELETE /api/admin/ai/presets/{preset_id}/versions/{version}": A,
     "POST /api/admin/ai/presets/{preset_id}/activate": A,
     "POST /api/admin/ai/presets/{preset_id}/archive": A,
     "POST /api/admin/ai/presets/{preset_id}/restore": A,
     "POST /api/admin/ai/presets/{preset_id}/test-run": A,
     "PATCH /api/admin/ai/limits": A,
+    # AI spend and search activity (docs/02 §3.2 UsageSummary, Phase S).
+    "GET /api/admin/usage": A,
+    # The admin assistant (docs/02 §3.6): read-only tools, no personal data to OpenRouter.
+    "POST /api/admin/assistant": A,
     "POST /api/auto-reject/run": A,
     "POST /api/companies": A,                      # companies are global reference data
     "POST /api/companies/auto-create-from-jobs": A,
@@ -331,9 +338,10 @@ async def enforce(request: Request, call_next):
         return _refuse(404, "Not Found") if IS_PRODUCTION else await call_next(request)
 
     # CSRF (07-auth §2): a browser always sends Origin on a cross-site POST, so one from elsewhere is refused.
-    # Clients without a browser (the Telegram webhook, curl) send none and carry no cookie to abuse.
+    # Clients without a browser (the Telegram webhook, curl) send none and carry no cookie to abuse. ALLOWED_ORIGINS
+    # is the one list CORS uses too (backend/config.py, lower-cased; validated at start in production, step 6).
     origin = request.headers.get("origin")
-    if request.method in UNSAFE_METHODS and origin is not None and origin not in ALLOWED_ORIGINS:
+    if request.method in UNSAFE_METHODS and origin is not None and origin.strip().lower() not in ALLOWED_ORIGINS:
         logger.warning("refused cross-origin %s from %r", key, origin)
         return _refuse(403, "Cross-origin request refused")
     if access is Access.PUBLIC:

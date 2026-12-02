@@ -4,6 +4,9 @@ import { useMemo } from "react";
 import { ChevronRight } from "lucide-react";
 import { ErrorState } from "@/components/app/error-state";
 import { SkeletonCard } from "@/components/app/skeleton-card";
+import { StuckNotice } from "./activity/activity-firm-cards";
+import { stuckAttention } from "./activity/activity-insights";
+import { useListLinks } from "./activity/activity-links";
 import { useEscapeBack } from "./activity/use-escape-back";
 import { isBde, isManager } from "@/lib/auth/roles";
 import { can, scopeApplications, scopeCandidates, scopeOf, scopeTeam, teamMemberIds } from "@/lib/auth/permissions";
@@ -20,7 +23,8 @@ import { DashboardSearch } from "@/lib/schemas/dashboard-search";
 import type { User } from "@/lib/schemas/session";
 import { useSignedInPrincipal } from "@/lib/stores/session-store";
 import { cn } from "@/lib/cn";
-import { PERIODS, periodLabel, windowOf, type Period } from "./activity/activity-numbers";
+import { windowOf } from "./activity/activity-numbers";
+import { PeriodPicker } from "./activity/period-box";
 import { BdeView, FirmView, ManagerView, type JobsData } from "./owner-activity-views";
 import type { Job } from "@/lib/schemas/job";
 
@@ -31,20 +35,7 @@ const EMPTY_JOBS: Job[] = [];
 /** The most jobs the backend lists in one call (backend/api/routes_jobs.py: limit le=200). Past it, demand and sources say so. */
 const JOBS_LIMIT = 200;
 
-/** The period buttons, shared with the Managers page. */
-export function PeriodPicker({ value, onChange }: { value: Period; onChange: (period: Period) => void }) {
-  return (
-    <div role="group" aria-label="Period" className="inline-flex rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface-2)] p-1">
-      {PERIODS.map((period) => (
-        <button key={period} type="button" aria-pressed={value === period} onClick={() => onChange(period)}
-          className={cn("rounded-[var(--radius-sm)] px-3 py-1.5 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]",
-            value === period ? "bg-[var(--color-surface)] font-medium text-[var(--color-text)] shadow-sm" : "text-[var(--color-text-3)] hover:text-[var(--color-text)]")}>
-          {periodLabel(period)}
-        </button>
-      ))}
-    </div>
-  );
-}
+export { PeriodPicker };
 
 /**
  * The Activity tab: the firm, then a manager's team, then one BDE's candidates. Esc goes up a level. The owner and a
@@ -68,7 +59,6 @@ export function OwnerActivityDashboard() {
   const candidates = useMemo(() => scopeCandidates(principal, allCandidates), [principal, allCandidates]);
   const applications = useMemo(() => scopeApplications(principal, allApplications, allCandidates), [principal, allApplications, allCandidates]);
   const window = useMemo(() => windowOf(query.period, now), [query.period, now]);
-
   const scope = scopeOf(principal);
   const ownTeam = scope.kind === "team" ? scope.managerId : null;
   const managers = useMemo(() => users.filter(isManager), [users]);
@@ -95,6 +85,10 @@ export function OwnerActivityDashboard() {
     setQuery({ manager: person?.managerId ?? allCandidates.find((candidate) => candidate.bdeId === bdeId)?.managerId ?? "", bde: bdeId }, "push");
   };
 
+  // The longest-stuck applications of the level on screen (a BDE's own page has none): above the period tabs, since the period doesn't move it.
+  const stuckLinks = useListLinks({ manager: manager?.id });
+  const stuckItem = bde ? undefined : stuckAttention(manager ? applicationsOf(teamCandidates) : applications, now)[0];
+
   const openTeam = () => setQuery({ bde: "" }, "push");
   const openFirm = () => setQuery({ manager: "", bde: "" }, "push");
   useEscapeBack(bde ? openTeam : manager && !ownTeam ? openFirm : null);
@@ -108,7 +102,7 @@ export function OwnerActivityDashboard() {
   const current = "font-medium text-[var(--color-text)]";
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className={cn("space-y-3", stuckItem ? "mb-2" : "")}>
         <nav aria-label="Dashboard level" className="flex min-w-0 items-center gap-2 text-sm text-[var(--color-text-3)]">
           {ownTeam ? null : manager
             ? <button type="button" onClick={openFirm} className={crumb}>Whole firm</button>
@@ -118,19 +112,19 @@ export function OwnerActivityDashboard() {
             : <span aria-current="page" className={cn(current, "truncate")}>{manager.name}</span>}</> : null}
           {bde ? <><ChevronRight size={14} aria-hidden /><span aria-current="page" className={cn(current, "truncate")}>{bde.name}</span></> : null}
         </nav>
-        <PeriodPicker value={query.period} onChange={(period) => setQuery({ period })} />
+        {group.status === "success" && stuckItem?.kind === "stuck" ? <div><StuckNotice item={stuckItem} links={stuckLinks} /></div> : null}
       </div>
 
       {group.status === "pending" ? (
         <div aria-busy="true" className="space-y-6"><div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4"><SkeletonCard /><SkeletonCard /><SkeletonCard /><SkeletonCard /></div><div className="grid gap-6 lg:grid-cols-2"><SkeletonCard /><SkeletonCard /></div></div>
       ) : bde && manager ? (
-        <BdeView user={bde} manager={manager} candidates={bdeCandidates} applications={applicationsOf(bdeCandidates)} period={query.period} window={window} now={now} />
+        <BdeView user={bde} manager={manager} candidates={bdeCandidates} applications={applicationsOf(bdeCandidates)} period={query.period} onPeriod={(period) => setQuery({ period })} window={window} now={now} />
       ) : manager ? (
-        <ManagerView user={manager} bdes={teamBdes} candidates={teamCandidates} applications={applicationsOf(teamCandidates)} period={query.period} window={window}
-          now={now} jobs={jobs} canAssign={can(principal, "candidate.assign")} onSelectBde={(bdeId) => setQuery({ bde: bdeId }, "push")} />
+        <ManagerView user={manager} bdes={teamBdes} candidates={teamCandidates} applications={applicationsOf(teamCandidates)} period={query.period} onPeriod={(period) => setQuery({ period })} window={window}
+          now={now} jobs={jobs} canAssign={can(principal, "candidate.assign")} hasStuck={Boolean(stuckItem)} onSelectBde={(bdeId) => setQuery({ bde: bdeId }, "push")} />
       ) : (
-        <FirmView managers={managers} users={users} candidates={candidates} applications={applications} period={query.period} window={window}
-          now={now} jobs={jobs} onSelectManager={(managerId) => setQuery({ manager: managerId, bde: "" }, "push")} onSelectBde={openBde} />
+        <FirmView managers={managers} users={users} candidates={candidates} applications={applications} period={query.period} onPeriod={(period) => setQuery({ period })} window={window}
+          now={now} jobs={jobs} hasStuck={Boolean(stuckItem)} onSelectManager={(managerId) => setQuery({ manager: managerId, bde: "" }, "push")} onSelectBde={openBde} />
       )}
     </div>
   );

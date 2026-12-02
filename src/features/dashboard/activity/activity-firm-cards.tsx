@@ -15,25 +15,39 @@ import { linkSurface, type ListLinks } from "./activity-links";
 export const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
 export const Hint = ({ children }: { children: string }) => <p className="mt-1 text-caption text-[var(--color-text-3)]">{children}</p>;
 const focusRing = "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]";
+const attentionIcon = <AlertTriangle size={14} aria-hidden className="text-[var(--color-warning-fg)]" />;
 const chip = cn("inline-flex items-center gap-2 rounded-full border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-1.5 text-sm text-[var(--color-text)] hover:bg-[var(--color-surface-2)]", focusRing);
 
 /** What to act on first, as chips that open the list behind them. Empty is good news, and says so. */
-export function AttentionChips({ items, links, onOpenBde }: { items: Attention[]; links: ListLinks; onOpenBde?: (bdeId: string) => void }) {
+export function AttentionChips({ items, links, onOpenBde, emptyText = "Nothing needs attention right now." }: { items: Attention[]; links: ListLinks; onOpenBde?: (bdeId: string) => void; emptyText?: string | null }) {
   if (items.length === 0) {
-    return <p className="flex items-center gap-2 text-sm text-[var(--color-success-fg)]"><CheckCircle2 size={16} aria-hidden />Nothing needs attention right now.</p>;
+    if (emptyText === null) return null;
+    return <p className="flex items-center gap-2 pr-2 text-sm text-[var(--color-success-fg)]"><CheckCircle2 size={16} aria-hidden />{emptyText}</p>;
   }
-  const icon = <AlertTriangle size={14} aria-hidden className="text-[var(--color-warning-fg)]" />;
   return (
     <ul aria-label="Needs attention" className="flex flex-wrap gap-2">
       {items.map((item) => (
         <li key={item.kind === "quiet-bde" ? item.bde.id : item.kind}>
-          {item.kind === "without-bde" ? <Link className={chip} href={links.candidates({ assignment: "needs-bde" })}>{icon}{plural(item.count, "candidate")} waiting for a BDE</Link>
-            : item.kind === "aging" ? <Link className={chip} href={links.candidates({ bench: "over30" })}>{icon}{plural(item.count, "candidate")} on the bench 30+ days</Link>
-              : onOpenBde ? <button type="button" className={chip} onClick={() => onOpenBde(item.bde.id)}>{icon}{item.bde.name}: nothing submitted this period</button>
-                : <Link className={chip} href={links.candidates({ bde: item.bde.id })}>{icon}{item.bde.name}: nothing submitted this period</Link>}
+          {item.kind === "without-bde" ? <Link className={chip} href={links.candidates({ assignment: "needs-bde" })}>{attentionIcon}{plural(item.count, "candidate")} waiting for a BDE</Link>
+            : item.kind === "aging" ? <Link className={chip} href={links.candidates({ bench: "over30" })}>{attentionIcon}{plural(item.count, "candidate")} on the bench 30+ days</Link>
+              : item.kind === "stuck" ? <StuckNotice item={item} links={links} />
+                : onOpenBde ? <button type="button" className={chip} onClick={() => onOpenBde(item.bde.id)}>{attentionIcon}{item.bde.name}: nothing submitted this period</button>
+                  : <Link className={chip} href={links.candidates({ bde: item.bde.id })}>{attentionIcon}{item.bde.name}: nothing submitted this period</Link>}
         </li>
       ))}
     </ul>
+  );
+}
+
+/**
+ * Applications stuck the longest in one status ("3 applications stuck in one status for 13 days"). It opens Applications
+ * with that many days, where the reader can change them; the period tabs don't move it.
+ */
+export function StuckNotice({ item, links }: { item: Extract<Attention, { kind: "stuck" }>; links: ListLinks }) {
+  return (
+    <Link className={chip} href={links.applications({ stuck: String(item.days) })}>
+      {attentionIcon}{plural(item.count, "application")} stuck in one status for {plural(item.days, "day")}
+    </Link>
   );
 }
 

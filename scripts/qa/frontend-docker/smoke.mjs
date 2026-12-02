@@ -62,6 +62,22 @@ try {
   const signIn = await request("/sign-in");
   assert.equal(signIn.status, 200);
   const html = await signIn.text();
+  assert.equal(signIn.headers.get("x-powered-by"), null);
+  assert.equal(signIn.headers.get("x-content-type-options"), "nosniff");
+  assert.equal(signIn.headers.get("x-frame-options"), "DENY");
+  const policy = signIn.headers.get("content-security-policy");
+  const nonce = policy?.match(/'nonce-([^']+)'/)?.[1];
+  assert(nonce, "Packaged sign-in page must retain its nonce CSP");
+  const scripts = [...html.matchAll(/<script\b([^>]*)>/gi)];
+  assert(scripts.length > 0);
+  for (const [, attributes] of scripts) {
+    if (/\btype="application\/(ld\+)?json"/i.test(attributes)) continue;
+    assert.equal(attributes.match(/\bnonce="([^"]*)"/)?.[1], nonce);
+  }
+  const nextPolicy = (await request("/sign-in")).headers.get("content-security-policy");
+  const nextNonce = nextPolicy?.match(/'nonce-([^']+)'/)?.[1];
+  assert(nextNonce, "Every packaged sign-in response must carry a CSP nonce");
+  assert.notEqual(nextNonce, nonce);
   const asset = html.match(/(?:src|href)="([^"?]*\/_next\/static\/[^"?]+)(?:\?[^"]*)?"/);
   assert(asset, "Sign-in HTML must reference a packaged static asset");
   assert.equal((await request(asset[1])).status, 200);
@@ -82,7 +98,7 @@ try {
     }
     if (process.getuid() === 0) process.exit(1);
   `);
-  console.log("PASS: linux/amd64, nonroot runtime, health/API rewrites, sign-in/static assets, cookie forwarding, and excluded local files.");
+  console.log("PASS: linux/amd64, nonroot runtime, health/API rewrites, sign-in/static assets, security headers/CSP nonces, cookie forwarding, and excluded local files.");
 } finally {
   for (const name of [frontend, backend]) {
     try { docker("rm", "--force", name); } catch { /* Only remove this run's isolated resources. */ }

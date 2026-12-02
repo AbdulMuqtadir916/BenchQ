@@ -12,7 +12,7 @@ from backend.models.db import JobRun, Resume, Setting, utcnow
 from backend.resume_tailor import runs
 from backend.resume_tailor import settings as tailor_settings
 from backend.tests.resume_support import make_posting
-from backend.tests.resume_tailor_samples import ANALYSIS, DRAFT, REVIEW, VERIFY
+from backend.tests.resume_tailor_samples import ANALYSIS, DRAFT, REVIEW, REVISE, VERIFY
 from backend.tests.test_candidates_api import _assign, world  # noqa: F401  (the fixture)
 from backend.tests.test_resume_tailor_pipeline import _replies_from
 from backend.tests.test_resume_versions import _candidate, _listing, _save, _v
@@ -58,7 +58,7 @@ def _drive(test_db, launched, replies=None, monkeypatch=None):
     return call["run_id"]
 
 
-REPLIES = [ANALYSIS, DRAFT, REVIEW, DRAFT, VERIFY]
+REPLIES = [ANALYSIS, DRAFT, REVIEW, REVISE, VERIFY]
 
 
 @pytest.fixture
@@ -110,8 +110,28 @@ def test_the_bde_tailors_and_a_tailored_v1_is_written(anonymous_client, test_db,
     assert run.meta["counts"]["review_edits_applied"] >= 0 and set(run.meta["counts"]["tokens"]) == set(
         ("analyse", "draft", "review", "revise", "verify"))
     entry = test_db.query(ActivityEntry).filter(ActivityEntry.entity_id == str(row.id)).one()
-    assert (entry.action, entry.summary, entry.model_id) == ("CREATE", "Tailored Base 1 for Dev 0", "openai/gpt-6-luna")
-    assert entry.actor_user_id == world["people"]["adnan"].id and str(entry.candidate_id) == setup["c"]["id"]
+    adnan = world["people"]["adnan"]
+    # The AI agent made it for Adnan (decided 2026-12-01): its actor is the agent, and it counts towards him.
+    assert (entry.action, entry.summary, entry.model_id) == (
+        "CREATE", f"Tailored Base 1 for Dev 0 on behalf of {adnan.name}", "openai/gpt-6-luna")
+    assert (entry.actor_type, entry.actor_name, entry.actor_user_id) == ("AGENT", f"AI agent ({adnan.name})", None)
+    assert entry.on_behalf_of_user_id == adnan.id and str(entry.candidate_id) == setup["c"]["id"]
+
+
+def test_a_tailoring_started_in_the_extension_says_so_in_activity(anonymous_client, test_db, world, launched, setup,
+                                                                    monkeypatch):
+    """"AI agent (Adnan, Extension)": the run remembers where it was started, since it has no request by the time it
+    writes its entry (decided 2026-12-01)."""
+    from backend.models.tenancy import ActivityEntry
+    r = anonymous_client.post(_url(world, setup["c"], "/tailor"), json={"job_posting_id": str(setup["posting"].id)},
+                              headers={**world["as"]["adnan"], "X-BenchQ-Client": "extension"})
+    assert r.status_code == 202, r.text
+    assert launched[0]["kwargs"]["from_extension"] is True
+    _drive(test_db, launched, list(REPLIES), monkeypatch)
+    entry = test_db.query(ActivityEntry).filter(ActivityEntry.summary.startswith("Tailored Base 1")).one()
+    adnan = world["people"]["adnan"]
+    assert (entry.actor_type, entry.actor_name) == ("AGENT", f"AI agent ({adnan.name}, Extension)")
+    assert entry.on_behalf_of_user_id == adnan.id
 
 
 def test_a_retailor_is_the_next_version_and_carries_what_the_bde_typed(anonymous_client, test_db, world, launched,
@@ -369,7 +389,7 @@ def test_tailorings_is_never_read_as_a_resume_id(anonymous_client, world, launch
 
 def test_a_run_logs_no_resume_or_posting_text(anonymous_client, test_db, world, launched, setup, monkeypatch, log):
     run_id = _start(anonymous_client, world, setup).json()["run_id"]
-    _drive(test_db, launched, [ANALYSIS, DRAFT, REVIEW, DRAFT, VERIFY], monkeypatch)
+    _drive(test_db, launched, [ANALYSIS, DRAFT, REVIEW, REVISE, VERIFY], monkeypatch)
     written = log.getvalue()
     assert "could not be applied" in written                    # the run did log (a missed review edit), by count
     for text in ("Built the payments API", "Made-up job 0", "Capital Payments", "Backend Developer specializing",
@@ -413,7 +433,8 @@ def test_a_later_version_gets_its_own_base_not_active_when_the_tailoring_succeed
     assert (row.category, str(row.base_resume_id)) == ("TAILORED", bases[1]["id"])
     summaries = [e.summary for e in test_db.query(ActivityEntry).filter(ActivityEntry.entity_type == "resume")
                  .order_by(ActivityEntry.created_at).all()]
-    assert "Made Base 2 from Base 1 v2 (for tailoring)" in summaries and "Tailored Base 2 for Dev 0" in summaries
+    assert "Made Base 2 from Base 1 v2 (for tailoring)" in summaries
+    assert any(summary.startswith("Tailored Base 2 for Dev 0 on behalf of ") for summary in summaries)
 
     # The same version again, for another job: the same base, no third one.
     other = make_posting(test_db, world["firm"].id, uuid.UUID(setup["c"]["id"]), world["people"]["adnan"].id, n=1)

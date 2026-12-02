@@ -40,9 +40,11 @@ const SWITCH_MS = 1500;
  * Viewer mode: the page itself, editable in place. Autofill answers (its own route, `isAutofill`): what the extension
  * fills from this version. A switch to or from it replaces the URL, so closing goes back to where the studio was opened.
  */
-export function ResumeStudio({ name, subtitle, canEdit, onClose, onSave, isSaving = false, isAutofill = false, hrefs }: {
+export function ResumeStudio({ name, subtitle, canEdit, onClose, onSave, isSaving = false, isAutofill = false, hrefs, matchScore = null }: {
   name: string; subtitle: string; canEdit: boolean; onClose: () => void; onSave?: () => void;
   isSaving?: boolean; isAutofill?: boolean;
+  /** A tailored version's Match against its job (Q39), shown in the bar; null for a base. */
+  matchScore?: number | null;
   /** Absent for an unsaved draft, which has no Autofill tab. */
   hrefs?: StudioHrefs;
 }) {
@@ -149,6 +151,7 @@ export function ResumeStudio({ name, subtitle, canEdit, onClose, onSave, isSavin
         tab={tab}
         onTab={selectTab}
         hasAutofill={Boolean(hrefs)}
+        matchScore={matchScore}
       />
 
       <div className="flex min-h-0 flex-1">

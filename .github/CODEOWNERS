@@ -13,3 +13,23 @@
 /docs/02-DATA-CONTRACTS.md         @AbdulMuqtadir916
 /docs/07-ROUTES-AND-RBAC.md        @AbdulMuqtadir916
 /.github/                          @AbdulMuqtadir916
+# The secret-scanning policy (CI scans each PR with the base branch's copy).
+/.gitleaks.toml                    @AbdulMuqtadir916
+# Deployment runtime, readiness, and rollback compatibility need backend/product-owner review.
+/operations/                      @AbdulMuqtadir916
+/Dockerfile.frontend               @AbdulMuqtadir916
+/Dockerfile.backend                @AbdulMuqtadir916
+/docker-compose.yml                @AbdulMuqtadir916
+/backend/db_schema.py              @AbdulMuqtadir916
+/backend/deployment.py             @AbdulMuqtadir916
+/backend/build_info.py             @AbdulMuqtadir916
+/backend/schema_compatibility.py   @AbdulMuqtadir916
+/backend/scripts/start_runtime.py  @AbdulMuqtadir916
+/backend/scripts/check_ready.py    @AbdulMuqtadir916
+/backend/scripts/start*.sh         @AbdulMuqtadir916
+/backend/startup_checks.py         @AbdulMuqtadir916
+/backend/main.py                   @AbdulMuqtadir916
+/backend/worker.py                 @AbdulMuqtadir916
+/Dockerfile.*.dockerignore         @AbdulMuqtadir916
+/scripts/qa/frontend-docker/       @AbdulMuqtadir916
+/scripts/qa/backend-docker/        @AbdulMuqtadir916

@@ -99,6 +99,9 @@ class AddedJob(BaseModel):
     posted_at: Annotated[str, StringConstraints(max_length=10), AfterValidator(_posted)] | None = None
     requisition_id: Annotated[str, StringConstraints(strip_whitespace=True, max_length=60,
                                                     pattern=r"^[A-Za-z0-9][A-Za-z0-9_.#/-]*$")] | None = None
+    # The employer's logo its page shows (2026-11-28): an http(s) link, kept so the extension shows the job with it.
+    logo_url: Annotated[str, StringConstraints(strip_whitespace=True, max_length=2048),
+                        AfterValidator(_http_url)] | None = None
 
     @model_validator(mode="after")
     def _pay_holds_together(self):
@@ -451,12 +454,16 @@ def list_applications(
     tracked_only: bool = False,
     limit: Annotated[int, Query(ge=0, le=2000)] = 200,
     offset: Annotated[int, Query(ge=0)] = 0,
+    stuck_days: Annotated[Optional[int], Query(ge=1, le=3650)] = None,
     db: Session = Depends(get_db), firm_id=Depends(reader_firm_id),
     principal: Principal = Depends(current_principal),
 ):
+    """`stuck_days`: only the applications in one status for that many full days or more
+    (backend/applications/stuck.py)."""
     from sqlalchemy.orm import selectinload
 
-    q = _application_scope(db, firm_id, principal, status=status, candidate_id=candidate_id, tracked_only=tracked_only)
+    q = _application_scope(db, firm_id, principal, status=status, candidate_id=candidate_id, tracked_only=tracked_only,
+                           stuck_days=stuck_days)
     # The posting too: every row reads its job from it (`posting_job`).
     q = q.options(selectinload(Application.interviews), selectinload(Application.reviews),
                   selectinload(Application.posting))
@@ -467,7 +474,7 @@ def list_applications(
     return {"total": total, "applications": _application_responses(db, firm_id, apps)}
 
 
-def _application_scope(db, firm_id, principal, *, status=None, candidate_id=None, tracked_only=False):
+def _application_scope(db, firm_id, principal, *, status=None, candidate_id=None, tracked_only=False, stuck_days=None):
     """The rows a principal may list: firm, role scope (BDE own / MANAGER team), optional candidate and status.
     Shared by the list and the counts so their numbers can never disagree (PR 4, DEBUG D-20)."""
     from backend.api.routes_candidates import _candidate, _visible
@@ -480,6 +487,9 @@ def _application_scope(db, firm_id, principal, *, status=None, candidate_id=None
         q = q.filter(Application.candidate_id.in_(visible_candidates))
     if status:
         q = q.filter(Application.status == status)
+    if stuck_days is not None:
+        from backend.applications.stuck import stuck_for
+        q = q.filter(stuck_for(stuck_days))
     candidate_uuid = uuid_filter(candidate_id, "candidate_id")
     if candidate_uuid is not None:
         candidate = _candidate(db, firm_id, principal, candidate_uuid)
@@ -1347,8 +1357,16 @@ def _app_to_dict(a: Application, lookup=None, tailored=None, has_cover_letter=Fa
         "short_id": None,
         # posting details the detail pane shows, so it never has to re-fetch the job
         "location": job.location,
+        "logo_url": job.logo_url,
+        # What the posting states besides (2026-11-29), for the extension's job cards: its employment type, how it is
+        # done and when it was posted. Each is null when the source doesn't say.
+        "employment_type": job.employment_type,
+        "work_mode": job.work_mode,
+        "posted_at": job.posted_at,
         "salary_min": job.salary_min,
         "salary_max": job.salary_max,
+        "salary_currency": job.salary_currency,
+        "salary_period": job.salary_period,
         "source": posting.source if posting else None,
         "has_cached_page": False,
         "discovered_at": posting.discovered_at.isoformat() if (posting and posting.discovered_at) else None,

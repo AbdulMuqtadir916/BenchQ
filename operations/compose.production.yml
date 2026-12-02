@@ -1,0 +1,124 @@
+# Standalone production configuration. Never overlay the local development Compose file.
+name: ${BENCHQ_PROJECT_NAME:?Set the inventoried production Compose project name}
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "20m"
+    max-file: "5"
+
+x-backend: &backend
+  image: ${BACKEND_IMAGE:?Set the reviewed backend image including @sha256 digest}
+  platform: ${BENCHQ_PLATFORM:?Set the verified production platform}
+  restart: unless-stopped
+  init: true
+  stop_grace_period: 120s
+  logging: *logging
+  env_file:
+    - path: ${BACKEND_ENV_FILE:?Set the absolute root-only backend runtime env file}
+  environment: &backend-environment
+    BENCHQ_ENV: production
+    BENCHQ_MIGRATION_OWNER: deployer
+    BENCHQ_VALIDATION_MODE: ${BENCHQ_VALIDATION_MODE:-true}
+    BENCHQ_IMAGE_DIGEST: ${BACKEND_DIGEST:?Set the backend sha256 digest matching BACKEND_IMAGE}
+    BENCHQ_SCHEMA_COMPATIBILITY_FILE: ${BENCHQ_SCHEMA_COMPATIBILITY_FILE:-}
+  depends_on:
+    db:
+      condition: service_healthy
+  volumes:
+    - codex_auth:/root/.codex
+    - antigravity_auth:/root/.gemini
+    - type: bind
+      source: ${LINKEDIN_AUTH_DIR:?Set the existing absolute LinkedIn auth directory}
+      target: /root/.linkedin_api
+      bind:
+        create_host_path: false
+    - type: bind
+      source: ${BACKUP_DIR:?Set the existing absolute backup directory}
+      target: /app/backups
+      bind:
+        create_host_path: false
+    - type: bind
+      source: ${DEPLOYMENT_STATE_DIR:?Set the root-owned deployment state directory}
+      target: /run/benchq
+      read_only: true
+      bind:
+        create_host_path: false
+
+services:
+  db:
+    image: ${POSTGRES_IMAGE:?Pin the existing Postgres 16 image by digest; do not upgrade implicitly}
+    restart: unless-stopped
+    logging: *logging
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-jobnavigator}
+      POSTGRES_DB: ${POSTGRES_DB:-jobnavigator}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Supply the existing database password securely}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  backend:
+    <<: *backend
+    healthcheck:
+      test: ["CMD", "python", "-m", "backend.scripts.check_ready", "--role", "api"]
+      interval: 15s
+      timeout: 10s
+      start_period: 60s
+      retries: 5
+
+  worker:
+    <<: *backend
+    command: ["sh", "backend/scripts/start_worker.sh"]
+    healthcheck:
+      test: ["CMD", "python", "-m", "backend.scripts.check_ready", "--role", "worker"]
+      interval: 15s
+      timeout: 10s
+      start_period: 60s
+      retries: 5
+
+  frontend:
+    image: ${FRONTEND_IMAGE:?Set the reviewed frontend image including @sha256 digest}
+    platform: ${BENCHQ_PLATFORM:?Set the verified production platform}
+    restart: unless-stopped
+    init: true
+    logging: *logging
+    environment:
+      BACKEND_URL: http://backend:8000
+      CSP_REPORT_ONLY: ${CSP_REPORT_ONLY:-false}
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/sign-in', {signal: AbortSignal.timeout(5000)}).then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 15s
+      timeout: 10s
+      start_period: 30s
+      retries: 5
+
+  migrate:
+    <<: *backend
+    profiles: ["deployment"]
+    restart: "no"
+    command: ["python", "-m", "backend.scripts.db_upgrade"]
+    environment:
+      <<: *backend-environment
+      BENCHQ_SCHEMA_COMPATIBILITY_FILE: ""
+
+# Existing volumes only: a wrong/missing name must fail instead of creating an empty database.
+volumes:
+  pgdata:
+    external: true
+    name: ${DB_VOLUME:?Set the exact existing database volume name}
+  codex_auth:
+    external: true
+    name: ${CODEX_AUTH_VOLUME:?Set the exact existing Codex auth volume name}
+  antigravity_auth:
+    external: true
+    name: ${ANTIGRAVITY_AUTH_VOLUME:?Set the exact existing Antigravity auth volume name}

@@ -600,7 +600,7 @@ obvious reading and marked **(approved 2026-10-16)** where it appears. Tell me i
 
 ---
 
-### 3.2 System contracts — APPROVED, NOT BUILT (2026-10-19)
+### 3.2 System contracts — APPROVED (2026-10-19); AiUsage and UsageSummary BUILDING (2026-11-27)
 
 > **Status: approved, not built.** Every open question (S1–S12) was answered on 2026-10-19 (07 Q33, Q34)
 > and the answers are applied below. **Nothing is built from it yet** — no schema, fixture, adapter or
@@ -679,57 +679,65 @@ export const ScraperRunSchema = z.object({
 
 **Retention (S7, answered):** scraper runs are kept **90 days**.
 
-#### AiUsage — one call to an AI model
+#### AiUsage — one call to an AI model (updated 2026-11-27: Phase S restarted, Abdul approved)
+
+The backend's `llm_call_log` row, one per model call. Read **only as period summaries** (`UsageSummary`
+below); no screen lists raw calls. Two changes to the 2026-10-19 contract, both because of what was built since:
+
+- **The use cases are the ones that exist** (they replace S8's list, whose job scoring, studio rewrite and job
+  parsing were never built): `RESUME_TAILOR` (`resume_tailor`), `RESUME_PARSE` (`resume_parse`), `SEARCH_TITLES`
+  (`search_titles`), `EMAIL_CLASSIFY` (`email_classification`), `PRESET_TEST` (`preset_test:<use case>`, 08 Q16),
+  `ADMIN_ASSISTANT` (`admin_assistant`, the admin chat), and `OTHER` for any other purpose.
+- **A call can have no firm (amends S6):** preset tests and the admin assistant are platform cost, charged to no
+  firm (08 Q16). Every call made for a firm still carries its `firmId`.
+
+Cost is **micro-US-dollars**, an integer: each row's `cost_usd` is rounded to whole micro-dollars before it is
+summed, so totals never drift (S3). The backend prices each call (S4). Failed calls count when billed (S12).
+
+#### UsageSummary — AI spend and search activity for a period (2026-11-27)
+
+`GET /api/admin/usage?from=YYYY-MM-DD&to=YYYY-MM-DD[&firm=<firmId> | &scope=platform]` (Super Admin only). `from` and
+`to` are IST calendar days, both included (S11). Three scopes (2026-11-27): **firms** (the default: every client firm,
+platform cost left out), **firm** (`firm=`: one firm) and **platform** (`scope=platform`: the platform's own cost only,
+preset tests and the admin assistant; it has no tailorings or searches). Every number is summed from the rows at
+request time, never stored.
 
 ```ts
-export const AiPurpose = z.enum([
-  'RESUME_TAILOR',      // the tailoring agent (a tailoring's `job_runs` row, §8.3)
-  'JOB_SCORE_FULL',     // backend purpose "score_full"
-  'JOB_SCORE_LIGHT',    // "score_light"
-  'EMAIL_CLASSIFY',     // "email"
-  'RESUME_REWRITE',     // resume text rewrite: the studio's "Ask AI"
-  'RESUME_PARSE',       // resume parsing on upload
-  'JOB_PARSE',          // job description parsing on capture
-  'OTHER',
-]);                     // S8 (answered, 07 Q34): this list, OTHER allowed
-
-export const AiUsageSchema = z.object({
-  id: z.string(),
-  /** A17 + S6 (answered, 07 Q33): every AI usage row carries its firm — required, never null. */
-  firmId: z.string(),
-  purpose: AiPurpose,
-  provider: z.string(),                 // "anthropic"
-  modelId: z.string(),                  // "claude-sonnet-5-5"
-  inputTokens: z.number().int().nonnegative(),
-  outputTokens: z.number().int().nonnegative(),
-  cacheReadTokens: z.number().int().nonnegative(),
-  cacheWriteTokens: z.number().int().nonnegative(),
-  /**
-   * Cost in **micro-US-dollars** (1 USD = 1,000,000), an integer, so sums never drift (S3, answered: USD,
-   * whole micro-dollars; the backend stores a float `cost_usd`, the mapper converts). S4 (answered): the
-   * backend prices each call at call time from the provider's price list; the frontend never prices.
-   */
-  costMicroUsd: z.number().int().nonnegative(),
-  /** The run this call belongs to (a tailoring's `job_runs` id, §8.3), if any. */
-  runId: z.string().nullable(),
-  jobId: z.string().nullable(),
-  durationMs: z.number().int().nonnegative(),
-  success: z.boolean(),
-  createdAt: z.string().datetime(),
-});
+UsageTotals = {
+  calls: number, failedCalls: number,
+  inputTokens: number, outputTokens: number, cacheReadTokens: number, cacheWriteTokens: number,
+  costMicroUsd: number,
+}
+UsageSummary = {
+  period: { from: string, to: string },               // the IST days asked for
+  scope: "firms" | "firm" | "platform",
+  firmId: string | null,                                // the firm, for scope "firm"
+  ai: {
+    total: UsageTotals,
+    byUseCase: ({ useCase: AiUseCase, tested: string | null } & UsageTotals)[],   // tested: what a preset test tested
+    byFirm: ({ firmId: string | null, firmName: string | null } & UsageTotals)[],   // null = platform
+    byModel: ({ modelId: string } & UsageTotals)[],
+    byPreset: ({ useCase: AiUseCase, presetId: string, presetName: string, version: number } & UsageTotals)[],
+    byDay: ({ date: string } & UsageTotals)[],          // IST days with at least one call
+  },
+  firmCosts: { firmId, firmName, resumeParse, resumeTailor, emailClassify, searchTitles, other, total }[] | null,
+                                                      // scope "firms": every client firm's cost by step (micro-dollars)
+  tailorings: { completed: number, failed: number,
+                costPerCompletedMicroUsd: number | null } | null,   // null for scope "platform"
+  search: {
+    searches: number, failedSearches: number, captures: number,   // job searches; extension captures
+    found: number, saved: number,                                 // jobs found and kept, every source
+    bySource: { source: string, found: number, saved: number, skipped: number }[],
+    byFirm: { firmId: string, firmName: string, searches: number, found: number, saved: number }[],
+    titlesCostMicroUsd: number,                                   // the AI search titles: search's only cost
+  } | null,                                                       // null for scope "platform"
+}
 ```
 
+Search has **no paid service** today (Indeed and LinkedIn are read directly, freehire.me is free): its only cost
+is the AI search titles, which `ai.byUseCase` also counts. A paid source added later adds its own cost here.
+
 **Retention (S7, answered):** AI usage rows are kept **13 months**.
-
-**Derived, never stored** (all on `/admin/system` and, once approved, the overview's AI spend group):
-
-| Value | Definition |
-|---|---|
-| Spend in a period | sum of `costMicroUsd` over the period's rows; failed calls count when the provider billed them (S12). Periods ("this month") are IST calendar periods (S11) |
-| Spend by firm | the same, grouped by `firmId` (always set, S6) |
-| Spend by model | grouped by `modelId` |
-| Tokens by purpose | sums of the four token counts, grouped by `purpose` |
-| Scraper health | the `SCRAPER` rule above (the last run) |
 
 #### Questions for sign-off — all answered (07 Q33, Q34)
 
@@ -840,13 +848,13 @@ AiSetup = {
     label: string, takesEffort: boolean, modelIds: string[],
     prompts: { name, label, placeholders: string[], optional: boolean }[],
     presets: { id, module, name, notes, isActive, archivedAt: string | null,
-               current: { version, modelId, effort, prompts: Record<string, string>, createdAt } }[],
+               current: { version, modelId, effort, prompts: Record<string, string>, createdAt } }[],  // the version in use
   }[],
 }
 ```
 
 Tables: `ai_provider` (one row; `api_key_encrypted`, `key_last4`), `ai_models`, `ai_presets` (at most one active per use
-case), `ai_preset_versions` (never edited). `llm_call_log` gains `preset_id` and `preset_version`.
+case; `current_version`, 0036: the version in use), `ai_preset_versions` (never edited). `llm_call_log` gains `preset_id` and `preset_version`.
 
 | Route under `/api/admin/ai` | What it does |
 |---|---|
@@ -854,6 +862,9 @@ case), `ai_preset_versions` (never edited). `llm_call_log` gains `preset_id` and
 | `PUT /provider` | Tests, then saves the provider and key. 422 rejected; 409 unreachable, unless `force` |
 | `POST /models`, `DELETE /models/{id}` | Approves a model from the live list; hides one no active preset uses |
 | `POST /presets`, `PATCH /presets/{id}` | Creates or edits a preset; a model, effort or prompt change is a new version |
+| `GET /presets/{id}/versions` | The preset's history: `{ versions: [...] }`, newest first, each in `current`'s shape plus `used` (a run used it; a preset test isn't a run) (2026-11-27) |
+| `DELETE /presets/{id}/versions/{version}` | Deletes any version **but the one in use**; the versions after it move down a number, and so do the call-log records of their runs; the deleted version's calls keep their cost and lose their version. Refused while a tailoring runs, for a tailoring preset. Logged (2026-11-27) |
+| `POST /presets/{id}/use-version` | `{ version, force }`: makes that version the one in use; **no new version is saved** and runs record the version they ran. Checked like an edit (approved model, prompt rules, a test for an active preset); logged as a switch (2026-11-27) |
 | `POST /presets/{id}/activate`, `/archive`, `/restore` | Makes it active after testing it (refused if its model is no longer approved); archives one that isn't active; brings an archived one back, not active |
 | `POST /presets/{id}/test-run` | Runs a pasted sample; nothing is saved |
 | `PATCH /limits` | Sets the tailoring and parser limits, applied without a restart |
@@ -861,6 +872,43 @@ case), `ai_preset_versions` (never edited). `llm_call_log` gains `preset_id` and
 Email classification's `prompts` are `state` and `question`, each JSON text. A save is refused unless `state` uses
 `{subject}` and `{body}` and `question` keeps its key, `choice` type and the 10 category names. A version from before
 they were editable holds only `instructions` and is shown and run as the same State and Question.
+
+### 3.6 Admin assistant — 2026-11-27 (Zuhair; Abdul approved restarting Phase S)
+
+A chat in the **Ask AI** panel on every admin page (Super Admin only; docs/04 §14.9c) that answers questions about everything the admin panel shows. The
+model (the `admin_assistant` AI preset, GPT-6 Luna by default) never guesses a number: it reads every one through
+read-only **tools** on the server, which reuse the panel's own queries (`backend/usage/summary.py` for AI spend and
+search). It has no write path.
+
+**Nothing personal reaches OpenRouter.** Tools return counts, ids of nothing personal, roles and money; no person's
+name, email, phone, résumé or message text, and no firm name: a firm is a placeholder such as `FIRM-3A9B1C`, stable
+for that firm. The admin's own question has firm names and slugs swapped for their placeholders, and emails and phone
+numbers replaced, before it is sent. The reply comes back with its placeholders, and the response lists each one's
+firm name, so the browser shows names: they never leave the server for OpenRouter. **No history:** nothing is stored;
+the page keeps the conversation until it is closed and sends it with each question.
+
+`POST /api/admin/assistant`
+
+```ts
+AssistantRequest = {
+  messages: { role: "user" | "assistant", content: string }[],   // the conversation so far, the question last
+}                                                                // at most 30 messages, each at most 4,000 characters
+AssistantReply = {
+  reply: string,                                  // the answer, its firms as placeholders
+  names: Record<string, string>,                  // placeholder -> firm name, for the browser only
+  toolsUsed: string[],                            // the tools the answer read, in order
+}
+```
+
+The tools: `list_firms`, `ai_spend` (firms' cost only), `platform_spend` (platform cost only: preset tests, the
+assistant; used only when asked), `tailoring_summary`, `search_summary`, `activity_summary`, `plans_summary`,
+`ai_setup`, `preset_history`, `audit_summary`, `system_status`, `pending_requests`, `team_summary`, `support_views`. `ai_spend` and
+`platform_spend` take a `use_case` (one use case only, e.g. the parser's cost per firm). The cost, tailoring, search
+and activity tools also give the previous period (the same days of the month before for a period from the 1st, else
+the same number of days just before) and the change, ready to quote. Each takes IST days
+(`from`, `to`) and a firm placeholder where it applies; no firm means every firm. A call to the model is logged with no
+firm under `admin_assistant` (§3.2 `ADMIN_ASSISTANT`). `NOT_CONFIGURED` (503) when the assistant has no key or preset;
+`UPSTREAM_FAILED` (502) when the model can't be reached.
 
 ## 4. Candidate
 
@@ -1390,7 +1438,10 @@ export const JobMarkSchema = z.object({
     `onsite`), `employment_type` ("Full-time", "Part-time", "Contract", "Contract-to-hire", "Temporary", "Internship",
     "Per diem", "Volunteer", "Seasonal"; several joined with ", "), `salary_min`, `salary_max` (numbers),
     `salary_currency` (ISO 4217, only when named), `salary_period` (`hour` | `day` | `week` | `month` | `year`, only
-    when said), `posted_at` (YYYY-MM-DD) and `requisition_id`. Older rows without them read as before. Captures aren't search attempts and don't use the 100-new cap.
+    when said), `posted_at` (YYYY-MM-DD) and `requisition_id`; and `logo_url`, the employer's logo its page shows (an
+    http(s) link, 2026-11-28), which the application's JSON gives back with the posting's `salary_currency`, `salary_period`, `employment_type`, `work_mode`
+    (`remote` | `hybrid` | `onsite`, as the source states it: a job search source's own word, else its remote mark) and
+    `posted_at` (2026-11-29), each null when the source doesn't say. Older rows without them read as before. Captures aren't search attempts and don't use the 100-new cap.
     A search that finds a captured job merges into that row (`source` and `content` become the provider's), and it
     still stays out of the 100: the cap counts `first_source`, which never changes (Abdul's comment on PR 2).
   - **A repeated search continues (job search PR 2):** a provider returns `next_cursor`; the same role (case and
@@ -1640,6 +1691,9 @@ A closed job is never listed, nor one posted more than 14 days ago (by its own d
 the day it was first saved; decided 2026-11-16, Q56, any source): it stays saved, and its job page, application and
 tailored résumés still open. The Jobs list opens on All days (2026-11-22) and on freehire.me, else Indeed, else LinkedIn, else the first other source with jobs (2026-11-21). Each item adds `matches` (`{candidate_id: {score, note}}` for its visible candidates) and
 `remote_mode`; a candidate's own posting (`…/candidates/{id}/job-postings/{id}`, a capture's answer) adds `match`.
+One the BDE added (`manual`, `extension`) also gives what its page stated (`work_mode`, `salary_min`, `salary_max`,
+`salary_currency`, `salary_period`, `requisition_id`), its `logo_url`, and an `extension` description as its page gave it
+(`description_html`, the employer's HTML, read as text by the extension; 2026-11-28).
 The job list reads it a page at a time with "Load more"; a candidate's list opens at "Any score", best Match first.
 ⌘K asks it for the jobs matching what is typed (`q`, 20).
 
@@ -2110,6 +2164,10 @@ unchanged in this PR; their live DTO integration and display changes belong to l
   `{id, message_id, revision, reason}` for each pending persisted review.
 - `GET /api/applications` accepts `candidate_id` and `tracked_only`. Candidate visibility applies to list, detail,
   edits, interviews and preparation; legacy rows are visible to firm-wide readers only.
+- It also accepts `stuck_days` (1 to 3650; Activity log PR 9, 2026-12-01): only the applications in one status for that
+  many full days or more, counted from the last status change when it led to the status they have now, else from
+  `applied_at`. Saved, Offer and Move on never count (`backend/applications/stuck.py`). The website counts the same way
+  from the same history (`src/lib/derive/stuck.ts`), for the dashboards' "Needs attention" and the list's `?stuck=`.
 - `PATCH /api/applications/{id}/candidate-status` accepts
   `{status, expected_revision, command_id?, note?, form_data?, resume_id?}`. A changed revision returns 409. A matching
   command replay creates no duplicate event. Reusing a command ID with different content or actor returns 409.
@@ -2145,6 +2203,12 @@ unchanged in this PR; their live DTO integration and display changes belong to l
   candidate/job-scoped document lookup. A cover letter is attributed through its source résumé; letters without
   an attributable résumé are shown only for legacy applications. The legacy email monitor and auto-reject
   scheduler leave candidate applications untouched.
+
+  `GET /api/cover-letters?application_id=…` (`{letters: [...]}`) and `GET /api/cover-letters/{id}/pdf` with that same
+  query parameter require visibility of the application and match its posting and the candidate on the letter's source
+  résumé; the PDF returns 404 for a letter outside that scope. The extension no longer calls them (2026-11-29): cover
+  letters are being removed from BenchQ (decided 2026-11-12), so the BDE picks the job's letter from their computer in
+  the panel, which keeps it in memory only and never sends it to BenchQ.
 
 
 ```ts
@@ -2369,6 +2433,10 @@ export const LedgerEntrySchema = z.object({
   attemptCount: z.number().int().optional(),            // tries one failed sign-in row stands for (same IP, 10 s)
   firmName: z.string().nullable().optional(),           // on the Super Admin's log
 });
+// Activity log PR 9 (2026-12-01; for Abdul's sign-off). No new field: an entry sent from the Chrome extension (it says
+// so in the `X-BenchQ-Client: extension` request header) keeps its actor and type, and its actorName carries it:
+// "Adnan Shaikh (Extension)" (USER), "AI agent (Adnan Shaikh, Extension)" (AGENT). A tailored résumé's entry is the
+// AI agent's for the person who asked: "AI agent (Name)", or "AI agent (Name, Extension)" when started there.
 
 // The Activity screen's side lists (GET /api/firms/{id}/ledger/people, /ledger/candidates, /ledger/days). Counts are
 // derived on the server from the rows the reader may see (07 Q52, Q65), never stored.
@@ -2382,7 +2450,9 @@ export const LedgerPersonSchema = z.object({
 });
 
 export const LedgerPeopleSchema = z.object({
-  actorTypes: z.array(z.enum(['USER', 'SYSTEM', 'AGENT', 'PLATFORM_ADMIN'])),  // what this reader may filter by
+  // What this reader may filter by. 'EXTENSION' (PR 9) is a filter only: `actor_type=EXTENSION` lists the entries whose
+  // actorName ends "(Extension)" or ", Extension)", whoever sent them.
+  actorTypes: z.array(z.enum(['USER', 'SYSTEM', 'AGENT', 'PLATFORM_ADMIN', 'EXTENSION'])),
   total: z.number().int(),        // rows in the view, whoever is picked
   matching: z.number().int(),     // rows on show, with the person or team picked
   people: z.array(LedgerPersonSchema),
@@ -2391,7 +2461,10 @@ export const LedgerPeopleSchema = z.object({
 
 export const LedgerCandidateSchema = z.object({ id: z.string(), name: z.string() });
 // GET …/ledger/candidates: the candidates with a row the reader could read by picking them (07 Q52, Q65).
-// GET …/ledger/days: the firm-time-zone days ('YYYY-MM-DD') with rows in the view, for the calendar.
+// GET …/ledger/days: the days ('YYYY-MM-DD') with rows in the view, for the calendar.
+// Every read takes `tz` (PR 9): 'ist', the default, or 'firm' (the firm's primary_timezone). It sets where each day
+// starts and ends for from_date, to_date, /days and "Today"; the people response's `timezone` names the zone used. The
+// Super Admin's reads take it too, and use IST whatever it says unless one firm is on show.
 
 /** Merged activity stream for a candidate. */
 export const TimelineEventSchema = z.object({
@@ -2632,7 +2705,7 @@ Every error the backend makes is one RFC 9457 "Problem Details" body, `Content-T
 | `VALIDATION_FAILED` | 422 | FastAPI request validation (the `main.py` handler) | backend (§12.2, rule 4) |
 | `DAILY_LIMIT` | 429 | `api/routes_applications.py:411` (jobs added today); `api/routes_job_search.py:85` `_too_many`, raised at :113 (jobs saved for a candidate), :116 (searches), :208 (captures) | backend |
 | `TAILORINGS_RUNNING` | 429 | `resume_tailor/runs.py:281` (5 running for one BDE) | backend |
-| `NOT_CONFIGURED` | 500 / 503 | `api/routes_resume_tailoring.py:55` `_admit` (tailor not set up); `candidates/parse.py:158` `_setup_error` (résumé reader not set up); `auth/password_reset.py:109` (reset links); `api/routes_inbox.py:307` (Gmail connect) and :485 (Gmail confirm, switched off) | backend |
+| `NOT_CONFIGURED` | 500 / 503 | `api/routes_resume_tailoring.py:55` `_admit` (tailor not set up); `candidates/parse.py:158` `_setup_error` (résumé reader not set up); `auth/password_reset.py:109` (reset links); `api/routes_inbox.py:307` (Gmail connect) and :485 (Gmail confirm, switched off); `api/routes_assistant.py` (the admin assistant not set up) | backend |
 | `RESUME_READER_FAILED` | 500 | `candidates/parse.py:217` (the reader didn't answer) | backend |
 | `RESUME_READER_TIMEOUT` | 504 | `candidates/parse.py:213` | backend |
 | `RESUME_FILE_FAILED` | 503 | `api/routes_candidate_resumes.py` `_not_made` (`GET …/resumes/{resume_id}/file`: a version's PDF or Word file couldn't be made; the extension can try again) | backend |

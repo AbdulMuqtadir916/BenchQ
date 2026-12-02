@@ -8,13 +8,14 @@ candidate by onboarding one with a real résumé); every other module runs on mo
 
 ## Quick start
 
-**Prerequisites:** Git, Docker Desktop (running), Node 22 or newer (`.nvmrc`). On an Apple-silicon Mac,
+**Prerequisites:** Git and Docker Desktop (running). Host Node 22 or newer (`.nvmrc`) is needed for
+hot reload and local checks; container-only startup builds the frontend inside Docker. On an Apple-silicon Mac,
 `node -p process.arch` prints `arm64`.
 
 1. **Clone.**
    `git clone https://github.com/AbdulMuqtadir916/BenchQ.git && cd BenchQ`
    *Done when* `git branch --show-current` prints `main`.
-2. **Install the frontend.**
+2. **Install frontend tooling** (skip for container-only startup; needed for hot reload/local checks).
    `nvm use` (skip without nvm), `corepack enable`, `pnpm install`
    *Done when* `pnpm -v` prints `12.5.1`. On Apple silicon, `ls node_modules/.pnpm | grep lightningcss-darwin` lists
    `lightningcss-darwin-arm64` and no `x64`.
@@ -22,19 +23,33 @@ candidate by onboarding one with a real résumé); every other module runs on mo
    `cp .env.example .env.local && cp backend/.env.example backend/.env`
    Set `AI_SETTINGS_ENCRYPTION_KEY` in `backend/.env` (`python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`). The AI provider key itself is entered at `/admin/ai-presets`.
    *Done when* both files exist. AI-provider and Gmail keys are only for the features that call them.
-4. **Start the backend and database.** The first build takes several minutes.
-   `docker compose up -d --build db backend`
-   *Done when* `curl http://localhost:8000/health` returns JSON with `"status":"ok"`.
+4. **Start the whole app.** The first run builds missing images and can take several minutes.
+   `docker compose up -d`
+   This starts the frontend, API, one worker, and PostgreSQL. The frontend waits for the API's health
+   check, and the API waits for PostgreSQL. Test DB and Adminer remain opt-in profiles.
+   *Done when* `docker compose ps` shows the frontend, API, and DB healthy and the worker running.
 5. **Load the demo accounts** (local only).
    `docker compose exec backend python -m backend.scripts.seed_demo`
    *Done when* it prints `Seeded: …`.
-6. **Start the frontend.**
-   `pnpm dev`, then open `http://localhost:3000` (not `127.0.0.1`: the backend checks the origin).
+6. **Open the frontend.**
+   Open `http://localhost:3000` (not `127.0.0.1`: the backend checks the origin).
    *Done when* `imran@hyderabad-tech-staffing.benchq.test` with the password `benchq-demo-2026` signs in and lands
    on `/hyderabad-tech-staffing/dashboard`. The other demo accounts are in `docs/03-MOCK-DATA.md` §3.2.
 7. **Run the checks.**
    `pnpm typecheck && pnpm lint && pnpm test`
    *Done when* all three exit 0. Backend tests run on Postgres: `docs/integration/README.md`, "Tests run on Postgres".
+
+After changing frontend source or its build settings, rebuild with `docker compose build frontend`,
+then run `docker compose up -d`. Compose reads interpolation settings from the shell or root `.env`,
+not `.env.local`; alternatively use `docker compose --env-file .env.local build frontend`. Only explicitly
+listed public settings go to the frontend build. Its default optional live modules are `applications,inbox`.
+Backend secrets stay in `backend/.env`. Local frontend defaults target Linux amd64 to match the release
+image; set `FRONTEND_PLATFORM=linux/arm64` for a native Apple-silicon build if desired.
+
+For frontend development with hot reload, stop the container frontend with `docker compose stop frontend`,
+keep `docker compose up -d db backend worker` running, and use `pnpm dev` instead. Both use port 3000,
+so run one frontend at a time. The default Compose file is local development configuration; the separate
+production configuration remains implementation work in the [CI/CD plan](docs/ci-cd-automation-alternative.md).
 
 A step that doesn't end as described: [`docs/troubleshooting.md`](docs/troubleshooting.md). Then read
 [`CONTRIBUTING.md`](CONTRIBUTING.md) (branches, reviews) and pick up a task from the

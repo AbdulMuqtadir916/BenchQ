@@ -1,8 +1,9 @@
 #!/bin/sh
 # Container start for the worker (backend/worker.py): the scheduler's own process. Run exactly ONE: every copy would
 # run every scheduled job (production layer step 3, docs/team/uzair.md).
-# The migration runs under an advisory lock and is a no-op at the newest revision, so the worker and the API may both
-# start it: whichever comes second waits, then finds nothing to do, and the worker never starts on an old schema.
+# Local startup migrations use an advisory lock; production can delegate them to the deployer.
+# Validation mode checks settings/schema but launches no scheduler or business heartbeat.
 set -e
-python -m backend.scripts.db_upgrade
-exec python -m backend.worker
+# The settings first (backend/startup_checks.py): a misconfigured deploy stops before the migration changes anything.
+python -m backend.scripts.check_config --role worker
+exec python -m backend.scripts.start_runtime --role worker

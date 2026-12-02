@@ -26,6 +26,10 @@ import { PageHeader } from "@/components/app/page-header";
 import { Users } from "lucide-react";
 import { NewAssignmentsCard } from "./new-assignments-card";
 import { useHref } from "@/lib/routes/use-href";
+import { useNow } from "@/lib/hooks/use-now";
+import { AttentionChips } from "./activity/activity-firm-cards";
+import { stuckAttention } from "./activity/activity-insights";
+import { useListLinks } from "./activity/activity-links";
 
 const EMPTY: never[] = [];
 
@@ -35,6 +39,8 @@ export function BdeDashboard() {
   const toHref = useHref();
   const principal = useSignedInPrincipal();
   const userId = principal.userId;
+  const now = useNow();
+  const links = useListLinks({});
   const candidatesQuery = useCandidates();
   const applicationsQuery = useApplications();
   const candidates = candidatesQuery.data ?? EMPTY;
@@ -100,6 +106,16 @@ export function BdeDashboard() {
   return (
     <div className="bq-page">
       {header}
+
+      <section aria-label="Needs attention" className="mb-6">
+        {numbers.status === "error" ? (
+          <GroupRowError group={numbers} />
+        ) : numbers.status === "pending" ? (
+          <SkeletonCard />
+        ) : (
+          <AttentionChips items={stuckAttention(scopeApplications(principal, applications, candidates), now)} links={links} />
+        )}
+      </section>
 
       <section aria-label="Tonight's numbers" className="mb-6 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         {numbers.status === "error" ? (

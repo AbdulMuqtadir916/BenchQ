@@ -74,7 +74,7 @@ def _settings(db) -> dict:
     cfg = ai_config("search_titles", db=db)
     return {"model": cfg.model or DEFAULT_MODEL, "prompt": cfg.prompts.get("prompt") or DEFAULT_PROMPT,
             "format": DEFAULT_FORMAT, "key": cfg.api_key, "effort": cfg.effort, "preset_id": cfg.preset_id,
-            "preset_version": cfg.preset_version}
+            "preset_version": cfg.preset_version, "preset_version_id": cfg.preset_version_id}
 
 
 async def suggest(roles: list[str], setup: dict, firm_id=None) -> list[str]:
@@ -87,7 +87,8 @@ async def suggest(roles: list[str], setup: dict, firm_id=None) -> list[str]:
     try:
         async with track_llm_call("search_titles", "openrouter", setup["model"], firm_id=firm_id,
                                   preset_id=setup.get("preset_id"),
-                                  preset_version=setup.get("preset_version")) as tracker:
+                                  preset_version=setup.get("preset_version"),
+                                  preset_version_id=setup.get("preset_version_id")) as tracker:
             reply = await call_llm(prompt=prompt, system="You name job titles. Reply in JSON.", max_tokens=200,
                                    provider="openrouter", model=setup["model"], api_key=setup["key"],
                                    effort=setup.get("effort", ""),
