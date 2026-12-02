@@ -82,6 +82,15 @@ try {
     "--env", "POSTGRES_PASSWORD=" + databasePassword, "postgres:16-alpine"]);
   await waitFor(() => docker(["exec", database, "pg_isready", "-h", "127.0.0.1", "-U", "image_check", "-d", "benchq_image_test"]).includes("accepting"), "Isolated database");
   docker(["run", "--rm", ...common, image, "python", "-m", "backend.scripts.db_upgrade"]);
+  // Hosted test runners are nonroot; exercise root-owned proof acceptance inside the actual image too.
+  // Use the standard pytest entry point and its _test DB guard, never an app-importing wrapper.
+  // Pytest intentionally truncates migration-seeded tables. Keep that state out of the functional smoke DB.
+  docker(["exec", database, "createdb", "-U", "image_check", "benchq_deployment_test"]);
+  const isolatedTestUrl = "postgresql://image_check:" + databasePassword + "@db:5432/benchq_deployment_test";
+  const deploymentTests = docker(["run", "--rm", ...common, "--env", "TEST_DATABASE_URL=" + isolatedTestUrl,
+    image, "python", "-m", "pytest", "backend/tests/test_deployment_controls.py", "-q",
+    "-o", "asyncio_mode=auto", "-p", "no:cacheprovider"]);
+  assert(/\d+ passed/.test(deploymentTests), "Packaged deployment checks did not pass");
   const before = snapshot();
 
   let request = startApi(true);
@@ -143,7 +152,7 @@ try {
   })).status, 204);
   assert.equal((await request("/api/auth/me", { headers: { cookie: cookieHeader } })).status, 401);
   console.log("PASS: packaged " + platform + " backend at " + commit +
-    "; read-only validation/paused worker; isolated sign-in, session API, and sign-out.");
+    "; root-owned deployment checks; read-only validation/paused worker; isolated sign-in, session API, and sign-out.");
 } finally {
   remove(api);
   remove(worker);

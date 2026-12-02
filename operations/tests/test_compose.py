@@ -2,6 +2,7 @@
 import copy
 import importlib.util
 import os
+import secrets
 from pathlib import Path
 import tempfile
 import unittest
@@ -19,15 +20,16 @@ class ComposeContract(unittest.TestCase):
         self.addCleanup(self.folder.cleanup)
         root = Path(self.folder.name)
         runtime = root / "backend.env"
-        # Fixed synthetic credentials, not connected to any database.
-        runtime.write_text("DATABASE_URL=postgresql://check:compose-fixture@db:5432/check\n")
+        # Generated synthetic credentials, never connected to a database or committed as literals.
+        fixture_password = secrets.token_hex(16)
+        runtime.write_text(f"DATABASE_URL=postgresql://check:{fixture_password}@db:5432/check\n")
         backend = "sha256:" + "b" * 64
         self.settings = {"BENCHQ_PROJECT_NAME": "benchq-contract-check", "BENCHQ_PLATFORM": "linux/amd64",
                          "FRONTEND_IMAGE": "ghcr.io/example/frontend@sha256:" + "a" * 64,
                          "BACKEND_IMAGE": "ghcr.io/example/backend@" + backend, "BACKEND_DIGEST": backend,
                          "POSTGRES_IMAGE": "postgres:16-alpine@sha256:" + "c" * 64,
                          "BACKEND_ENV_FILE": str(runtime), "POSTGRES_USER": "check", "POSTGRES_DB": "check",
-                         "POSTGRES_PASSWORD": "compose-fixture", "DB_VOLUME": "existing-check-db",
+                         "POSTGRES_PASSWORD": fixture_password, "DB_VOLUME": "existing-check-db",
                          "CODEX_AUTH_VOLUME": "existing-check-codex", "ANTIGRAVITY_AUTH_VOLUME": "existing-check-agy",
                          "LINKEDIN_AUTH_DIR": str(root), "BACKUP_DIR": str(root), "DEPLOYMENT_STATE_DIR": str(root)}
         self.env_file = root / "deployment.env"

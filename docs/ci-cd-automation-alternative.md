@@ -347,6 +347,7 @@ include credentials, personal data, or sensitive command output in evidence. Upd
 - Docker backend build checks: no warnings. Actual native Linux arm64 backend image now builds;
   source commit `1be50143e7c157d2d2f20d48407270bfdec8248f` baked in. Its image-only check passes with
   zero source/configuration mounts: production-mode validation leaves disposable DB content unchanged;
+  deployment tests run inside the root-owned image on a separate test database, including trusted-record acceptance;
   functional sign-in/session/sign-out passes only on isolated synthetic data. PR CI adds Linux amd64 backend/frontend
   builds and isolated image checks, plus operations checks, all gated by `CI required`. Workflow syntax
   passes actionlint. No GHCR publication/deployment workflow is introduced by these PR checks.

@@ -201,7 +201,10 @@ docker compose exec -T backend python -m pytest backend/tests/test_deployment_co
 
 PR CI also runs operations checks and builds both Linux amd64 images when runtime inputs change;
 `CI required` includes all applicable image/operations results. The packaged backend check runs with
-no source/configuration mounts against a fresh isolated Postgres container, confirms validation leaves
+no source/configuration mounts against a fresh isolated Postgres container, runs the deployment tests
+inside the root-owned image so hosted-runner UID differences cannot skip trusted-record acceptance,
+using a separate `_test` database because pytest deliberately clears migration-seeded rows;
+confirms production-mode validation (with synthetic settings only) leaves
 database content unchanged, then checks sign-in/session/sign-out only on that disposable database:
 
 ```sh
