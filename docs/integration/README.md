@@ -296,7 +296,8 @@ docker compose exec -T backend python -m pytest backend/tests -q -o asyncio_mode
 The schema is built once per database-backed run by `alembic upgrade head`, and tables are emptied
 before each database-backed test. Tests marked `no_db` skip this setup and fail if they try to connect.
 GitHub Actions runs them in a job without PostgreSQL alongside 12 integration shards with separate
-database services. The `CI required` job verifies the combined test inventory. Use **Re-run all jobs**
+database services. The required `backend` check verifies the combined test inventory and reports to
+`CI required`. Use **Re-run all jobs**
 for a CI retry so the coverage artifacts come from the same attempt.
 Tests refuse to run against a database whose name does not end in `_test`. To run pytest on your machine
 instead of in the container, set `TEST_DATABASE_URL=postgresql://jobnavigator:password@localhost:5433/jobnavigator_test`.

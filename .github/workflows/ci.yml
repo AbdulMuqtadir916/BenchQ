@@ -112,7 +112,8 @@ jobs:
       # The store's own build: https only, no local address, no all-sites access. Fails here instead of in review.
       - run: npm --prefix extension run build:store
 
-  backend:
+  backend-shards:
+    name: backend (${{ matrix.shard }})
     needs: changes
     if: ${{ always() && !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.backend != 'false') }}
     runs-on: ubuntu-latest
@@ -265,9 +266,36 @@ jobs:
           "$RUNNER_TEMP/gitleaks/gitleaks" git --config "$RUNNER_TEMP/gitleaks.toml" --ignore-gitleaks-allow --redact \
             --no-banner --verbose --log-opts="${merge_base}..${net}" .
 
+  backend:
+    name: backend
+    needs: [changes, backend-shards, backend-pure]
+    if: ${{ always() && !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.backend != 'false') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check backend job results
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          SHARDS: ${{ needs.backend-shards.result }}
+          PURE: ${{ needs.backend-pure.result }}
+        run: |
+          if [[ "$CHANGES" != success || "$SHARDS" != success || "$PURE" != success ]]; then
+            echo "::error::Expected successful path detection and backend jobs"
+            exit 1
+          fi
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: backend-${{ github.run_attempt }}-*
+          path: ${{ runner.temp }}/backend-shards
+      - name: Verify backend test coverage
+        env:
+          BACKEND_SHARDS: ${{ needs.changes.outputs.backend-shards }}
+        run: python3 backend/tests/ci_shard.py "$RUNNER_TEMP/backend-shards" "$BACKEND_SHARDS"
+
   required:
     name: CI required
-    needs: [changes, frontend, extension, backend, backend-pure, gitleaks]
+    needs: [changes, frontend, extension, backend, gitleaks]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -279,7 +307,6 @@ jobs:
           FRONTEND: ${{ needs.frontend.result }}
           EXTENSION: ${{ needs.extension.result }}
           BACKEND: ${{ needs.backend.result }}
-          BACKEND_PURE: ${{ needs.backend-pure.result }}
           GITLEAKS: ${{ needs.gitleaks.result }}
           EXPECTED_FRONTEND: ${{ needs.changes.outputs.frontend == 'false' && 'skipped' || 'success' }}
           EXPECTED_EXTENSION: ${{ needs.changes.outputs.extension == 'false' && 'skipped' || 'success' }}
@@ -295,18 +322,5 @@ jobs:
           check frontend "$FRONTEND" "$EXPECTED_FRONTEND"
           check extension "$EXTENSION" "$EXPECTED_EXTENSION"
           check backend "$BACKEND" "$EXPECTED_BACKEND"
-          check backend-pure "$BACKEND_PURE" "$EXPECTED_BACKEND"
           # Never path-gated, so anything but success (a skip included) fails.
           check gitleaks "$GITLEAKS" success
-      - uses: actions/checkout@v4
-        if: ${{ needs.changes.outputs.backend != 'false' }}
-      - uses: actions/download-artifact@v4
-        if: ${{ needs.changes.outputs.backend != 'false' }}
-        with:
-          pattern: backend-${{ github.run_attempt }}-*
-          path: ${{ runner.temp }}/backend-shards
-      - name: Verify backend test coverage
-        if: ${{ needs.changes.outputs.backend != 'false' }}
-        env:
-          BACKEND_SHARDS: ${{ needs.changes.outputs.backend-shards }}
-        run: python3 backend/tests/ci_shard.py "$RUNNER_TEMP/backend-shards" "$BACKEND_SHARDS"
