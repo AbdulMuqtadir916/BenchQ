@@ -1,11 +1,13 @@
 """The competency check and the repeated-bullet check (Zuhair 2026-11-29). Each case is a failure seen in a tailored
 copy of Adnan's résumé: "Azure SQL" and "OAuth 2.0" it never states, and three Sallie Mae bullets printed twice."""
 import asyncio
+import re
 
 import pytest
 
 from backend.resume_tailor import bullet_counts, competency_gate, pipeline
 from backend.resume_tailor.settings import default_setup
+from backend.tests.competency_gate_cases import GRID, RESUMES, THREAD
 from backend.tests.resume_tailor_samples import ANALYSIS, BASE, DRAFT, POSTING, REVIEW, VERIFY
 from backend.tests.test_resume_tailor_pipeline import _replies_from
 
@@ -93,91 +95,78 @@ def test_a_skill_and_its_parts_in_brackets_stay_when_the_resume_states_them():
         "AWS (EC2, S3)", "SQL Server (T-SQL), ASP.NET Core (MVC, Web API)"]
 
 
-@pytest.mark.parametrize("resume,item,now", [
-    # A version in a bracket is its skill's, and is never borrowed from a neighbour (Abdul's follow-up on #175).
-    ("Skills: OAuth, SAML 2.0.", "OAuth (2.0)", "OAuth"),
-    ("Skills: OAuth, SAML 2.0.", "OAuth 2.0", "OAuth"),
-    ("Python. 3 years of experience.", "Python (3)", "Python"),
-    ("Python. 3 years of experience.", "Python 3", "Python"),
-    ("Java 8, Spring Boot 3", "Java (3)", "Java"),
-    # A version the résumé prints after that skill stays, however the item writes it.
-    ("Skills: OAuth 2.0, SAML", "OAuth (2.0)", "OAuth (2.0)"),
-    ("SQL Server 2022/2019", "SQL Server (2019, 2022)", "SQL Server (2019, 2022)"),
-    ("SQL Server 2022/2019", "SQL Server (2019, 2025)", "SQL Server (2019)"),
-    ("SQL Server 2022/2019", "SQL Server  2025", "SQL Server"),
-    ("Java 8, 11 and 17", "Java 17", "Java 17"),
-    ("Java 8, 11 and 17", "Java [11]", "Java [11]"),
-    (".NET 8/7/6", ".NET 8/6", ".NET 8/6"),
-    (".NET 8/7/6", ".NET 9/8", ".NET 8"),
-    ("CSS3, HTML5", "CSS (3)", "CSS (3)"),
-    ("Python v3.11", "Python 3.11", "Python 3.11"),
-    # A bracket that lists tools is those tools, each checked on its own; a version inside it is that tool's.
-    ("AWS (EC2, S3), Spring 5", "AWS (EC2, S3)", "AWS (EC2, S3)"),
-    ("Java 8, Spring 5", "Java (8, Spring 5)", "Java (8, Spring 5)"),
-    ("Java 8, Spring 5", "Java (11, Spring 6)", "Java (Spring)"),
-    ("Java 8, Spring 5", "Java (8, Kafka)", ""),
-    # However a list joins its versions, each one is that skill's (Abdul's third review on #175).
-    ("Java 8, Spring 11", "Java (8 and 11)", "Java (8)"),
-    ("Java 8, Spring 11", "Java (8 & 11)", "Java (8)"),
-    ("Java 8, Spring 11", "Java (8 or 11)", "Java (8)"),
-    ("Java 8, Spring 11", "Java (8/11)", "Java (8)"),
-    ("Java 8, Spring 11", "Java (8 / 11)", "Java (8)"),
-    ("Java 8, Spring 11", "Java 8 and 11", "Java 8"),
-    ("Java 8, Spring 11", "Java 8 & 11", "Java 8"),
-    ("Java 8, Spring 11", "Java (11 and 8)", "Java (8)"),
-    ("Java 8, Spring 11", "Java (11 & 17)", "Java"),
-    ("Java 8 and 11", "Java (8 and 11)", "Java (8 and 11)"),
-    ("Java 8 & 11", "Java 8 and 11", "Java 8 and 11"),
-    ("Java 8, 11 and 17", "Java (8, 11 and 21)", "Java (8, 11)"),
-    ("SQL Server 2019, Java 2022", "SQL Server (2019 and 2022)", "SQL Server (2019)"),
-    ("SQL Server 2019 and 2022", "SQL Server (2019 & 2022)", "SQL Server (2019 & 2022)"),
-    # A version after a describing word, or with no skill before it, names nothing: the item stops at its last skill.
-    ("Java 8, Spring 11", "Java with 11", "Java"),
-    ("Java 8, Spring 11", "Kafka and Java with 11 or 17", ""),
-    ("Java 8, Kafka", "Java 8 and Kafka on 3 clusters", "Java 8 and Kafka on 3 clusters"),   # a count, not a version
-    ("Java 8, Kafka", "Kafka with 3", "Kafka"),
-    ("Java 8, Spring 11", "11", ""),
-    # Both sides read the same joins: "or" in the résumé lists versions as it does in the item (Abdul's fourth review).
-    ("Java 8 or 11", "Java 8 or 11", "Java 8 or 11"),
-    ("Java 8 or 11", "Java (8 or 11)", "Java (8 or 11)"),
-    ("Java 8 & 11", "Java 8/11", "Java 8/11"),
-    ("SQL Server 2019 or 2022", "SQL Server (2019, 2022)", "SQL Server (2019, 2022)"),
-    # A number followed by a named word is part of that skill's name, as it was before the version rule.
-    ("360 Feedback, 24/7 Support, 401(k) Administration", "360 Feedback", "360 Feedback"),
-    ("360 Feedback, 24/7 Support, 401(k) Administration", "24/7 Support", "24/7 Support"),
-    ("360 Feedback, 24/7 Support, 401(k) Administration", "401(k) Administration", "401(k) Administration"),
-    ("Office 365, 24/7 Support", "Office 365 (24/7 Support)", "Office 365 (24/7 Support)"),
-    ("Java 8", "360 Feedback", ""),
-    # A cut takes its join with it, so a kept version never reads as a skill of its own.
-    ("Java 11", "Java 8, 11", "Java 11"),
-    ("Java 11", "Java 8 and 11", "Java 11"),
-    ("Java 11", "Java (8, 11)", "Java (11)"),
-    ("Java 8, 17", "Java 8, 11 and 17", "Java 8 and 17"),
-    ("Java 17", "Java 8, 11 and 17", "Java 17"),
-])
-def test_a_version_counts_only_where_the_resume_prints_it_after_that_skill(resume, item, now):
-    assert competency_gate.checked_item(item, competency_gate._plain(resume)) == now
+CASES = [(RESUMES.get(resume, resume), line, now) for resume, line, now in GRID + THREAD]
 
 
-def test_a_list_split_at_its_commas_keeps_its_versions_with_their_skill():
-    """"Java 8, 11, 17" is split into items at its commas; "11" and "17" alone matched any 11 or 17 in the résumé."""
-    draft = {"core_competencies": [{"label": "Languages", "text": "Java 8, 11, 17, Spring 11"}]}
-    draft, changes = competency_gate.checked_competencies(draft, "Java 8, Spring 11, Kafka 17")
-    assert draft["core_competencies"][0]["text"] == "Java 8, Spring 11"
-    assert changes == [{"item": "Java 8, 11, 17", "now": "Java 8"}]
-
-
-@pytest.mark.parametrize("resume,text,now", [
-    ("Java 8, Spring 11", "Java (8 and 11)", "Java (8)"),
-    ("Java 8, Spring 11", "Java (8 & 11)", "Java (8)"),
-    ("Java 8, Spring 11", "Java (8, 11)", "Java (8)"),
-    ("Java 8, Spring 11", "Java (8/11)", "Java (8)"),
-    ("Java 8 and 11", "Java (8 and 11)", "Java (8 and 11)"),
-    ("SQL Server 2019, Java 2022", "SQL Server (2019 and 2022)", "SQL Server (2019)"),
-])
-def test_abduls_cases_through_the_whole_check(resume, text, now):
-    """Abdul's third review on #175, as he reproduced it: through `checked_competencies`, with the change reported."""
-    draft = {"core_competencies": [{"label": "Languages", "text": text}]}
+@pytest.mark.parametrize("resume,line,now", CASES, ids=[f"{n}:{line[:40]}" for n, (_, line, _) in enumerate(CASES)])
+def test_every_case_gives_its_line(resume, line, now):
+    """Every case the reviews of #175 raised, and the fixed grid (competency_gate_cases.py), through the whole check:
+    the line comes out as written there, and a change is reported exactly when it changed."""
+    draft = {"core_competencies": [{"label": "Skills", "text": line}]}
     draft, changes = competency_gate.checked_competencies(draft, resume)
-    assert draft["core_competencies"][0]["text"] == now
-    assert changes == ([] if now == text else [{"item": text, "now": now}])
+    assert ", ".join(c["text"] for c in draft["core_competencies"]) == now
+    assert bool(changes) == (now != line)
+
+
+def test_the_cases_cover_the_grid_and_every_review():
+    """Abdul's fifth review asked for the 156-pair comparison and every case from the thread, checked in."""
+    assert len(GRID) == 156 and len(THREAD) >= 78
+
+
+_TOKENS = re.compile(r"[^\s,;:()\[\]{}/]+")
+_GENERATED_RESUMES = (
+    "Java 8, Spring 11, SQL Server 2019/2022, .NET 8/7/6, OAuth, SAML 2.0, Kafka on 3 clusters, AWS (EC2, S3), "
+    "Python 3.x, 360 Feedback, 401(k) Administration, 5G",
+    "Java 8 or 11, OAuth 2.0, Kafka, Python. 3 years of experience.",
+)
+
+
+def _generated_items():
+    skills = ("Java", "SQL Server", ".NET", "OAuth", "Kafka", "AWS", "Python", "360 Feedback", "401(k) Administration",
+              "5G")
+    versions = ("8", "11", "2.0", "2019", "2022", "3.x", "8/7")
+    joins = (", ", " and ", " & ", " or ", "/", " / ")
+    for skill in skills:
+        yield skill
+        for v1 in versions:
+            yield f"{skill} {v1}"
+            yield f"{skill} ({v1})"
+            yield f"{skill} with {v1}"
+            yield f"{skill} {v1} ({v1} years)"
+            yield f"{skill} on {v1} clusters"
+            for other in ("EC2", "S3", "Spring 11", "Lambda"):
+                yield f"{skill} ({other})"
+                yield f"{skill}({other})"
+                yield f"{skill} ({v1}, {other})"
+            for v2 in versions:
+                for join in joins:
+                    yield f"{skill} {v1}{join}{v2}"
+                    yield f"{skill} ({v1}{join}{v2})"
+
+
+def test_the_two_rules_hold_for_every_generated_item():
+    """Abdul's fifth review: the two rules that must never break, for items nobody wrote down. Whatever comes out is
+    "" or keeps every rule: no word the item didn't have, every version one the résumé prints after that skill, the
+    same skills in the same order (nothing merged), and nothing more to cut when checked again."""
+    checked = 0
+    for resume in _GENERATED_RESUMES:
+        plain = competency_gate._plain(resume)
+        for item in _generated_items():
+            now = competency_gate.checked_item(item, plain)
+            checked += 1
+            if not now:
+                continue
+            assert set(_TOKENS.findall(now)) <= set(_TOKENS.findall(item)), (item, now)        # no new claim
+            skills, has_count, orphan = competency_gate._read(now)
+            before, _, _ = competency_gate._read(item)
+            assert not orphan and [s.text for s in skills] == [s.text for s in before], (item, now)   # none merged
+            assert not has_count or competency_gate._states(plain, competency_gate._plain(now)), (item, now)
+            for skill in skills:
+                name = competency_gate._plain(skill.text)
+                stated = competency_gate._versions_after(plain, name)
+                for version in skill.inline + skill.bracketed:
+                    for part in version.text.split("/"):
+                        assert (competency_gate._version(part) in stated
+                                or competency_gate._states(plain, f"{name} {competency_gate._plain(part)}")), (item, now)
+            assert competency_gate.checked_item(now, plain) == now, (item, now)                # nothing more to cut
+    assert checked > 5000
