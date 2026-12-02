@@ -2,12 +2,14 @@
 
 The scheduler runs only in the worker process (`python -m backend.worker`, production layer step 3), never in the API:
 its job list lives in memory, so every process that started one would run every job."""
+import asyncio
 import logging
 from datetime import datetime, timezone, timedelta
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.interval import IntervalTrigger
 from apscheduler.triggers.cron import CronTrigger
 
+from backend import worker_liveness
 from backend.models.db import SessionLocal, Setting
 
 logger = logging.getLogger("jobnavigator.scheduler")
@@ -47,6 +49,10 @@ SCHEDULE_SETTING_KEYS = (
     "backup_cron", "digest_cron", "h1b_cron", "cleanup_cron", "reject_cron",
 )
 SCHEDULE_RELOAD_JOB_ID = "schedule_settings_reload"
+# The worker's liveness tick (backend/worker_liveness.py; production layer step 5).
+WORKER_ALIVE_JOB_ID = "worker_alive"
+# pg_dump's limit. The watchdog's (worker_liveness.WATCHDOG_SECONDS) must stay above it (test_worker_liveness.py).
+BACKUP_TIMEOUT_SECONDS = 300
 
 # The schedule settings as the running scheduler last applied them; None until configure_scheduler() first runs.
 _applied_schedule: dict | None = None
@@ -110,6 +116,11 @@ def configure_scheduler():
             logger.error(f"Invalid cron for {job_id}: '{cron_expr}': {e} — job disabled until it is fixed")
 
     scheduler.remove_all_jobs()
+
+    # The worker's liveness tick, first and always: it is re-added on every reconfigure, so a reload never drops it.
+    # On the event loop on purpose (async): a fresh file proves the loop turns. A late tick still runs (5 min grace).
+    scheduler.add_job(worker_alive, IntervalTrigger(seconds=worker_liveness.TICK_SECONDS), id=WORKER_ALIVE_JOB_ID,
+                      replace_existing=True, max_instances=1, coalesce=True, misfire_grace_time=300)
 
     # Interval-based jobs (0 = disabled). The old pool's scheduled scrape (`run_all_scrapes`) is no longer scheduled
     # (job search PR 2, decided 2026-11-10): jobs come from a candidate's search (`job_postings`), and its scoring
@@ -217,6 +228,13 @@ def _count_summary(count: int, noun: str, plural: str = None) -> str:
 
 
 # ── Scheduled jobs ──────────────────────────────────────────────────────────
+# A job runs on the worker's one event loop: blocking work in it (a subprocess, a long ORM loop) goes on a thread
+# (`asyncio.to_thread`), or the loop stops ticking and the watchdog restarts the worker (backend/worker_liveness.py).
+async def worker_alive():
+    """The loop turned (production layer step 5): refresh the liveness file and tell the watchdog."""
+    worker_liveness.tick()
+
+
 async def run_all_scrapes():
     from backend.job_monitor import tracked_run, JobAlreadyRunningError
     try:
@@ -268,7 +286,6 @@ def _sync_connected_candidate_mailboxes():
 async def run_candidate_inbox_sync():
     """Periodic read-only import; classification belongs to the next PR."""
     from backend.job_monitor import tracked_run, JobAlreadyRunningError
-    import asyncio
     try:
         async with tracked_run("candidate_inbox_sync", "scheduler") as run:
             completed = await asyncio.to_thread(_sync_connected_candidate_mailboxes)
@@ -312,40 +329,70 @@ async def refresh_h1b_data():
         logger.warning(f"Scheduler skipped: {e}")
 
 
+def _auto_reject_stale() -> str | None:
+    """The auto-reject's database work, blocking (run on a thread): its run summary, or None when it is switched off."""
+    db = SessionLocal()
+    try:
+        setting = db.query(Setting).filter(Setting.key == "auto_reject_after_days").first()
+        days = int(setting.value) if setting and setting.value else 0
+        if days <= 0:
+            return None
+
+        from backend.models.db import Application, record_transition
+        cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+        keep_statuses = ["rejected", "offer"]
+        stale = db.query(Application).filter(
+            Application.candidate_id.is_(None),
+            ~Application.status.in_(keep_statuses),
+            Application.applied_at < cutoff,
+        ).all()
+
+        count = 0
+        for app in stale:
+            record_transition(app, "rejected", "scheduler")
+            count += 1
+
+        if count:
+            db.commit()
+            logger.info(f"Auto-rejected {count} applications (>{days} days)")
+        return f"{count} application{'' if count == 1 else 's'} auto-rejected (>{days}d silent)"
+    finally:
+        db.close()
+
+
 async def run_auto_reject():
     """Move old non-rejected/non-offer applications to rejected after X days."""
     from backend.job_monitor import tracked_run, JobAlreadyRunningError
     try:
         async with tracked_run("auto_reject", "scheduler") as run:
-            db = SessionLocal()
-            try:
-                setting = db.query(Setting).filter(Setting.key == "auto_reject_after_days").first()
-                days = int(setting.value) if setting and setting.value else 0
-                if days <= 0:
-                    return
-
-                from backend.models.db import Application, record_transition
-                cutoff = datetime.now(timezone.utc) - timedelta(days=days)
-                keep_statuses = ["rejected", "offer"]
-                stale = db.query(Application).filter(
-                    Application.candidate_id.is_(None),
-                    ~Application.status.in_(keep_statuses),
-                    Application.applied_at < cutoff,
-                ).all()
-
-                count = 0
-                for app in stale:
-                    record_transition(app, "rejected", "scheduler")
-                    count += 1
-
-                if count:
-                    db.commit()
-                    logger.info(f"Auto-rejected {count} applications (>{days} days)")
-                run.summary = f"{count} application{'' if count == 1 else 's'} auto-rejected (>{days}d silent)"
-            finally:
-                db.close()
+            summary = await asyncio.to_thread(_auto_reject_stale)
+            if summary is not None:
+                run.summary = summary
     except JobAlreadyRunningError as e:
         logger.warning(f"Scheduler skipped: {e}")
+
+
+def _delete_old_skipped_jobs() -> str | None:
+    """The job clean-up's database work, blocking (run on a thread): its run summary, or None when it is switched off."""
+    db = SessionLocal()
+    try:
+        setting = db.query(Setting).filter(Setting.key == "job_archive_after_days").first()
+        days = int(setting.value) if setting and setting.value else 0
+        if days <= 0:
+            return None
+
+        from backend.models.db import Job
+        cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+        old_jobs = db.query(Job).filter(Job.status == "skip", Job.discovered_at < cutoff).all()
+        count = len(old_jobs)
+        for j in old_jobs:
+            db.delete(j)
+        if count:
+            db.commit()
+            logger.info(f"Job cleanup: deleted {count} skipped jobs (>{days} days)")
+        return f"{count} skipped job{'' if count == 1 else 's'} deleted (>{days}d old)"
+    finally:
+        db.close()
 
 
 async def run_job_cleanup_auto():
@@ -353,25 +400,9 @@ async def run_job_cleanup_auto():
     from backend.job_monitor import tracked_run, JobAlreadyRunningError
     try:
         async with tracked_run("job_cleanup", "scheduler") as run:
-            db = SessionLocal()
-            try:
-                setting = db.query(Setting).filter(Setting.key == "job_archive_after_days").first()
-                days = int(setting.value) if setting and setting.value else 0
-                if days <= 0:
-                    return
-
-                from backend.models.db import Job
-                cutoff = datetime.now(timezone.utc) - timedelta(days=days)
-                old_jobs = db.query(Job).filter(Job.status == "skip", Job.discovered_at < cutoff).all()
-                count = len(old_jobs)
-                for j in old_jobs:
-                    db.delete(j)
-                if count:
-                    db.commit()
-                    logger.info(f"Job cleanup: deleted {count} skipped jobs (>{days} days)")
-                run.summary = f"{count} skipped job{'' if count == 1 else 's'} deleted (>{days}d old)"
-            finally:
-                db.close()
+            summary = await asyncio.to_thread(_delete_old_skipped_jobs)
+            if summary is not None:
+                run.summary = summary
     except JobAlreadyRunningError as e:
         logger.warning(f"Scheduler skipped: {e}")
 
@@ -435,11 +466,13 @@ async def run_db_backup():
             env = os.environ.copy()
             env["PGPASSWORD"] = parsed.password or ""
 
-            result = subprocess.run(
+            # On a thread: pg_dump runs for minutes, and the worker's loop must keep ticking (worker_liveness.py).
+            result = await asyncio.to_thread(
+                subprocess.run,
                 ["pg_dump", "-h", parsed.hostname, "-p", str(parsed.port or 5432),
                  "-U", parsed.username, "-d", parsed.path.lstrip("/"),
                  "-f", backup_file],
-                env=env, capture_output=True, text=True, timeout=300
+                env=env, capture_output=True, text=True, timeout=BACKUP_TIMEOUT_SECONDS
             )
 
             if result.returncode != 0:

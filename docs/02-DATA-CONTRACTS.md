@@ -608,7 +608,9 @@ obvious reading and marked **(approved 2026-10-16)** where it appears. Tell me i
 > (07 Q29, docs/04 §14.9).
 >
 > **Grounded in the backend** (JobNavigator, `backend/`), so the mapper has something to map:
-> `GET /health` (status + version, no DB), `scrape_log` (one row per search/company scrape:
+> `GET /health` (status only, no DB; it carried the version until production layer step 5 dropped it from the
+> public answer, 2026-11-27, so the API row's `version` below needs a Super Admin-only source when this is built),
+> `GET /ready` (the database answers at this code's schema), `scrape_log` (one row per search/company scrape:
 > `jobs_found`, `new_jobs`, `error`, `is_warning`, `source_breakdown`, `duration_seconds`, `ran_at`),
 > `job_runs` (scheduled jobs: `job_type`, `trigger`, `status`, times, `error`) and `llm_call_log`
 > (`purpose`, `provider`, `model`, input/output/cache tokens, `cost_usd` float, `duration_ms`,
@@ -2639,6 +2641,7 @@ Every error the backend makes is one RFC 9457 "Problem Details" body, `Content-T
 | `SEARCH_NOT_STARTED` | 503 | `api/routes_job_search.py:160` | backend |
 | `MAILBOX_BUSY` | 503 | `inbox/grant_locks.py:39,50` (a Google account's connect or clean-up holds its lock); `Retry-After: 5` | backend |
 | `DUPLICATE_RESUME` | 409 | `candidates/versions.py:467`; extensions `base_resume_id`, `hidden` | backend |
+| `NOT_READY` | 503 | `backend/health.py` `ready()` only (`GET /ready`: the database doesn't answer, or its schema isn't this code's); `Retry-After: 5`; the body never says why. A deployment's probe reads it, never the website | backend |
 | any default code | any | every other `HTTPException` | backend |
 | `NETWORK` | 0 | frontend only: `src/lib/api/http.ts:93`, no answer | frontend |
 | `SCHEMA_MISMATCH` | any | frontend only: `http.ts:104`, the body fails its Zod schema | frontend |

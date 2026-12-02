@@ -25,7 +25,9 @@ per-scraper throttles
    statement timeouts, AI call timeouts and retries.
 3. **The scheduler out of the API process,** so the API can run more than one worker.
 4. **Errors and logging:** structured logs with a request id, no secrets or personal data in logs, one error shape.
-5. **Health and readiness** endpoints for the deployment (agreed with Abdul).
+5. **Health and readiness** endpoints for the deployment: `GET /health` (the process answers), `GET /ready`
+   (the database at this code's schema), the worker's liveness file and watchdog (step 5 below; the
+   deployment's part is Abdul's).
 6. **Security headers and CORS** for production; server secrets come only from the environment, and BenchQ's own
    stored credentials (the AI key, candidate Gmail tokens) are encrypted with a key from the environment (step 6
    below). The JobNavigator leftover settings secrets (`linkedin_password`, `jobright_password`,
@@ -145,8 +147,8 @@ Python's `logging` sends every module's records up to one root logger. Each file
 - **A request id on every line:** `backend/request_log.py`, the outermost middleware. It keeps a safe incoming
   `X-Request-ID` (up to 64 letters, digits, `_`, `-`) or makes one, sends it back in the response, and writes one line
   per request: method, **route pattern** (never the raw path: invite links carry their token there), status, time
-  taken, and the user and firm ids (for a Super Admin in a support view, the firm it reads). `/health` is logged at
-  DEBUG. uvicorn's own access log is off (`--no-access-log` in `start.sh`).
+  taken, and the user and firm ids (for a Super Admin in a support view, the firm it reads). `/health` (and
+  `/ready`, step 5) is logged at DEBUG. uvicorn's own access log is off (`--no-access-log` in `start.sh`).
 - **A run id in background work:** lines from `launch_background()` and `tracked_run()` carry `run=` (the `job_runs`
   id). A run started from a request keeps that request's id too; a scheduled run has none.
 - **Masked in every line:** emails (first letter kept), phone numbers (10 to 15 digits; dates, times and addresses are
@@ -524,6 +526,125 @@ small fix of its own.
 
 **Left out, JobNavigator leftovers (for Abdul's clean-up):** the old single-account Gmail monitor's `GMAIL_CLIENT_ID`
 / `GMAIL_CLIENT_SECRET` / `GMAIL_REFRESH_TOKEN` and `TELEGRAM_BOT_TOKEN` are read but not checked.
+
+### Step 5, health and readiness (plan agreed 2026-11-27)
+
+**The problem** (at `d6e6504e`):
+- One endpoint for two questions. `GET /health` (`backend/main.py:323-331`) answered "the process runs" and nothing
+  more, so nothing could tell a copy that can serve from one whose database is down or on the wrong schema. It also
+  named the build on a public answer (`"service": "JobNavigator", "version": APP_VERSION`, `main.py:331`), and was a
+  sync route, so it waited for a free thread.
+- No health check anywhere: `docker-compose.yml` had none for `backend` or `worker`, `Dockerfile.backend` none either
+  (and its comment, `:56-57`, still said the scheduler lives in the API process).
+- A frozen worker looked alive: the process was there, nothing ran, and nothing restarted it.
+- Blocking work on the event loops: the scheduled backup ran `pg_dump` with a blocking `subprocess.run(...,
+  timeout=300)` inside an async job (`backend/scheduler.py:438`), so the worker's loop stood still for up to 5 minutes;
+  the API's manual backup did the same in the API (`main.py:718`), freezing every request. `run_auto_reject`
+  (`scheduler.py:315`) and `run_job_cleanup_auto` (`:351`) ran their ORM work inline in async jobs too.
+- The start-up schema check opened its engine with no connect timeout (`backend/db_schema.py:37`), and so did the
+  migration (`:52`), which the start scripts run first: an unreachable database hung the start for as long as the
+  operating system waited (about 2 minutes per connection attempt).
+
+**Decisions (Uzair 2026-11-27; doubter reviewed):**
+1. **`/ready` is unauthenticated,** as every probe is (Docker, Kubernetes, a load balancer don't sign in); its
+   protection is placement. PUBLIC in `backend/auth/access.py`, **not proxied** by the website (not under `/api`, not
+   in `next.config.ts`). A deliberate addition to Q38's public list: "health" covers liveness and readiness.
+2. **`/health` says only `{"status":"ok"}`:** no service name, no version. Async, no database. Still proxied by Next
+   (the outside uptime monitor polls it through `https://app.benchq.io/health`).
+3. **`/ready`'s body never says why** it isn't ready: 503 `NOT_READY`, "BenchQ isn't ready yet. Try again shortly.",
+   `Retry-After: 5`. The reason goes to the log.
+4. **Ready means:** the database answers `SELECT version_num FROM alembic_version`, and it is this code's head
+   revision, read from the migration files once at start (the lifespan), never per probe.
+5. **Bounded and cheap:** its own engine (`db_schema.probe_engine()`: no pool, 2 s to connect, 1 s per statement,
+   0.5 s per lock, and TCP keepalives with `tcp_user_timeout` 3 s, so a connection whose server went silent mid-query
+   is dropped in seconds instead of the operating system's 2 hours), never `SessionLocal` or the app's pool; its own one-thread executor, not `asyncio.to_thread`
+   (the default executor is shared with job search's scrapers and fills under load); 3 s at most; one probe at a time,
+   and its answer reused for 2 s. No shutdown flag: uvicorn stops accepting before the lifespan's shutdown runs, so a
+   flag could never be seen.
+6. **Website liveness:** a neutral `public/alive.txt` (frontend), so a check on the website doesn't depend on the
+   backend.
+7. **A frozen worker restarts itself:** a watchdog, not only a health check (Docker marks a container unhealthy but
+   restarts nothing).
+
+**What was built** (`feat/health-readiness`):
+- **`backend/health.py`,** an `APIRouter` included in `main.py` (the old `/health` is gone from `main.py`): `GET
+  /health` and `GET /ready` as above. `NOT_READY` is registered in `backend/problem.py` and in `docs/02` §12.1 (sent
+  only by `health.py`; the sweep's named-sender check holds it to its one text).
+- **The probe's log** (4a rules): one WARNING each time the reason changes (ready to not ready, or one reason to
+  another, e.g. `timeout` then `schema behind`), never one per probe; the reason is the error's type and SQLSTATE,
+  `timeout`, or `schema behind` / `schema ahead` with both revision ids; never `str(exc)` (psycopg2's connect errors
+  name the host and the user); one INFO on recovery; no traceback. `GET /ready` is in
+  `request_log.QUIET_ROUTES` (DEBUG), like `/health`.
+- **The start-up schema check** (`check_schema_at_head`, API and worker) uses the same probe engine, so it fails in
+  seconds on an unreachable or silent database. **The migration** (`upgrade_database`, run first by both start
+  scripts) gets a 5 s connect timeout only: its statements and the advisory lock (another process migrating) may wait
+  as long as they need.
+- **The worker's liveness** (`backend/worker_liveness.py`): the scheduler's `worker_alive` job (async, every 30 s,
+  one instance, coalesced, 5 min misfire grace) is added inside `configure_scheduler()`, so a reload's
+  `remove_all_jobs()` never drops it. It writes the time to `WORKER_ALIVE_FILE` (default `/tmp/benchq-worker-alive`)
+  atomically (a temporary file, then `os.replace`). A stale file must not fake health (the container keeps /tmp
+  across a restart): `start_worker.sh` deletes it before anything else (the config check and the migration run before
+  the worker), and `worker.start()` deletes it again at its own start (a direct run); it is written once the scheduler
+  runs, and `stop()` deletes it. In the tests every test has its own file (`conftest.py`), never the container's.
+- **`python -m backend.scripts.worker_alive --max-age 120`:** exit 0 and `fresh`, or 1 and `stale` / `missing`. No
+  database, no app: it imports the standard library and `worker_liveness.py` only (`backend/__init__.py` and
+  `backend/scripts/__init__.py` stay empty; a test checks both).
+- **The watchdog:** a thread in the worker; no tick for `WATCHDOG_SECONDS` (10 minutes) and it logs an ERROR and calls
+  `os._exit(1)`, so `restart: unless-stopped` restarts it (`start_worker.sh` `exec`s, so the worker is PID 1).
+- **Blocking work off the loops:** `pg_dump` runs on a thread in both backups (`asyncio.to_thread`, the same limit,
+  now `scheduler.BACKUP_TIMEOUT_SECONDS`); the auto-reject's and the job clean-up's database work moved into helpers
+  run on a thread. A test pins `WATCHDOG_SECONDS > BACKUP_TIMEOUT_SECONDS`.
+- **`docker-compose.yml` (dev):** `backend` checks `curl -fsS -m 4 http://127.0.0.1:8000/ready` (10 s, 5 s timeout, 3
+  retries, 120 s start period); `worker` checks `python -m backend.scripts.worker_alive --max-age 120` (30 s, 5 s, 3,
+  120 s). No `HEALTHCHECK` in the shared Dockerfile.
+- **Tests:** `backend/tests/test_health.py` (the bodies, the 503 shape for a refused database and a schema behind,
+  ahead or missing, bounded when the probe hangs, working with the default executor full, never the app's pool, 20
+  polls one probe, the 2 s reuse, a planted DSN and password in neither the body nor the log, one WARNING and one INFO
+  per change, the head read once, the probe engine's limits, the compose checks); `test_worker_liveness.py` (the tick
+  always scheduled, a reload included; the atomic write; the check's exit codes, in its own process too; its imports;
+  a stale file deleted first; the watchdog on a fake clock and as a thread; the backup and the clean-ups off the
+  loop). `test_access`, `isolation_cases`, `test_logging`, `test_security_headers` and `problem_support` cover
+  `/ready`; the route sweep runs it like every route.
+
+**What's Abdul's** (the production deployment, `deploy/aws-ec2`):
+- The production compose gets the same two health checks, plus the frontend's:
+  `node -e "fetch('http://127.0.0.1:3000/alive.txt').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"`. Next's
+  standalone server needs `HOSTNAME=0.0.0.0`, or it listens on the container's hostname only.
+- `depends_on: condition: service_healthy` in a chain: db, then backend, then frontend, then Caddy.
+- The backend's port never published to the internet (`127.0.0.1:` or not at all; `/ready` is public by design), and
+  the EC2 security group open on 80/443 and SSH only. Caddy proxies only to Next.
+- Deploy with `docker compose up -d --wait`, so a deploy fails when a copy never gets healthy.
+- `stop_grace_period` about 30 s for the backend (longer for the worker if a backup may be running), and optionally
+  uvicorn `--timeout-graceful-shutdown` just below it.
+- Caddy `lb_try_duration 30s` to ride out a restart; no active health checks with one upstream.
+- **The worker is never rolled out as two copies:** stop the old one, then start the new one.
+- An outside uptime monitor on `https://app.benchq.io/health` (GET; HEAD isn't served), alerting a person.
+- `BACKEND_URL` set at the frontend's build time (the rewrites are built in).
+- If API copies are ever scaled: Postgres `max_connections` against the pools (30 per copy, plus the worker's and the
+  probes' short connections).
+- Sign-off on `NOT_READY` and its text (`docs/02` §12.1).
+- **The frontend image must carry `public/`.** Next's standalone output doesn't copy it (`COPY public ./public` next
+  to the standalone server); without it `/alive.txt` is a 404, the frontend never turns healthy, and Caddy, last in
+  the `service_healthy` chain, never starts. Confirm the output mode first: `next.config.ts` has no
+  `output: "standalone"` today.
+
+**Known gaps:**
+- **No watchdog for the API's event loop.** A frozen API keeps its process; `/ready` times out and Docker marks it
+  unhealthy, but nothing restarts it. The outside `/health` monitor alerts a person.
+- **A crash-looping worker alerts nobody:** Docker restarts it each time. Later: the worker's freshness on the Super
+  Admin's system-health page (`/admin/system`).
+- **The API's manual auto-reject and clean-up** (`main.py` `trigger_auto_reject`, `trigger_job_cleanup`) still do
+  their ORM work on the API's loop: JobNavigator leftovers on legacy rows, for Abdul's clean-up track.
+- **The scheduled backup logs `pg_dump`'s stderr whole** on a failure (`scheduler.py` `run_db_backup`, listed in
+  `test_log_lint.py`'s `NOT_PERSONAL`): it can name the database host and user. Not personal data; a one-line change
+  later (log the exit code).
+- **A database outage alerts nobody.** The outside monitor polls `/health`, which doesn't touch the database, so it
+  stays green while `/ready` is 503. Suggested (Abdul): the uptime monitor or a host check on the server reads
+  `/ready` locally (`curl -fsS -m 4 http://127.0.0.1:8000/ready`) and alerts a person.
+- **Not for this PR (predates it):** a `pg_dump` cut at its timeout raises `TimeoutExpired`, and the manual backup's
+  run stores `str(e)` in `job_runs.error`.
+- **The HealthCheck contract's API `version`** (`docs/02` §3.2, approved, not built) was grounded in `/health`'s
+  version; when `/admin/system` is built it needs a Super Admin-only source.
 
 ## 2. Production testing (second)
 

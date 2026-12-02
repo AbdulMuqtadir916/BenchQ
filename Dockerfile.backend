@@ -53,6 +53,7 @@ ENV PYTHONUNBUFFERED=1
 
 EXPOSE 8000
 
-# Migrate first, then serve (backend/scripts/start.sh). Run exactly one worker: the scheduler lives
-# inside the API process (docs/integration/07-auth-and-tenancy.md, Q37).
+# Migrate first, then serve (backend/scripts/start.sh). The same image runs the scheduler's worker
+# (backend/scripts/start_worker.sh, exactly one copy). No HEALTHCHECK here: the API and the worker check
+# different things, so each service sets its own (docker-compose.yml: /ready, backend.scripts.worker_alive).
 CMD ["sh", "backend/scripts/start.sh"]

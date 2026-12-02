@@ -31,6 +31,25 @@ def test_a_200_has_the_set(anonymous_client):
     assert r.headers["cache-control"] == "no-store"
 
 
+def test_the_readiness_answers_have_the_set(anonymous_client, monkeypatch):
+    """GET /ready, ready (200) and not (503, made by backend/problem.py), production layer step 5."""
+    from backend import health
+    health.reset()
+    r = anonymous_client.get("/ready")
+    assert r.status_code == 200
+    assert_security_headers(r, "GET /ready 200")
+
+    def down():
+        raise ConnectionError("database down")
+
+    monkeypatch.setattr(health, "_versions", down)
+    health.reset()
+    r = anonymous_client.get("/ready")
+    health.reset()
+    assert r.status_code == 503
+    assert_security_headers(r, "GET /ready 503")
+
+
 @pytest.mark.parametrize("case", ["401", "403 origin", "404", "405", "413", "422"])
 def test_each_refusal_has_the_set(anonymous_client, case):
     send = {

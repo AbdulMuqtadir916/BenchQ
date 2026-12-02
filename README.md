@@ -24,7 +24,9 @@ candidate by onboarding one with a real résumé); every other module runs on mo
    *Done when* both files exist. AI-provider and Gmail keys are only for the features that call them.
 4. **Start the backend and database.** The first build takes several minutes.
    `docker compose up -d --build db backend`
-   *Done when* `curl http://localhost:8000/health` returns JSON with `"status":"ok"`.
+   *Done when* `curl http://localhost:8000/health` returns `{"status":"ok"}` and `curl http://localhost:8000/ready`
+   returns `{"status":"ready"}` (the database answers at this code's schema; `docker compose ps` shows the backend
+   `healthy`).
 5. **Load the demo accounts** (local only).
    `docker compose exec backend python -m backend.scripts.seed_demo`
    *Done when* it prints `Seeded: …`.

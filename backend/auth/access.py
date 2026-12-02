@@ -1,6 +1,7 @@
 """Who may call each endpoint (07 Q38): every route is classified here, and anything unclassified is refused.
 
-  PUBLIC     no session: sign-in, invite links, health, tracer links, the Telegram webhook (its own secret)
+  PUBLIC     no session: sign-in, invite links, health and readiness, tracer links, the Telegram webhook (its own
+             secret)
   SIGNED_IN  any signed-in account
   FIRM       a signed-in firm user whose firm is not SUSPENDED; and a Super Admin inside an open support view
              (07 §4), for GET only: every other method is 403, and so are the GETs in SUPPORT_VIEW_REFUSED.
@@ -42,7 +43,8 @@ P, S, F, A, D = Access.PUBLIC, Access.SIGNED_IN, Access.FIRM, Access.PLATFORM, A
 
 ROUTE_ACCESS: dict[str, Access] = {
     # ── Public ────────────────────────────────────────────────────────────────
-    "GET /health": P,
+    "GET /health": P,                              # liveness (docs/team/uzair.md, step 5)
+    "GET /ready": P,                               # readiness: a probe never authenticates; not proxied by the website
     "GET /": P,                                    # ?cv=<token> tracer links on the root
     "GET /cv/{token}": P,
     "POST /api/telegram/webhook": P,               # checks its own secret header

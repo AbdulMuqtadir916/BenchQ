@@ -69,7 +69,7 @@ The folder must be named `backend/`: the code imports itself as `backend.*`
 
 ```bash
 docker compose up -d --build db backend      # first build takes a few minutes (Playwright)
-curl http://localhost:8000/health             # {"status":"ok","service":"JobNavigator",...}
+curl http://localhost:8000/health             # {"status":"ok"}
 
 # backend tests (Postgres; since F1 -- see "Schema changes and the test database" in README.md)
 docker compose up -d db-test

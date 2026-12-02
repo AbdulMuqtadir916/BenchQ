@@ -48,6 +48,14 @@ def _email_switches_off(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _worker_alive_file(tmp_path, monkeypatch):
+    """The worker's liveness file (backend/worker_liveness.py) is a test's own: a test never writes or deletes the
+    container's real /tmp/benchq-worker-alive."""
+    monkeypatch.setenv("WORKER_ALIVE_FILE", str(tmp_path / "benchq-worker-alive"))
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _clean_auth_throttle():
     """The sign-in failure counter is process-global by design, so a test that posts wrong passwords
     would otherwise lock out the tests that follow it."""

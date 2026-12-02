@@ -27,10 +27,12 @@ def test_the_table_names_no_route_that_does_not_exist():
 
 
 def test_the_public_allowlist_is_exactly_the_agreed_one():
-    """Q38: sign-in, invite lookup/accept, health, tracer links, the Telegram webhook."""
+    """Q38: sign-in, invite lookup/accept, health, tracer links, the Telegram webhook. "Health" is liveness and
+    readiness: `GET /ready` was added deliberately in production layer step 5 (docs/team/uzair.md; a probe never
+    authenticates, and the website doesn't proxy it)."""
     public = sorted(k for k, v in ROUTE_ACCESS.items() if v is Access.PUBLIC)
     assert public == sorted([
-        "GET /health", "GET /", "GET /cv/{token}", "POST /api/telegram/webhook",
+        "GET /health", "GET /ready", "GET /", "GET /cv/{token}", "POST /api/telegram/webhook",
         "POST /api/auth/sign-in", "POST /api/auth/sign-out",
         "POST /api/auth/password-reset/request", "POST /api/auth/password-reset/complete",
         "GET /api/invites/{token}", "POST /api/invites/{token}/accept",
@@ -90,7 +92,7 @@ def test_the_old_api_key_opens_nothing(anonymous_client):
     assert anonymous_client.post("/api/auth/verify", json={"api_key": ""}).status_code == 404
 
 
-@pytest.mark.parametrize("path", ["/health", "/cv/zzzzzzzz"])
+@pytest.mark.parametrize("path", ["/health", "/ready", "/cv/zzzzzzzz"])
 def test_public_routes_need_no_session(anonymous_client, path):
     assert anonymous_client.get(path).status_code in (200, 404)
     assert anonymous_client.get(path).status_code != 401

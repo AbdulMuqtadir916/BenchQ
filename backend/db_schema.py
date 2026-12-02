@@ -1,7 +1,8 @@
 """Schema management: the only way the database schema changes is an Alembic revision.
 
 `upgrade_database()` is called once, before the API process starts (backend/scripts/db_upgrade.py).
-`check_schema_at_head()` is called by the API's lifespan and refuses to start on any other schema.
+`check_schema_at_head()` is called by the API's lifespan and the worker's start, and refuses to start on any other
+schema. `probe_engine()` is the short-timeout engine it and the readiness probe (backend/health.py) read it with.
 """
 from pathlib import Path
 
@@ -23,8 +24,47 @@ def _config() -> Config:
     return Config(str(_ALEMBIC_INI))
 
 
+# The probe engine's limits (production layer step 5, docs/team/uzair.md). What each bounds:
+# - connect_timeout: opening a connection to an unreachable database (no answer to the SYN) fails in 2 s;
+# - statement_timeout, lock_timeout: Postgres cancels a slow query after 1 s, a lock wait after 0.5 s;
+# - TCP keepalives and tcp_user_timeout: a connection whose server went silent mid-query (a restart or dropped
+#   packets with no reset) is dropped after about 3-4 s, instead of the operating system's 2-hour keepalive. Without
+#   them a stalled probe would hold the probe's one thread, so /ready stayed 503 after the database came back and
+#   uvicorn's shutdown waited on that thread.
+# So a probe's thread is freed within seconds in every case found; the request itself is cut at 3 s (backend/health.py).
+PROBE_CONNECT_TIMEOUT_SECONDS = 2
+PROBE_STATEMENT_TIMEOUT_MS = 1000
+PROBE_LOCK_TIMEOUT_MS = 500
+PROBE_KEEPALIVES = {"keepalives": 1, "keepalives_idle": 2, "keepalives_interval": 1, "keepalives_count": 2,
+                    "tcp_user_timeout": 3000}
+# The migration's connection: only a connect timeout. A migration's statements and the advisory lock (another
+# process migrating) may wait as long as they need.
+UPGRADE_CONNECT_TIMEOUT_SECONDS = 5
+
+
+def probe_engine():
+    """An engine for one short schema read: no pool (each use opens and closes its own connection, never the app's
+    pool), bound values kept out of error text, and the limits above. DATABASE_URL unset builds on a `.invalid` host,
+    as backend/models/db.py does; the start-up check refuses to start first."""
+    return create_engine(
+        DATABASE_URL or "postgresql://database-url-unset.invalid/unset",
+        poolclass=pool.NullPool,
+        hide_parameters=True,
+        connect_args={
+            "connect_timeout": PROBE_CONNECT_TIMEOUT_SECONDS,
+            "options": f"-c statement_timeout={PROBE_STATEMENT_TIMEOUT_MS} -c lock_timeout={PROBE_LOCK_TIMEOUT_MS}",
+            **PROBE_KEEPALIVES,
+        },
+    )
+
+
 def head_revision() -> str:
     return ScriptDirectory.from_config(_config()).get_current_head()
+
+
+def known_revisions() -> frozenset[str]:
+    """Every revision this code has: a database at one of them that isn't the head is behind; at any other, ahead."""
+    return frozenset(rev.revision for rev in ScriptDirectory.from_config(_config()).walk_revisions())
 
 
 def current_revision(engine) -> str | None:
@@ -33,8 +73,9 @@ def current_revision(engine) -> str | None:
 
 
 def check_schema_at_head() -> None:
-    """Fail fast, with the fix in the message, when the database is not at the newest revision."""
-    engine = create_engine(DATABASE_URL, poolclass=pool.NullPool)
+    """Fail fast, with the fix in the message, when the database is not at the newest revision. The probe engine's
+    limits (above) mean an unreachable or silent database stops the start in seconds instead of hanging it."""
+    engine = probe_engine()
     try:
         current = current_revision(engine)
     finally:
@@ -48,8 +89,10 @@ def check_schema_at_head() -> None:
 
 
 def upgrade_database() -> None:
-    """Bring the database to head. A database with tables but no Alembic history is refused, with the fix."""
-    engine = create_engine(DATABASE_URL, poolclass=pool.NullPool)
+    """Bring the database to head. A database with tables but no Alembic history is refused, with the fix. It runs
+    first in the start scripts, so its connect timeout is what stops an unreachable database hanging the start."""
+    engine = create_engine(DATABASE_URL, poolclass=pool.NullPool,
+                           connect_args={"connect_timeout": UPGRADE_CONNECT_TIMEOUT_SECONDS})
     try:
         with engine.connect() as lock_conn:
             lock_conn.execute(text("SELECT pg_advisory_lock(:k)"), {"k": _ADVISORY_LOCK_KEY})
