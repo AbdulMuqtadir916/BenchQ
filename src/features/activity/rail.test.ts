@@ -119,6 +119,16 @@ describe("the actor list", () => {
     expect(labels(mira, team, ["USER", "AGENT"])).toEqual(["All actors", "Mira Rao", "Bea Rao", "Ben Rao", "AI agent"]);
   });
 
+  it("offers Extension last, where the backend lists it (decided 2026-12-01)", () => {
+    const team = [people[2], people[4], people[5]];
+    expect(labels(mira, team, ["USER", "AGENT", "EXTENSION"]).at(-1)).toBe("Extension");
+    expect(labels(owner, [], ["USER", "SYSTEM", "AGENT", "PLATFORM_ADMIN", "EXTENSION"]).slice(-3)).toEqual(["AI agent", "System", "Extension"]);
+  });
+
+  it("gives a BDE Extension too, for what they did in the extension", () => {
+    expect(labels(bea, [people[4]], ["EXTENSION"])).toEqual(["All actors", "Bea Rao", "AI agent", "Extension"]);
+  });
+
   it("gives a BDE their own name and the AI agent", () => {
     expect(labels(bea, [people[4]], [])).toEqual(["All actors", "Bea Rao", "AI agent"]);
   });

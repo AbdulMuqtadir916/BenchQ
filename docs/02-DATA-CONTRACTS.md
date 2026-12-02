@@ -2116,6 +2116,10 @@ unchanged in this PR; their live DTO integration and display changes belong to l
   `{id, message_id, revision, reason}` for each pending persisted review.
 - `GET /api/applications` accepts `candidate_id` and `tracked_only`. Candidate visibility applies to list, detail,
   edits, interviews and preparation; legacy rows are visible to firm-wide readers only.
+- It also accepts `stuck_days` (1 to 3650; Activity log PR 9, 2026-12-01): only the applications in one status for that
+  many full days or more, counted from the last status change when it led to the status they have now, else from
+  `applied_at`. Saved, Offer and Move on never count (`backend/applications/stuck.py`). The website counts the same way
+  from the same history (`src/lib/derive/stuck.ts`), for the dashboards' "Needs attention" and the list's `?stuck=`.
 - `PATCH /api/applications/{id}/candidate-status` accepts
   `{status, expected_revision, command_id?, note?, form_data?, resume_id?}`. A changed revision returns 409. A matching
   command replay creates no duplicate event. Reusing a command ID with different content or actor returns 409.
@@ -2381,6 +2385,10 @@ export const LedgerEntrySchema = z.object({
   attemptCount: z.number().int().optional(),            // tries one failed sign-in row stands for (same IP, 10 s)
   firmName: z.string().nullable().optional(),           // on the Super Admin's log
 });
+// Activity log PR 9 (2026-12-01; for Abdul's sign-off). No new field: an entry sent from the Chrome extension (it says
+// so in the `X-BenchQ-Client: extension` request header) keeps its actor and type, and its actorName carries it:
+// "Adnan Shaikh (Extension)" (USER), "AI agent (Adnan Shaikh, Extension)" (AGENT). A tailored résumé's entry is the
+// AI agent's for the person who asked: "AI agent (Name)", or "AI agent (Name, Extension)" when started there.
 
 // The Activity screen's side lists (GET /api/firms/{id}/ledger/people, /ledger/candidates, /ledger/days). Counts are
 // derived on the server from the rows the reader may see (07 Q52, Q65), never stored.
@@ -2394,7 +2402,9 @@ export const LedgerPersonSchema = z.object({
 });
 
 export const LedgerPeopleSchema = z.object({
-  actorTypes: z.array(z.enum(['USER', 'SYSTEM', 'AGENT', 'PLATFORM_ADMIN'])),  // what this reader may filter by
+  // What this reader may filter by. 'EXTENSION' (PR 9) is a filter only: `actor_type=EXTENSION` lists the entries whose
+  // actorName ends "(Extension)" or ", Extension)", whoever sent them.
+  actorTypes: z.array(z.enum(['USER', 'SYSTEM', 'AGENT', 'PLATFORM_ADMIN', 'EXTENSION'])),
   total: z.number().int(),        // rows in the view, whoever is picked
   matching: z.number().int(),     // rows on show, with the person or team picked
   people: z.array(LedgerPersonSchema),
@@ -2403,7 +2413,10 @@ export const LedgerPeopleSchema = z.object({
 
 export const LedgerCandidateSchema = z.object({ id: z.string(), name: z.string() });
 // GET …/ledger/candidates: the candidates with a row the reader could read by picking them (07 Q52, Q65).
-// GET …/ledger/days: the firm-time-zone days ('YYYY-MM-DD') with rows in the view, for the calendar.
+// GET …/ledger/days: the days ('YYYY-MM-DD') with rows in the view, for the calendar.
+// Every read takes `tz` (PR 9): 'ist', the default, or 'firm' (the firm's primary_timezone). It sets where each day
+// starts and ends for from_date, to_date, /days and "Today"; the people response's `timezone` names the zone used. The
+// Super Admin's reads take it too, and use IST whatever it says unless one firm is on show.
 
 /** Merged activity stream for a candidate. */
 export const TimelineEventSchema = z.object({

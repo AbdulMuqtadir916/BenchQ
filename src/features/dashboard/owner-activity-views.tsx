@@ -15,6 +15,7 @@ import { CandidateProgressCard, PaceRing, StageCounts } from "./activity/activit
 import { AttentionChips, BenchAgingCard, FunnelCard, plural, RankedBars, SpeedStrip } from "./activity/activity-firm-cards";
 import { averageDaysToOffer, benchHealth, type BenchHealth, candidateProgress, compareActivity, needsAttention, ratios, roleDemand, sourceEffectiveness, stageSpeeds } from "./activity/activity-insights";
 import { useListLinks, type ListLinks } from "./activity/activity-links";
+import { PeriodBox } from "./activity/period-box";
 import { DemandCard, SourceCard, type JobsState } from "./activity/activity-market-cards";
 import { bdeRows, bdeStageRows, countActivity, eventBins, managerRows, paceOf, periodLabel, stackedByBde, submittedIn, type Period, type Window } from "./activity/activity-numbers";
 import { BdeTable } from "./activity/activity-tables";
@@ -25,9 +26,11 @@ interface ViewProps {
   candidates: Candidate[];
   applications: Application[];
   period: Period;
+  onPeriod: (period: Period) => void;
   window: Window;
   now: Date;
 }
+
 
 /** Open jobs feed demand and sources; they load on their own, so their state travels with them. */
 export interface JobsData extends JobsState {
@@ -35,7 +38,7 @@ export interface JobsData extends JobsState {
 }
 
 /** Applications, interviews and offers in the period, each against the period before, with its shape. */
-function ActivityTiles({ applications, period, window, links, first }: Omit<ViewProps, "candidates" | "now"> & { links: ListLinks; first?: ReactNode }) {
+function ActivityTiles({ applications, period, window, links, first }: Omit<ViewProps, "candidates" | "now" | "onPeriod"> & { links: ListLinks; first?: ReactNode }) {
   const counts = countActivity(applications, window);
   const change = compareActivity(applications, window);
   const versus = `vs the ${periodLabel(period)} before`;
@@ -75,8 +78,8 @@ function PersonHeader({ user, detail }: { user: User; detail: string }) {
 const busiestFirst = <T extends { name: string; counts: { applications: number } }>(rows: T[]) =>
   [...rows].sort((a, b) => b.counts.applications - a.counts.applications || a.name.localeCompare(b.name));
 
-export function FirmView({ managers, users, candidates, applications, period, window, now, jobs, onSelectManager, onSelectBde }: ViewProps & {
-  managers: User[]; users: User[]; jobs: JobsData; onSelectManager: (managerId: string) => void; onSelectBde: (bdeId: string) => void;
+export function FirmView({ managers, users, candidates, applications, period, onPeriod, window, now, jobs, hasStuck, onSelectManager, onSelectBde }: ViewProps & {
+  managers: User[]; users: User[]; jobs: JobsData; hasStuck: boolean; onSelectManager: (managerId: string) => void; onSelectBde: (bdeId: string) => void;
 }) {
   const links = useListLinks({});
   const health = benchHealth(candidates, applications, now);
@@ -84,21 +87,23 @@ export function FirmView({ managers, users, candidates, applications, period, wi
     .map((row) => ({ id: row.id, name: row.name, value: row.counts.applications, detail: `${plural(row.bdes, "BDE")} · ${plural(row.candidates, "candidate")}` }));
   const bdes = busiestFirst(bdeRows(users.filter(isBde), candidates, applications, window));
   return <>
-    <AttentionChips items={needsAttention(users, candidates, applications, window, health)} links={links} onOpenBde={onSelectBde} />
-    <ActivityTiles applications={applications} period={period} window={window} links={links} first={<BenchTile health={health} links={links} />} />
-    <div className="grid gap-6 lg:grid-cols-2 [&>*]:min-w-0">
-      <FunnelCard applications={submittedIn(applications, window)} ratios={ratios(applications, window)} period={period} links={links} />
-      <RankedBars title="Managers" hint="Applications their teams submitted this period. Open a manager to see their team." rows={managerBars} onSelect={onSelectManager} />
-    </div>
+    <PeriodBox period={period} onChange={onPeriod}
+      lead={<AttentionChips items={needsAttention(users, candidates, applications, window, health)} links={links} onOpenBde={onSelectBde} emptyText={hasStuck ? null : undefined} />}>
+      <ActivityTiles applications={applications} period={period} window={window} links={links} first={<BenchTile health={health} links={links} />} />
+      <div className="grid gap-6 lg:grid-cols-2 [&>*]:min-w-0">
+        <FunnelCard applications={submittedIn(applications, window)} ratios={ratios(applications, window)} period={period} links={links} />
+        <RankedBars title="Managers" hint="Applications their teams submitted this period. Open a manager to see their team." rows={managerBars} onSelect={onSelectManager} />
+      </div>
+      <SpeedStrip speeds={stageSpeeds(applications, window)} daysToOffer={averageDaysToOffer(applications, window)} />
+      <SourceCard rows={sourceEffectiveness(applications, jobs.jobs, window)} jobs={jobs} />
+      <TableCard title="Every BDE" hint={`Busiest first, across the firm. Workload is candidates being worked. Open a BDE to see their candidates.`}>
+        <BdeTable rows={bdes} onOpen={(row) => onSelectBde(row.id)} />
+      </TableCard>
+    </PeriodBox>
     <div className="grid gap-6 lg:grid-cols-2 [&>*]:min-w-0">
       <BenchAgingCard health={health} links={links} />
       <DemandCard rows={roleDemand(jobs.jobs, candidates)} jobs={jobs} links={links} />
     </div>
-    <SpeedStrip speeds={stageSpeeds(applications, window)} daysToOffer={averageDaysToOffer(applications, window)} />
-    <SourceCard rows={sourceEffectiveness(applications, jobs.jobs, window)} jobs={jobs} />
-    <TableCard title="Every BDE" hint={`Busiest first, across the firm. Workload is candidates being worked. Open a BDE to see their candidates.`}>
-      <BdeTable rows={bdes} onOpen={(row) => onSelectBde(row.id)} />
-    </TableCard>
   </>;
 }
 
@@ -111,8 +116,8 @@ function TableCard({ title, hint, children }: { title: string; hint: string; chi
   );
 }
 
-export function ManagerView({ user, bdes, candidates, applications, period, window, now, jobs, canAssign, onSelectBde }: ViewProps & {
-  user: User; bdes: User[]; jobs: JobsData; canAssign: boolean; onSelectBde: (bdeId: string) => void;
+export function ManagerView({ user, bdes, candidates, applications, period, onPeriod, window, now, jobs, canAssign, hasStuck, onSelectBde }: ViewProps & {
+  user: User; bdes: User[]; jobs: JobsData; canAssign: boolean; hasStuck: boolean; onSelectBde: (bdeId: string) => void;
 }) {
   const links = useListLinks({ manager: user.id });
   const health = benchHealth(candidates, applications, now);
@@ -120,42 +125,42 @@ export function ManagerView({ user, bdes, candidates, applications, period, wind
   const ordered = [...bdes].sort((a, b) => a.name.localeCompare(b.name));
   return <>
     <PersonHeader user={user} detail={`Manager · ${plural(bdes.length, "BDE")} · ${plural(candidates.length, "candidate")}`} />
-    <AttentionChips items={needsAttention([user, ...bdes], candidates, applications, window, health)} links={links} onOpenBde={onSelectBde} />
-    <ActivityTiles applications={applications} period={period} window={window} links={links} first={<BenchTile health={health} links={links} />} />
-    <div className="grid gap-6 lg:grid-cols-2 [&>*]:min-w-0">
+    <PeriodBox period={period} onChange={onPeriod}
+      lead={<AttentionChips items={needsAttention([user, ...bdes], candidates, applications, window, health)} links={links} onOpenBde={onSelectBde} emptyText={hasStuck ? null : undefined} />}>
+      <ActivityTiles applications={applications} period={period} window={window} links={links} first={<BenchTile health={health} links={links} />} />
       <StackedTrendCard bdes={ordered} bins={stackedByBde(ordered, candidates, applications, window)} onSelectBde={onSelectBde} />
-      <QueueCard waiting={candidates.filter(isWaitingForBde)} now={now} links={links} canAssign={canAssign} />
-    </div>
-    <section aria-label="BDEs" className="space-y-3">
-      <h2 className="text-h3 text-[var(--color-text)]">BDEs <span className="text-caption text-[var(--color-text-3)]">busiest first · workload is candidates being worked</span></h2>
+      <section aria-label="BDEs" className="space-y-3">
+        <h2 className="text-h3 text-[var(--color-text)]">BDEs <span className="text-caption text-[var(--color-text-3)]">busiest first · workload is candidates being worked</span></h2>
+        <div className="grid gap-6 lg:grid-cols-2 [&>*]:min-w-0">
+          <BdeCards rows={rows} onSelectBde={onSelectBde} columns="sm:grid-cols-2" />
+          <BdeStageBars rows={bdeStageRows(bdes, candidates, applications, window).sort((a, b) => b.applied - a.applied || a.name.localeCompare(b.name))} onSelectBde={onSelectBde} />
+        </div>
+      </section>
       <div className="grid gap-6 lg:grid-cols-2 [&>*]:min-w-0">
-        <BdeCards rows={rows} onSelectBde={onSelectBde} columns="sm:grid-cols-2" />
-        <BdeStageBars rows={bdeStageRows(bdes, candidates, applications, window).sort((a, b) => b.applied - a.applied || a.name.localeCompare(b.name))} onSelectBde={onSelectBde} />
+        <FunnelCard applications={submittedIn(applications, window)} ratios={ratios(applications, window)} period={period} links={links} />
+        <SpeedStrip speeds={stageSpeeds(applications, window)} daysToOffer={averageDaysToOffer(applications, window)} />
       </div>
-    </section>
+      <SourceCard rows={sourceEffectiveness(applications, jobs.jobs, window)} jobs={jobs} />
+    </PeriodBox>
     <div className="grid gap-6 lg:grid-cols-2 [&>*]:min-w-0">
-      <FunnelCard applications={submittedIn(applications, window)} ratios={ratios(applications, window)} period={period} links={links} />
+      <QueueCard waiting={candidates.filter(isWaitingForBde)} now={now} links={links} canAssign={canAssign} />
       <BenchAgingCard health={health} links={links} />
     </div>
-    <div className="grid gap-6 lg:grid-cols-2 [&>*]:min-w-0">
-      <SpeedStrip speeds={stageSpeeds(applications, window)} daysToOffer={averageDaysToOffer(applications, window)} />
-      <DemandCard rows={roleDemand(jobs.jobs, candidates)} jobs={jobs} links={links} />
-    </div>
-    <SourceCard rows={sourceEffectiveness(applications, jobs.jobs, window)} jobs={jobs} />
+    <DemandCard rows={roleDemand(jobs.jobs, candidates)} jobs={jobs} links={links} />
   </>;
 }
 
-export function BdeView({ user, manager, candidates, applications, period, window, now }: ViewProps & { user: User; manager: User }) {
+export function BdeView({ user, manager, candidates, applications, period, onPeriod, window, now }: ViewProps & { user: User; manager: User }) {
   const links = useListLinks({ manager: manager.id, bde: user.id });
   const working = candidates.filter(isWorkingCandidate).length;
   return <>
     <PersonHeader user={user} detail={`BDE · reports to ${manager.name} · ${plural(candidates.length, "candidate")}, ${working} being worked`} />
-    <ActivityTiles applications={applications} period={period} window={window} links={links} first={<PaceRing pace={paceOf(applications, now)} links={links} />} />
+    <PeriodBox period={period} onChange={onPeriod}>
+      <ActivityTiles applications={applications} period={period} window={window} links={links} first={<PaceRing pace={paceOf(applications, now)} links={links} />} />
+      <FunnelCard applications={submittedIn(applications, window)} ratios={ratios(applications, window)} period={period} links={links} />
+    </PeriodBox>
     <StageCounts applications={applications} links={links} />
     <CandidateProgressCard rows={candidateProgress(candidates, applications, now)} links={links} />
-    <div className="grid gap-6 lg:grid-cols-2 [&>*]:min-w-0">
-      <FunnelCard applications={submittedIn(applications, window)} ratios={ratios(applications, window)} period={period} links={links} />
-      <BenchAgingCard health={benchHealth(candidates, applications, now)} links={links} />
-    </div>
+    <BenchAgingCard health={benchHealth(candidates, applications, now)} links={links} />
   </>;
 }

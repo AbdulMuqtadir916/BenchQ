@@ -26,7 +26,10 @@ export const ActivityParamsSchema = z.object({
   team: id.optional().catch(undefined),
   person: id.optional().catch(undefined),
   candidate: id.optional().catch(undefined),
-  type: z.enum(["AGENT", "SYSTEM"]).optional().catch(undefined),
+  /** An actor kind: the AI agent, the system, or everything sent from the Chrome extension (2026-12-01). */
+  type: z.enum(["AGENT", "SYSTEM", "EXTENSION"]).optional().catch(undefined),
+  /** The time zone the log reads in (time-zone.tsx); absent means the reader's remembered choice, else IST. */
+  tz: z.enum(["ist", "firm"]).optional().catch(undefined),
   from: day.optional().catch(undefined),
   to: day.optional().catch(undefined),
   q: z.string().min(1).max(100).optional().catch(undefined),

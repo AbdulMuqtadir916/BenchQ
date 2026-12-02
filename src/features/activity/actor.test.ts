@@ -7,6 +7,16 @@ describe("actorDisplay", () => {
       .toEqual({ name: "Priya Nair", role: "Manager", hasTag: false });
   });
 
+  it("shows a person acting in the extension with (Extension) after their name, as the backend wrote it", () => {
+    expect(actorDisplay({ actorType: "USER", actorName: "Adnan Shaikh (Extension)", actorRole: "BDE", onBehalfOfName: null }))
+      .toEqual({ name: "Adnan Shaikh (Extension)", role: "BDE", hasTag: false });
+  });
+
+  it("shows an AI agent started in the extension as its person, (Extension), tagged", () => {
+    expect(actorDisplay({ actorType: "AGENT", actorName: "AI agent (Adnan Shaikh, Extension)", actorRole: "BDE", onBehalfOfName: "Adnan Shaikh" }))
+      .toEqual({ name: "Adnan Shaikh (Extension)", role: "BDE", hasTag: true });
+  });
+
   it("shows an AI agent as the person it worked for, tagged", () => {
     expect(actorDisplay({ actorType: "AGENT", actorName: "AI agent (Zoya Khan)", actorRole: "BDE", onBehalfOfName: "Zoya Khan" }))
       .toEqual({ name: "Zoya Khan", role: "BDE", hasTag: true });
