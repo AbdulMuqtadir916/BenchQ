@@ -54,10 +54,10 @@ async def tailor(base: dict, jd_text: str, title_of_the_job: str = "", *, setup:
     # out as a code and comes back in the draft before the code checks run (Zuhair 2026-12-01).
     masked = pii.Masked()
     head = base.get("header") if isinstance(base.get("header"), dict) else {}
+    candidate = head.get("name")
     # Both are data: the résumé between <<<RESUME>>> markers as the posting is between its own (the system prompt says so).
-    resume = fence(with_the_skills_list_labelled(masked.mask(cb._resume_as_numbered_text(base), name=head.get("name"))),
+    resume = fence(with_the_skills_list_labelled(masked.mask(cb._resume_as_numbered_text(base), name=candidate)),
                    "RESUME", note=False)
-    note = f"\n\n{pii.NOTE}" if masked.values else ""      # after the masking: it says what the codes are
     posting = fence(jd_text, "JOB POSTING")
     steps, seconds, usage = {}, {}, {}
 
@@ -65,30 +65,41 @@ async def tailor(base: dict, jd_text: str, title_of_the_job: str = "", *, setup:
         if on_step is not None:
             await on_step(name)
         started = time.monotonic()
+        note = f"\n\n{pii.NOTE}" if masked.values else ""      # after the masking: it says what the codes are
         reply, response = await _ask(setup, prompt, setup.prompts[system_name] + note, name, firm_id)
         seconds[name] = round(time.monotonic() - started, 1)
         usage[name] = response.get("usage")
         steps[name] = reply
         return reply
 
+    # What goes into a prompt is masked as it goes in, with the résumé's codes: review and verify read the draft
+    # through `cv_as_text`, which writes each role's title and employer from the résumé ("Asha Verma Consulting" went
+    # out whole; Abdul's review, 2026-12-02), and a value added to a prompt later is masked unless it is listed here.
+    # Not the instructions: masking them would turn the word "candidate" into a code for a candidate of that name.
+    not_the_candidates = {"{writing_style}", "{cv_rules}", "{posting}"}
+
+    def filled(template: str, values: dict) -> str:
+        return _filled(template, {key: value if key in not_the_candidates else masked.mask(value, name=candidate)
+                                  for key, value in values.items()})
+
     text = setup.prompts
     fill = {"{resume}": resume, "{posting}": posting, "{writing_style}": text["writing_style"],
             "{cv_rules}": text["cv_rules"]}
-    analysis = await step("analyse", _filled(text["analyse"], fill))
+    analysis = await step("analyse", filled(text["analyse"], fill))
     fill["{analysis}"] = json.dumps(analysis, ensure_ascii=False)
-    draft = await step("draft", _filled(text["draft"], fill))
+    draft = await step("draft", filled(text["draft"], fill))
 
-    review = await step("review", _filled(text["review"], {**fill, "{draft}": cv_as_text(draft, base)}),
+    review = await step("review", filled(text["review"], {**fill, "{draft}": cv_as_text(draft, base)}),
                         "review_system")
     draft, applied, review_missed = with_the_edits(draft, review.get("edits"), resume)
     part_b = {key: review.get(key) for key in ("missed_requirements", "reframing", "tone_and_style")}
     # Revise rewrites the whole CV (back from edits 2026-11-29: edits can't move a bullet, so reordering left repeats).
-    revised = await step("revise", _filled(text["revise"], {**fill, "{draft}": json.dumps(draft, ensure_ascii=False),
-                                                            "{part_b}": json.dumps(part_b, ensure_ascii=False)}))
+    revised = await step("revise", filled(text["revise"], {**fill, "{draft}": json.dumps(draft, ensure_ascii=False),
+                                                           "{part_b}": json.dumps(part_b, ensure_ascii=False)}))
     draft = _kept_where_missing(revised, draft)
 
-    verification = await step("verify", _filled(text["verify"],
-                                                {**fill, "{draft}": cv_as_text(draft, base, with_counts=True)}))
+    verification = await step("verify", filled(text["verify"],
+                                               {**fill, "{draft}": cv_as_text(draft, base, with_counts=True)}))
     draft, verified, verify_missed = with_the_edits(draft, verification.get("edits"), resume)
     # The steps are done: the codes go back to what they stood for, before the checks compare the draft with the résumé.
     draft, analysis = masked.unmask(draft), masked.unmask(analysis)

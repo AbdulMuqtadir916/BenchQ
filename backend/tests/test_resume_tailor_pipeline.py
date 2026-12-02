@@ -436,3 +436,26 @@ def test_no_contact_detail_appears_in_any_tailoring_prompt(monkeypatch):
     first = seen[0]["prompt"]
     assert "Contact line: Austin, TX | H-1B" in first and "Name:" not in first
     assert "Published the SDK at github.com/ashav0/sdk." in copy["experience"][0]["bullets"]
+
+
+def test_review_and_verify_get_the_masked_employer_and_links_too(monkeypatch):
+    """Abdul's review (2026-12-02): review and verify read the draft through `cv_as_text`, which writes each role's
+    employer from the résumé, so "Asha Verma Consulting" went out whole in those two steps. Every prompt is masked as
+    it leaves now; the copy prints the employer and the bare portfolio link as written."""
+    seen = []
+    first_role = {**BASE["experience"][0], "company": "Asha Verma Consulting",
+                  "bullets": BASE["experience"][0]["bullets"] + ["Shipped the demos at ashaverma.dev/projects."]}
+    base = {**PRIVATE_BASE, "experience": [first_role, BASE["experience"][1]]}
+    with_link = {**DRAFT, "experience": [{"role_number": 1, "bullets": [
+        "Built REST APIs with Python on AWS for 40 internal teams.", "Shipped the demos at [LINK_1]."]},
+        DRAFT["experience"][1]]}
+    _replies_from(monkeypatch, [ANALYSIS, with_link, REVIEW, with_link, VERIFY], seen)
+    copy = _run(base)
+    assert len(seen) == 5
+    for call in seen:
+        sent = (call["prompt"] + call["system"]).lower()
+        leaked = [value for value in PRIVATE + ("ashaverma.dev",) if value in sent]
+        assert not leaked, (_name(call), leaked)
+    assert "[NAME] Consulting" in seen[2]["prompt"] and "[NAME] Consulting" in seen[4]["prompt"]
+    assert copy["experience"][0]["company"] == "Asha Verma Consulting"
+    assert "Shipped the demos at ashaverma.dev/projects." in copy["experience"][0]["bullets"]

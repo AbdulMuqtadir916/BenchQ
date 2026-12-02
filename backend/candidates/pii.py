@@ -8,6 +8,11 @@ wherever the model wrote its code. Nothing is stored: the codes live only for on
 - **Emails, links and phone numbers** are found by their shape. Phones as `backend.phone_numbers` finds them (the
   assistant's finder too): 10 to 15 digits, alone or in parts ("+1 (469) 555-0182", "+91 98765 43210"), however two
   are joined, with digits beside them that could be part of one; a date beside one is left alone.
+- **Links without "https://" or "www."** are masked when they can't be a tool's name: a lowercase address with a path
+  ("ashaverma.dev/projects"; "ASP.NET/MVC" stays), one after a label ("Portfolio: ashaverma.dev"), or one holding the
+  candidate's name ("asha-verma.dev"). "Socket.IO" or "Node.js" alone stays (Abdul's review, 2026-12-02).
+- **Two links differ** when anything after the site differs, capitals included: only the site part is read without
+  them ("HTTPS://Example.test/Portfolio" and "https://example.test/Portfolio" are one link, ".../portfolio" another).
 - **The name** is masked when it is known (a later upload, a tailoring) or when the text's first line reads as a name
   (a first upload: "Adnan Khan", "ADNAN KHAN | Java Developer", "Name: Adnan Khan"). A first line that doesn't read as one is left as it
   is: then the name is sent, as before.
@@ -26,6 +31,17 @@ NOTE = ("Contact details in the text are replaced by codes: [NAME], [EMAIL_1], [
 EMAIL = re.compile(r"(?<![\w.+-])[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 URL = re.compile(r"(?i)(?<![\w@/])(?:https?://|www\.)[^\s<>\"'|]+"
                  r"|(?<![\w@/.])(?:[\w-]+\.)*(?:linkedin|github)\.com/[^\s<>\"'|]*")
+# A link without "https://" or "www.": a lowercase address ending in a web suffix, followed by a path. Lowercase,
+# because a tool's name with a path is written in capitals ("ASP.NET/MVC", "Socket.IO/Redis").
+_SUFFIX = (r"(?:com|net|org|io|dev|me|app|ai|co|in|us|uk|ca|au|de|tech|site|xyz|page|info|blog|online|cloud|codes|"
+           r"design|website|portfolio|space|live|pro|link|bio|so|sh|gg)")
+BARE = re.compile(r"(?<![\w@/.\-])(?:[a-z0-9][a-z0-9-]*\.)+" + _SUFFIX + r"/[^\s<>\"'|]*")
+# Any address after a label that says it is one ("Portfolio: ashaverma.dev"). Not after "Web:", which heads a skills
+# line ("Web: React.js").
+LABELLED = re.compile(r"(?i)(\b(?:portfolio|website|web\s*site|personal\s+site|homepage|blog|site|url)\s*[:\-–]\s*)"
+                      r"((?:[\w-]+\.)+[a-z]{2,}(?:/[^\s<>\"'|]*)?)")
+# Any address at all, for the check that it holds the candidate's name ("asha-verma.dev", "AshaVerma.com").
+ADDRESS = re.compile(r"(?i)(?<![\w@/.\-])(?:[\w-]+\.)+[a-z]{2,}(?:/[^\s<>\"'|]*)?")
 _TRAILING = ".,;:)]}"
 # Words that make a first line a heading or a title, not a name.
 _NOT_A_NAME = {
@@ -56,6 +72,13 @@ def name_on_top(text: str) -> str | None:
     return part if looks_like_a_name(part) or one_word else None
 
 
+def _link_key(url: str) -> str:
+    """A link as its code is chosen: the scheme and the site without capitals, which don't change where it goes; the
+    path and the query as written, where they can ("/Portfolio" and "/portfolio" are two pages)."""
+    site = re.match(r"(?i)^(?:[a-z][a-z0-9+.-]*://)?[^/?#]*", url)
+    return url[:site.end()].lower() + url[site.end():]
+
+
 class Masked:
     """One text's codes and the values behind them."""
 
@@ -72,15 +95,15 @@ class Masked:
     def _code(self, kind: str, value: str) -> str:
         if kind == "NAME" and "[NAME]" in self._value_of:
             return "[NAME]"                 # one name, every form of it: it comes back as the first form masked
-        key = (kind, value.lower())
+        key = (kind, _link_key(value) if kind in ("LINK", "LINKEDIN", "GITHUB") else value.lower())
         if key not in self._code_of:
             self._count[kind] += 1
             code = "[NAME]" if kind == "NAME" else f"[{kind}_{self._count[kind]}]"
             self._code_of[key], self._value_of[code] = code, value
         return self._code_of[key]
 
-    def _link(self, match) -> str:
-        url = match.group(0)
+    def _link(self, match, url: str | None = None) -> str:
+        url = match.group(0) if url is None else url
         kept = url.rstrip(_TRAILING)
         if not kept:
             return url
@@ -93,8 +116,18 @@ class Masked:
         text = text or ""
         text = URL.sub(self._link, text)
         text = EMAIL.sub(lambda m: self._code("EMAIL", m.group(0)), text)
+        text = LABELLED.sub(lambda m: m.group(1) + self._link(m, m.group(2)), text)
+        text = BARE.sub(self._link, text)
         text = phone_numbers.replace_phones(text, lambda value: self._code("PHONE", value))
         name = " ".join((name or "").split()) or name_on_top(text)
+        if name:
+            # An address holding the name, written together ("ashaverma.dev", "asha-verma.dev").
+            words = [re.sub(r"[^\w]", "", word).lower() for word in name.split()]
+            joined = {"".join(words), words[0] + words[-1]} if words else set()
+            joined = {form for form in joined if len(form) >= 5}
+            if joined:
+                text = ADDRESS.sub(lambda m: self._link(m) if any(form in re.sub(r"[\W_]", "", m.group(0).lower())
+                                                                  for form in joined) else m.group(0), text)
         if name and (len(name.split()) >= 2 or len(name) >= 3):
             # The name as given, and its first and last words alone ("Ravi Reddy" for "Ravi Kumar Reddy"). Every mention
             # comes back as the first one masked: a later "Adnan Khan" under "ADNAN KHAN" returns in capitals.

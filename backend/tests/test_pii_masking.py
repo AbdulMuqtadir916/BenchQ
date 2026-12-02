@@ -59,3 +59,37 @@ def test_a_text_that_starts_with_no_name_keeps_its_first_line():
     masked = Masked()
     assert masked.mask("Senior Java Developer\nBuilt APIs.") == "Senior Java Developer\nBuilt APIs."
     assert masked.values == []
+
+
+# ── Abdul's review of #177 (2026-12-02) ───────────────────────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("text,private", [
+    ("Portfolio: ashaverma.dev/projects", "ashaverma.dev"),         # his example: a label and a path
+    ("Website - asha-builds.io", "asha-builds.io"),                 # a label, no path
+    ("Demos at mydemos.vercel.app/ml today", "mydemos.vercel.app"),  # a lowercase address with a path
+    ("See AshaVerma.com for more", "AshaVerma.com"),                # the name written together, no label, no path
+    ("Code: asha-verma.dev", "asha-verma.dev"),
+])
+def test_a_link_without_https_or_www_is_masked(text, private):
+    masked = Masked()
+    sent = masked.mask(text, name="Asha Verma")
+    assert private.lower() not in sent.lower() and "[LINK_1]" in sent, sent
+    assert masked.unmask(sent) == text
+
+
+@pytest.mark.parametrize("text", [
+    "Built web apps in ASP.NET/MVC and VB.NET with Socket.IO.",
+    "Web: React.js, Node.js, Vue.js, Next.js",
+    "Skills: Socket.IO/Redis, i.e. real-time; e.g. chat",
+    "Used Node.js/Express and D3.js for charts.",
+])
+def test_a_tools_name_that_looks_like_an_address_stays(text):
+    assert Masked().mask(text, name="Asha Verma") == text
+
+
+def test_links_that_differ_only_in_capitals_after_the_site_get_two_codes():
+    masked = Masked()
+    text = "https://example.test/Portfolio and https://example.test/portfolio and HTTPS://Example.test/Portfolio"
+    sent = masked.mask(text)
+    assert sent == "[LINK_1] and [LINK_2] and [LINK_1]"
+    assert masked.unmask("[LINK_1] [LINK_2]") == "https://example.test/Portfolio https://example.test/portfolio"
