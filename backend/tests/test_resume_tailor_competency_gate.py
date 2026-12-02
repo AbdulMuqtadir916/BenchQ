@@ -118,13 +118,16 @@ _GENERATED_RESUMES = (
     "Java 8, Spring 11, SQL Server 2019/2022, .NET 8/7/6, OAuth, SAML 2.0, Kafka on 3 clusters, AWS (EC2, S3), "
     "Python 3.x, 360 Feedback, 401(k) Administration, 5G",
     "Java 8 or 11, OAuth 2.0, Kafka, Python. 3 years of experience.",
+    # Versions and names a shorter one is the start of (Abdul's sixth review: "Angular 1" passed against "Angular 17").
+    "Angular 17, Java 11, Python 3.10, SQL Server 2019, .NET 8.0, AWS (EC20, S30), Kafka 3.7",
 )
 
 
 def _generated_items():
     skills = ("Java", "SQL Server", ".NET", "OAuth", "Kafka", "AWS", "Python", "360 Feedback", "401(k) Administration",
-              "5G")
-    versions = ("8", "11", "2.0", "2019", "2022", "3.x", "8/7")
+              "5G", "Angular")
+    # Whole versions, and the starts of stated ones: 1 of 11 and 17, 3.1 of 3.10, 201 of 2019, 20 of 2019 and 2022.
+    versions = ("8", "11", "2.0", "2019", "2022", "3.x", "8/7", "1", "17", "3.1", "3.10", "201", "20", "3", "8.0")
     joins = (", ", " and ", " & ", " or ", "/", " / ")
     for skill in skills:
         yield skill
@@ -134,7 +137,7 @@ def _generated_items():
             yield f"{skill} with {v1}"
             yield f"{skill} {v1} ({v1} years)"
             yield f"{skill} on {v1} clusters"
-            for other in ("EC2", "S3", "Spring 11", "Lambda"):
+            for other in ("EC2", "S3", "EC20", "Spring 11", "Lambda"):
                 yield f"{skill} ({other})"
                 yield f"{skill}({other})"
                 yield f"{skill} ({v1}, {other})"
@@ -166,7 +169,7 @@ def test_the_two_rules_hold_for_every_generated_item():
                 stated = competency_gate._versions_after(plain, name)
                 for version in skill.inline + skill.bracketed:
                     for part in version.text.split("/"):
-                        assert (competency_gate._version(part) in stated
-                                or competency_gate._states(plain, f"{name} {competency_gate._plain(part)}")), (item, now)
+                        want = competency_gate._version(part).split(".")      # whole parts, never a start
+                        assert any(v.split(".")[:len(want)] == want for v in stated), (item, now)
             assert competency_gate.checked_item(now, plain) == now, (item, now)                # nothing more to cut
     assert checked > 5000

@@ -26,7 +26,8 @@ through the steps' edits. Each comma-separated item of a competency line is chec
    bracket right after it ("Java (8 & 11)"). A version anywhere else belongs to no skill.
 
 3. **Rules.** A version counts only where the résumé prints it right after that same skill ("SQL Server 2022/2019",
-   ".NET 8/7/6", "Java 8 or 11", "CSS3"); "SAML 2.0" gives OAuth no 2.0. Nothing here writes a claim the résumé doesn't
+   ".NET 8/7/6", "Java 8 or 11", "CSS3"); "SAML 2.0" gives OAuth no 2.0. It counts whole, or as the stated one's first
+   whole parts ("Python 3" for 3.11), never as its start: "Angular 1" isn't "Angular 17", nor "3.1" 3.10. Nothing here writes a claim the résumé doesn't
    make, so where a clean cut isn't possible the item goes: dropping is safe, rewriting its meaning is not.
    - A name the résumé never states: the item goes.
    - An unstated version in a skill's own list: cut, with one join beside it ("Java (8 and 11)" is "Java (8)", "Java 8,
@@ -65,12 +66,14 @@ _SUFFIX = re.compile(r"(?:e?s|\d[\d.]*)?")
 
 def _states(resume: str, phrase: str) -> bool:
     """`phrase` appears in `resume` as written, not inside a longer word; a plural or a version on either side is the
-    same name ("Web APIs" for "Web API", "HTML" for "HTML5")."""
+    same name ("Web APIs" for "Web API", "HTML" for "HTML5"). A version glued on counts only after a letter: "S3" is
+    not in "S30", nor "EC2" in "EC20"."""
     for wanted in {phrase, phrase[:-1] if phrase.endswith("s") and len(phrase) > 3 else phrase}:
         start = 0
         while (at := resume.find(wanted, start)) >= 0:
             end = at + len(wanted)
-            end += len(_SUFFIX.match(resume, end).group(0))
+            suffix = _SUFFIX.match(resume, end).group(0)
+            end += 0 if wanted[-1:].isdigit() and suffix[:1].isdigit() else len(suffix)
             before = resume[at - 1] if at else " "
             after = resume[end] if end < len(resume) else " "
             if not before.isalnum() and not after.isalnum():
@@ -247,6 +250,8 @@ def _versions_after(resume: str, name: str) -> set:
             if (resume[at - 1] if at else " ").isalnum():
                 continue
             glued = _SUFFIX.match(resume, end).group(0)
+            if wanted[-1:].isdigit() and glued[:1].isdigit():
+                continue                              # "s30" is another name than "s3"
             if (resume[end + len(glued)] if end + len(glued) < len(resume) else " ").isalnum():
                 continue
             if glued[:1].isdigit():
@@ -255,6 +260,14 @@ def _versions_after(resume: str, name: str) -> set:
             if listed and listed.group(1):
                 found.update(_version(v) for v in _ONE.findall(listed.group(1)))
     return found
+
+
+def _covered(version: str, stated: set) -> bool:
+    """`version` is one the résumé states for the skill, or its first whole parts: "3" is Python 3.11's major version,
+    so it is stated; "3.1" is not 3.10, "1" is not 11, "201" is not 2019 (Abdul's sixth review: a version that is only
+    the start of a stated one claimed another release)."""
+    want = _version(version).split(".")
+    return any(known.split(".")[:len(want)] == want for known in stated)
 
 
 class _Drop(Exception):
@@ -294,7 +307,7 @@ def _cuts(skill: _Skill, resume: str) -> list:
     stated = _versions_after(resume, name)
 
     def kept_of(part: str) -> bool:
-        return _version(part) in stated or _states(resume, f"{name} {_plain(part)}")
+        return _covered(part, stated)
 
     cuts = []
     if skill.inline:

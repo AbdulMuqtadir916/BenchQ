@@ -274,4 +274,17 @@ THREAD = [
     ('Java 8', 'Java 8)', 'Java 8)'),
     ('Windows 10/11', 'Windows (10, 11)', 'Windows (10, 11)'),
     ('Windows 10/11', 'Windows 10/12', 'Windows 10'),
+    # A version that is only the start of a stated one is another release (Abdul's sixth review); whole leading parts
+    # are the same release line ("Python 3" for 3.11). A name ending in a digit isn't a shorter name ("S3" isn't S30).
+    ('Angular 17', 'Angular 1', 'Angular'),
+    ('Java 11', 'Java 1', 'Java'),
+    ('Python 3.10', 'Python 3.1', 'Python'),
+    ('SQL Server 2019', 'SQL Server 201', 'SQL Server'),
+    ('Java 11', 'Java (1, 11)', 'Java (11)'),
+    ('Python 3.11', 'Python 3', 'Python 3'),
+    ('Python 3.11.4', 'Python (3.11)', 'Python (3.11)'),
+    ('Python 3.11', 'Python 3.11.4', 'Python'),
+    ('Kafka 3.7', 'Kafka 3', 'Kafka 3'),
+    ('AWS (EC20, S30)', 'AWS (EC2, S3)', ''),
+    ('Office 365', 'Office 36', 'Office'),
 ]
