@@ -284,7 +284,8 @@ same compatibility and data-loss checks.
 ### Implementation tracker
 
 Last updated: **2026-12-02**. Implementation status: **T01 implemented and locally verified; review/merge pending**.
-Branch: `chore/frontend-docker`. No production services or credentials changed.
+Branch: `chore/frontend-docker`. Review: [draft PR #178](https://github.com/AbdulMuqtadir916/BenchQ/pull/178).
+No production services or credentials changed.
 Next task: **T02 — production Compose and routing**, waiting for T01 review/merge under the no-stacked-PR rule.
 
 This is the progress record for this plan. Use `[ ]` for unfinished work and `[x]` only when the
