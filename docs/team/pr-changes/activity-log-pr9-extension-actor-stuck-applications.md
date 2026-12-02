@@ -85,7 +85,19 @@ The actor dropdown has **Extension** (`actor_type=EXTENSION`): every entry whose
 - The dashboard shows **one number, for the longest stuck**: "3 applications stuck in one status for 13 days", where 13
   is the most days any application has sat in its current status and 3 is how many are stuck that long
   (`stuckAttention`). Nothing shows when no application has been in its status a full day.
-- It sits **above the period tabs** on the owner and manager Activity dashboards (the period doesn't move it), and the
-  dashboard's days field is gone (and `stuck` from the dashboard's URL). On the BDE dashboard it is the "Needs attention" row.
+- It sits under "Whole firm" and **just above one box** that holds the period tabs and everything the period changes
+  (the period doesn't move the notice), on the owner and manager Activity dashboards; the box's "nothing submitted this
+  period" chips share the tabs' line, and the bench, queue and demand cards sit below the box. The dashboard's days
+  field is gone (and `stuck` from the dashboard's URL). On the BDE dashboard it is the "Needs attention" row.
 - Clicking it opens Applications with `?stuck=13`; the days are changed there, in the "Stuck after [n] days" field.
 - Saved, Offer and Move on are still left out. The backend is unchanged.
+
+## Status-age review fix (2026-12-02)
+
+- Same-status email review confirmations record a human decision, but do not restart time in that status. The
+  backend and website skip those entries when finding the last actual status change, keeping the existing
+  `applied_at` fallback and unreadable-date handling.
+- Regression tests cover repeated confirmations after 20 days, confirmation-only history, and a genuine later
+  status change that starts a new clock.
+- Validation: 1,112 frontend tests and all 16 backend stuck-application tests passed; typecheck passed; lint
+  completed with two existing unused-variable warnings in the extension.
