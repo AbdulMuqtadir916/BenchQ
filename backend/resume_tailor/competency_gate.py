@@ -9,41 +9,50 @@ through the steps' edits. Each comma-separated item of a competency line is chec
    | Label     | What it is                                                                 | Examples               |
    |-----------|----------------------------------------------------------------------------|------------------------|
    | open/close| a bracket                                                                  | ( ) [ ] { }            |
-   | comma     | a comma                                                                    | ,                      |
-   | stop      | a mark that ends what came before                                          | ; :                    |
+   | comma     | a comma (not one inside a number: "1,000" is one piece)                    | ,                      |
+   | colon     | a colon: after a skill, its versions follow ("Java: 8, 11")                | :                      |
+   | stop      | a mark that ends what came before                                          | ;                      |
    | join      | a word or mark that joins a list                                           | and, or, & or / alone  |
    | count     | a number followed by a describing word                                     | 3 clusters, 2 years    |
    | name      | a word with a capital, a digit or # + . /; a number followed by a name      | Java, S3, 5G, 360 Feedback, 401(k) |
    | version   | any other number of a version's shape                                      | 8, 2.0, v3.11, 8/7/6   |
    | word      | a lowercase word                                                           | on, with, processing   |
 
-   A bracket glued inside a word with one to three lowercase letters stays in it ("401(k)", "API(s)"); any other glued
-   bracket is a bracket ("AWS(EC2)" is AWS and EC2).
+   A bracket glued inside a word with one to three lowercase letters stays in it ("401(k)", "API(s)", read as a plural);
+   any other glued bracket is a bracket ("AWS(EC2)" is AWS and EC2). A name match is whole: # + & continue a name,
+   so "C" isn't in "C#" nor "R" in "R&D", and a name ending in a digit isn't in a longer one ("S3" isn't S30).
 
 2. **Structure, from the labels alone.** Consecutive names and versions are a phrase; its trailing versions are
    versions, the rest is a skill's name ("Java 8" is Java, version 8; "360 Feedback" is a name). A version belongs to
    the skill before it while only joins and commas come between ("Java 8, 11 and 17"), or inside that skill's own
-   bracket right after it ("Java (8 & 11)"). A version anywhere else belongs to no skill.
+   bracket right after it ("Java (8 & 11)"), or after its colon ("Java: 8, 11"). A version anywhere else belongs to no
+   skill.
 
 3. **Rules.** A version counts only where the résumé prints it right after that same skill ("SQL Server 2022/2019",
-   ".NET 8/7/6", "Java 8 or 11", "CSS3"); "SAML 2.0" gives OAuth no 2.0. It counts whole, or as the stated one's first
-   whole parts ("Python 3" for 3.11), never as its start: "Angular 1" isn't "Angular 17", nor "3.1" 3.10. Nothing here writes a claim the résumé doesn't
-   make, so where a clean cut isn't possible the item goes: dropping is safe, rewriting its meaning is not.
+   ".NET 8/7/6", "Java 8 or 11", "Java versions 8 and 11", "Java: 8", "CSS3"); "SAML 2.0" gives OAuth no 2.0. It counts
+   whole, or as the stated one's first whole parts, part by part, with "x" for any part and leading zeros ignored
+   ("Python 3" and "3.x" for 3.11, "08" for 8), never as its start: "Angular 1" isn't "Angular 17", nor "3.1" 3.10.
+   Nothing here writes a claim the résumé doesn't make, so where a clean cut isn't possible the item goes: dropping is
+   safe, rewriting its meaning is not.
    - A name the résumé never states: the item goes.
    - An unstated version in a skill's own list: cut, with one join beside it ("Java (8 and 11)" is "Java (8)", "Java 8,
      11" is "Java 11"). A skill's own bracket that loses every version goes with them ("OAuth (2.0)" is "OAuth").
-   - An unstated version in a bracket that holds more than versions ("Java (11, Spring 6)"): the item goes.
+   - An unstated version in a bracket that holds more than versions ("Java (11, Spring 6)"), in a list that runs on
+     into words ("Java 8 or later"), or in an item whose brackets don't match ("Java 8 and 11)"): the item goes.
    - A version that belongs to no skill ("Java with 11", "AWS (EC2 with 2, S3)", "11"): the item goes.
    - A count is a claim: an item with one stays only when the résumé says the item word for word ("Kafka on 3
      clusters"); otherwise it goes ("Java 8 (2 years)").
-   - Lowercase words aren't checked: they describe rather than name ("payment processing").
-   After a cut, the result is read again: it must name the same skills in the same order and need no further cut, or
-   the item goes. So a cut can never merge two skills or leave an unsupported version, whatever the item looks like.
+   - Lowercase words aren't checked: they describe rather than name ("payment processing"). So a skill written all in
+     lowercase ("azure sql"), or in a script with no capitals, passes unchecked: a known limit of this rule.
+   A cut never leaves a join at either end ("Java 8 and" is "Java"). After a cut, the result is read again: it must name
+   the same skills in the same order and need no further cut, or the item goes. So a cut can never merge two skills or
+   leave an unsupported version, whatever the item looks like.
 
 The same item twice across the lines is kept once (the CV rules' "each skill appears once"); a line left empty goes.
 "conceptually aligned with <tool>" (the CV rules' honest adjacency) names a tool on purpose: only what comes before it
-is checked. Every case the reviews raised, and a fixed set of items against two résumés, are in
-`backend/tests/competency_gate_cases.py`.
+is checked; an item that is only that, or only versions ("Java 8, 11" split at its comma), stays with the item before it.
+Every case the reviews raised, a fixed grid and an edge-case sweep are in `backend/tests/competency_gate_cases.py`; a
+generated and a random test hold the two rules on items nobody wrote down.
 """
 import re
 from dataclasses import dataclass, field
@@ -64,6 +73,11 @@ def _plain(text: str) -> str:
 _SUFFIX = re.compile(r"(?:e?s|\d[\d.]*)?")
 
 
+def _in_name(char: str) -> bool:
+    """`char` continues a name: a letter or digit, or # + & ("C" is not in "C#" or "C++", "R" is not in "R&D")."""
+    return char.isalnum() or char in "#+&"
+
+
 def _states(resume: str, phrase: str) -> bool:
     """`phrase` appears in `resume` as written, not inside a longer word; a plural or a version on either side is the
     same name ("Web APIs" for "Web API", "HTML" for "HTML5"). A version glued on counts only after a letter: "S3" is
@@ -76,7 +90,7 @@ def _states(resume: str, phrase: str) -> bool:
             end += 0 if wanted[-1:].isdigit() and suffix[:1].isdigit() else len(suffix)
             before = resume[at - 1] if at else " "
             after = resume[end] if end < len(resume) else " "
-            if not before.isalnum() and not after.isalnum():
+            if not _in_name(before) and not _in_name(after):
                 return True
             start = at + 1
     return False
@@ -88,15 +102,18 @@ _JOIN_MARKS = ("&", "/")
 _JOIN = r"(?:[,&/]|\band\b|\bor\b)"
 _A_VERSION = r"v?\d+(?:\.\d+)*(?:\.x)?"                     # 8, 2.0, v3.11, 3.x; never 5G or 3D
 _VERSION = re.compile(rf"(?i)^{_A_VERSION}(?:/{_A_VERSION})*$")    # one, or a slash list: 8/7/6, 2019/2022
-_LISTED = re.compile(rf"(?i)[\s(]*({_A_VERSION}(?:\s*{_JOIN}\s*{_A_VERSION})*)")
+_LISTED = re.compile(rf"(?i)[\s(:]*(?:versions?\s+)?({_A_VERSION}(?:\s*{_JOIN}\s*{_A_VERSION})*)")
 _ONE = re.compile(rf"(?i){_A_VERSION}")
 _NUMBER = re.compile(r"(?i)^v?\d[\d.,/]*(?:\.x)?[+%]?$")     # a number of any use: 8, 2.0, 24/7, 99.9%, 5+
 _NAMED = re.compile(r"[A-Z0-9#+./]")
 
 # ---- Pieces and their labels.
-OPEN, CLOSE, COMMA, STOP, JOIN, COUNT, NAME, VERSION, WORD = (
-    "open", "close", "comma", "stop", "join", "count", "name", "version", "word")
-_PIECE = re.compile(r"[^\s,;:()\[\]{}]+(?:\([a-z]{1,3}\)[^\s,;:()\[\]{}]*)*|[,;:()\[\]{}]")
+OPEN, CLOSE, COMMA, COLON, STOP, JOIN, COUNT, NAME, VERSION, WORD = (
+    "open", "close", "comma", "colon", "stop", "join", "count", "name", "version", "word")
+# A comma between a digit and exactly three more is a thousands separator, part of the number: "1,000".
+_THOUSANDS = r"(?<=\d),(?=\d{3}(?!\d))"
+_WORD_CHAR = rf"(?:[^\s,;:()\[\]{{}}]|{_THOUSANDS})"
+_PIECE = re.compile(rf"{_WORD_CHAR}+(?:\([a-z]{{1,3}}\){_WORD_CHAR}*)*|[,;:()\[\]{{}}]")
 _QUOTES = "\"'“”‘’"
 
 
@@ -122,7 +139,10 @@ def _pieces(item: str) -> list:
         if text == ",":
             pieces.append(_Piece(text, start, start + 1, COMMA))
             continue
-        if text in (";", ":"):
+        if text == ":":
+            pieces.append(_Piece(text, start, start + 1, COLON))
+            continue
+        if text == ";":
             pieces.append(_Piece(text, start, start + 1, STOP))
             continue
         lead = len(text) - len(text.lstrip(_QUOTES))
@@ -164,6 +184,7 @@ class _Skill:
     closed: object = None
     bracketed: list = field(default_factory=list)    # versions in that bracket: "Java (8 & 11)"
     mixed: bool = False                              # that bracket holds more than versions: "Java (8, Spring 5)"
+    described: bool = False                          # its list runs on into words: "Java 8 or later"
 
     @property
     def text(self) -> str:
@@ -221,8 +242,12 @@ def _read(item: str) -> tuple:
             owner, mode = None, None
         elif piece.label in (JOIN, COMMA):
             pass                                     # a list goes on: "8, 11 and 17"
+        elif piece.label == COLON and owner is not None and mode == "inline":
+            pass                                     # a skill's versions after a colon: "Java: 8, 11"
         else:                                        # a count, a describing word or a stop ends the list
             has_count = has_count or piece.label == COUNT
+            if owner is not None and mode == "inline" and at and pieces[at - 1].label == JOIN:
+                owner.described = True               # "8 or later": the words are about the version
             for frame in stack:
                 if frame.skill is not None:
                     frame.skill.mixed = True         # "Java (8 or later)", "Java 8 (2 years)"
@@ -247,12 +272,12 @@ def _versions_after(resume: str, name: str) -> set:
         while (at := resume.find(wanted, start)) >= 0:
             start = at + 1
             end = at + len(wanted)
-            if (resume[at - 1] if at else " ").isalnum():
+            if _in_name(resume[at - 1] if at else " "):
                 continue
             glued = _SUFFIX.match(resume, end).group(0)
             if wanted[-1:].isdigit() and glued[:1].isdigit():
                 continue                              # "s30" is another name than "s3"
-            if (resume[end + len(glued)] if end + len(glued) < len(resume) else " ").isalnum():
+            if _in_name(resume[end + len(glued)] if end + len(glued) < len(resume) else " "):
                 continue
             if glued[:1].isdigit():
                 found.add(_version(glued))
@@ -262,12 +287,23 @@ def _versions_after(resume: str, name: str) -> set:
     return found
 
 
+def _parts(version: str) -> list:
+    """A version's whole parts, as compared: "08.0" is ["8"], "3.x" is ["3", "x"]."""
+    return [str(int(part)) if part.isdigit() else part for part in _version(version).split(".")]
+
+
 def _covered(version: str, stated: set) -> bool:
-    """`version` is one the résumé states for the skill, or its first whole parts: "3" is Python 3.11's major version,
-    so it is stated; "3.1" is not 3.10, "1" is not 11, "201" is not 2019 (Abdul's sixth review: a version that is only
-    the start of a stated one claimed another release)."""
-    want = _version(version).split(".")
-    return any(known.split(".")[:len(want)] == want for known in stated)
+    """`version` is one the résumé states for the skill, or its first whole parts, part by part: "3" is Python 3.11's
+    major version, so it is stated, and "8.x" is any Java 8; "3.1" is not 3.10, "1" is not 11, "201" is not 2019, and
+    "17.1" says more than 17 (Abdul's sixth review: a version that is only the start of a stated one claimed another
+    release)."""
+    want = _parts(version)
+    for known in map(_parts, stated):
+        if any(part != "x" for part in want[len(known):]):
+            continue                                  # says more than the résumé: "17.1" against 17
+        if all(part in ("x", have) for part, have in zip(want, known)):
+            return True
+    return False
 
 
 class _Drop(Exception):
@@ -301,9 +337,12 @@ def _list_cuts(versions: list, kept_of, before_end: int) -> list:
 
 def _cuts(skill: _Skill, resume: str) -> list:
     """The cuts that leave `skill` holding only what the résumé states for it; raises `_Drop` when there is none."""
-    name = _plain(skill.text)
-    if not _states(resume, name):
+    # A glued plural reads as one: "API(s)" is "APIs" or "API" (either way `_states` takes a plural).
+    names = [_plain(skill.text)] + ([re.sub(r"\((e?s)\)", r"\1", _plain(skill.text))] if "(" in skill.text else [])
+    named = [name for name in names if _states(resume, name)]
+    if not named:
         raise _Drop
+    name = named[0]
     stated = _versions_after(resume, name)
 
     def kept_of(part: str) -> bool:
@@ -311,7 +350,10 @@ def _cuts(skill: _Skill, resume: str) -> list:
 
     cuts = []
     if skill.inline:
-        cuts += _list_cuts(skill.inline, kept_of, skill.name[-1].end)
+        inline_cuts = _list_cuts(skill.inline, kept_of, skill.name[-1].end)
+        if inline_cuts and skill.described:
+            raise _Drop                               # "Java 8 or later" without 8 would be "Java or later"
+        cuts += inline_cuts
     if skill.bracketed:
         bracket_cuts = _list_cuts(skill.bracketed, kept_of, skill.opened.end)
         if bracket_cuts and skill.mixed:
@@ -340,7 +382,19 @@ def _applied(item: str, cuts: list) -> str:
             merged.append((start, end, text))
     for start, end, text in reversed(merged):
         item = item[:start] + text + item[end:]
+    item = re.sub(rf"^(?:\s*{_JOIN})+|(?:\s*{_JOIN})+\s*$", "", item)    # "Java 8 and" cut to "Java", not "Java and"
     return re.sub(r"\s+([,;:)\]}])", r"\1", re.sub(r"\s{2,}", " ", item)).strip()
+
+
+def _matched(text: str) -> bool:
+    """Every bracket in `text` is closed by its own kind, in order."""
+    pairs, stack = {")": "(", "]": "[", "}": "{"}, []
+    for char in text:
+        if char in "([{":
+            stack.append(char)
+        elif char in pairs and (not stack or stack.pop() != pairs[char]):
+            return False
+    return not stack
 
 
 def _checked(part: str, resume: str) -> str:
@@ -354,6 +408,8 @@ def _checked(part: str, resume: str) -> str:
     cuts = [cut for skill in skills for cut in _cuts(skill, resume)]
     if not cuts:
         return part.strip()
+    if not _matched(part):
+        raise _Drop                                   # "Java 8 and 11)": no structure to cut by
     now = _applied(part, cuts)
     # Read again: the same skills, in the same order, and nothing more to cut; else no clean cut was made.
     again, again_count, again_orphan = _read(now)
@@ -368,47 +424,50 @@ def checked_item(item: str, resume: str) -> str:
     """`item` as the résumé supports it: as is, with each version it doesn't state for that skill cut cleanly out of
     that skill's own list, or "" when that can't be done (module docstring). `resume` is `_plain` text."""
     head = _ADJACENT.split(item, 1)[0]
-    if not head.strip():
+    core = re.sub(r"[\s,]+$", "", head)              # the skills; what joins them to an alignment is kept as written
+    if not core.strip():
         return item.strip()                           # "conceptually aligned with Terraform" alone: nothing to check
     try:
-        now = _checked(head, resume)
+        now = _checked(core, resume)
     except _Drop:
         return ""
-    return item.strip() if now == head.strip() else f"{now} {item[len(head):].strip()}".strip()
+    return item.strip() if now == core.strip() else f"{now}{item[len(core):]}".strip()
 
 
 # ---- A line.
 def _items(text: str) -> list:
-    """A competency line's comma-separated items, keeping a bracket's own commas inside it."""
-    items, depth, current = [], 0, []
-    for char in text or "":
+    """A competency line's comma-separated items as (start, end) in it, keeping a bracket's own commas inside it and a
+    number's thousands separator ("1,000") inside the number."""
+    text = text or ""
+    spans, depth, start = [], 0, 0
+    for at, char in enumerate(text):
         depth += char in "([{"
         depth -= char in ")]}" and depth > 0
-        if char == "," and depth == 0:
-            items.append("".join(current).strip())
-            current = []
-        else:
-            current.append(char)
-    items.append("".join(current).strip())
-    return [item for item in items if item]
+        thousands = at > 0 and text[at - 1].isdigit() and re.match(r"\d{3}(?!\d)", text[at + 1:])
+        if char == "," and depth == 0 and not thousands:
+            spans.append((start, at))
+            start = at + 1
+    spans.append((start, len(text)))
+    return [(a, b) for a, b in spans if text[a:b].strip()]
 
 
 _ONLY_VERSIONS = re.compile(
     rf"(?i)^(?:{_JOIN}\s*)?{_A_VERSION}(?:/{_A_VERSION})*(?:\s*{_JOIN}\s*{_A_VERSION}(?:/{_A_VERSION})*)*$")
 
 
-def _with_their_versions(items: list) -> list:
+def _with_their_versions(text: str, items: list) -> list:
     """`items` with an item that can't stand alone put back on the item before it, to be kept or dropped with it:
     versions alone ("Java 8, 11, 17" is split at its commas into "Java 8", "11" and "17", and "11" checked alone would
     match any 11 in the résumé; only a version's shape counts, so "Kafka, 5G" stays two items) and the CV rules'
     adjacency ("Kafka, conceptually aligned with Azure Event Hubs" loses its alignment when Kafka goes)."""
     joined: list = []
-    for item in items:
+    for start, end in items:
+        item = text[start:end].strip()
         if joined and (_ONLY_VERSIONS.match(item) or _ADJACENT.match(item)):
-            joined[-1] = f"{joined[-1]}, {item}"
+            joined[-1] = (joined[-1][0], end)         # the line's own text between them, as written: "Java 8,11"
         else:
-            joined.append(item)
-    return joined
+            joined.append((start, end))
+    return [text[start:end].strip() for start, end in joined]
 
 
 def checked_competencies(draft: dict, resume: str) -> tuple:
@@ -420,7 +479,8 @@ def checked_competencies(draft: dict, resume: str) -> tuple:
         if not isinstance(competency, dict):
             continue
         kept = []
-        for item in _with_their_versions(_items(rs._text(competency.get("text")))):
+        text = rs._text(competency.get("text"))
+        for item in _with_their_versions(text, _items(text)):
             now = checked_item(item, plain)
             if now != item:
                 changes.append({"item": item, "now": now})

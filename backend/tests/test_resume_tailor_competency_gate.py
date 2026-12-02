@@ -1,13 +1,14 @@
 """The competency check and the repeated-bullet check (Zuhair 2026-11-29). Each case is a failure seen in a tailored
 copy of Adnan's résumé: "Azure SQL" and "OAuth 2.0" it never states, and three Sallie Mae bullets printed twice."""
 import asyncio
+import random
 import re
 
 import pytest
 
 from backend.resume_tailor import bullet_counts, competency_gate, pipeline
 from backend.resume_tailor.settings import default_setup
-from backend.tests.competency_gate_cases import GRID, RESUMES, THREAD
+from backend.tests.competency_gate_cases import GRID, RESUMES, SWEEP, SWEEP_RESUMES, THREAD
 from backend.tests.resume_tailor_samples import ANALYSIS, BASE, DRAFT, POSTING, REVIEW, VERIFY
 from backend.tests.test_resume_tailor_pipeline import _replies_from
 
@@ -108,6 +109,14 @@ def test_every_case_gives_its_line(resume, line, now):
     assert bool(changes) == (now != line)
 
 
+@pytest.mark.parametrize("key,line,now", SWEEP, ids=[f"{n}:{key}:{line[:30]}" for n, (key, line, _) in enumerate(SWEEP)])
+def test_every_sweep_case_gives_its_line(key, line, now):
+    """The edge-case sweep: every kind of item nobody had raised, against six résumés (competency_gate_cases.py)."""
+    draft = {"core_competencies": [{"label": "Skills", "text": line}]}
+    draft, _ = competency_gate.checked_competencies(draft, SWEEP_RESUMES[key])
+    assert ", ".join(c["text"] for c in draft["core_competencies"]) == now
+
+
 def test_the_cases_cover_the_grid_and_every_review():
     """Abdul's fifth review asked for the 156-pair comparison and every case from the thread, checked in."""
     assert len(GRID) == 156 and len(THREAD) >= 78
@@ -147,6 +156,17 @@ def _generated_items():
                     yield f"{skill} ({v1}{join}{v2})"
 
 
+def _part_of(version: str, known: str) -> bool:
+    """Written apart from the gate's own rule, to check it: `version` is `known`, or its leading whole parts, with "x"
+    for any part ("3" of 3.11, "8.x" of 8); never a part's start ("1" of 11, "3.1" of 3.10)."""
+    def parts(text):
+        text = re.sub(r"(?:\.0)+$", "", text.lower().lstrip("v").rstrip("."))
+        return [str(int(p)) if p.isdigit() else p for p in text.split(".")]
+    want, have = parts(version), parts(known)
+    return (all(p == "x" for p in want[len(have):])
+            and all(w == "x" or w == h for w, h in zip(want, have)))
+
+
 def test_the_two_rules_hold_for_every_generated_item():
     """Abdul's fifth review: the two rules that must never break, for items nobody wrote down. Whatever comes out is
     "" or keeps every rule: no word the item didn't have, every version one the résumé prints after that skill, the
@@ -169,7 +189,47 @@ def test_the_two_rules_hold_for_every_generated_item():
                 stated = competency_gate._versions_after(plain, name)
                 for version in skill.inline + skill.bracketed:
                     for part in version.text.split("/"):
-                        want = competency_gate._version(part).split(".")      # whole parts, never a start
-                        assert any(v.split(".")[:len(want)] == want for v in stated), (item, now)
+                        assert any(_part_of(part, known) for known in stated), (item, now)  # whole parts
             assert competency_gate.checked_item(now, plain) == now, (item, now)                # nothing more to cut
     assert checked > 5000
+
+
+_FUZZ_VOCAB = ("Java", "Kafka", "AWS", "EC2", "S3", "S30", "Python", "Angular", "SQL Server", ".NET", "C#", "C++",
+               "Node.js", "Spring Boot", "360 Feedback", "401(k)", "API(s)", "5G", "Azure SQL", "CI/CD", "C", "R",
+               "8", "11", "17", "1", "3", "3.1", "3.10", "3.x", "2019", "201", "8/7", "v8", "08", "8.0", "1,000",
+               "5+", "99.9%", "and", "or", "&", "/", ",", ":", ";", "(", ")", "[", "]", "with", "on", "years", "later",
+               "versions", "\"", "“", "–", "-", " ", "conceptually aligned with", "AND")
+_FUZZ_TOKENS = re.compile(r"[^\s,;:()\[\]{}/\"“”'‘’.]+")
+
+
+def test_random_items_never_break_the_check_or_its_rules():
+    """Items made at random from names, versions, joins, brackets, colons, counts, quotes and odd spaces (a fixed
+    seed): the check never fails, and what it keeps follows the two rules."""
+    rng = random.Random(7)
+    resumes = [SWEEP_RESUMES[key] for key in ("sweep_main", "sweep_sparse", "sweep_colon", "sweep3_spellings")]
+    for resume in resumes:
+        plain = competency_gate._plain(resume)
+        for _ in range(1500):
+            line = "".join(rng.choice(_FUZZ_VOCAB) + rng.choice((" ", " ", "", ", ")) for _ in range(rng.randint(1, 9)))
+            competency_gate.checked_competencies({"core_competencies": [{"label": "L", "text": line}]}, resume)
+            for item in competency_gate._with_their_versions(line, competency_gate._items(line)):
+                now = competency_gate.checked_item(item, plain)
+                if not now:
+                    continue
+                assert set(_FUZZ_TOKENS.findall(now.lower())) <= set(_FUZZ_TOKENS.findall(item.lower())), (item, now)
+                core = re.sub(r"[\s,]+$", "", competency_gate._ADJACENT.split(now, 1)[0])
+                if not core.strip():
+                    continue
+                skills, has_count, orphan = competency_gate._read(core)
+                assert not orphan, (item, now)
+                assert not has_count or competency_gate._states(plain, competency_gate._plain(core)), (item, now)
+                for skill in skills:
+                    names = [competency_gate._plain(skill.text),
+                             re.sub(r"\((e?s)\)", r"\1", competency_gate._plain(skill.text))]
+                    named = [name for name in names if competency_gate._states(plain, name)]
+                    assert named, (item, now)
+                    stated = competency_gate._versions_after(plain, named[0])
+                    for version in skill.inline + skill.bracketed:
+                        for part in version.text.split("/"):
+                            assert any(_part_of(part, known) for known in stated), (item, now)
+                assert competency_gate.checked_item(now, plain) == now, (item, now)
