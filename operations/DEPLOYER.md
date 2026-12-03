@@ -146,6 +146,14 @@ Maintenance is on and the API and worker are stopped (check this; the message sa
 4. Once production is healthy, make `state.json` describe it, run
    `python3 -m operations.deployer.deploy resolve`, and remove `/var/lib/benchq-maintenance/active`.
 
+## Not built here
+
+- Scheduled off-server backups. The S3 copies are taken only before a migration; the daily server dump stays local.
+- Resource monitoring (memory, disk, restarts) after a release.
+- Backups of the auth volumes and LinkedIn directory.
+- Expiry of old configuration: Parameter Store keeps earlier versions, rotated secrets included.
+- Signed manifests: authenticity rests on only the release role being able to write `releases/` and run the documents.
+
 ## Not yet proven
 
 Everything above is tested against a fake server, except the compatibility test (run locally with real images and
