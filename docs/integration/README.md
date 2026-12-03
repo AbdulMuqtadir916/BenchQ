@@ -309,6 +309,19 @@ CI (`.github/workflows/ci.yml`) starts on every PR into `main` and runs the suit
 The backend suite runs for backend changes and shared fixtures such as the permission table and demo IDs.
 Run the applicable checks locally before opening a PR.
 
+**Adding a backend test.** CI picks up a new test by itself: nothing lists the tests. Two rules keep the 12-job split
+working:
+
+- **Test IDs stay the same from run to run.** Every job collects the whole suite and runs its share by test ID, and
+  the `backend` check compares what each job collected. A parametrized case whose ID comes from `uuid4()`, a random
+  value or the clock gets a different ID in each job, so the check fails with "Backend execution does not exactly
+  match the eligible collection", and the Summary page names the test. Give such a case a fixed name:
+  `pytest.param(f"job-postings/{uuid.uuid4()}", id="unknown-job-posting")`.
+- **`no_db` is for tests that never reach the database**, through any code they call. Code can read it without the
+  test knowing: `make_external_id` reads a setting the first time it runs (`backend/scraper/_shared/dedup.py`). A
+  marked test fails the moment anything connects. Before you mark a file, run it with `-m no_db` on its own and
+  together with the other marked tests, and mark it only if both pass.
+
 ---
 
 ## Briefing a Claude session

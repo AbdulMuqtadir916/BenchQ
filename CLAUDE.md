@@ -178,6 +178,9 @@ Respect `prefers-reduced-motion`.
 
 **Work size** — small PRs, one concern each. Report against the doc's exit criteria when done.
 
+**Backend tests** — CI runs each test in the job its ID picks, so test IDs stay the same from run to run. Before you
+add a parametrized test or mark one `no_db`, read "Adding a backend test" in `docs/integration/README.md`.
+
 ---
 
 ## Commands
