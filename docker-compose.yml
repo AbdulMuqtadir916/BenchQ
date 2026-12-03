@@ -1,4 +1,36 @@
 services:
+  frontend:
+    image: benchq-frontend:local
+    platform: ${FRONTEND_PLATFORM:-linux/amd64}
+    build:
+      context: .
+      dockerfile: Dockerfile.frontend
+      args:
+        BACKEND_URL: http://backend:8000
+        NEXT_PUBLIC_LIVE_MODULES: ${NEXT_PUBLIC_LIVE_MODULES-applications,inbox}
+        NEXT_PUBLIC_MOCK_DELAY_MS: ${NEXT_PUBLIC_MOCK_DELAY_MS:-60}
+        NEXT_PUBLIC_SHOW_DEV_ROUTES: ${NEXT_PUBLIC_SHOW_DEV_ROUTES:-false}
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+    environment:
+      BACKEND_URL: http://backend:8000
+      CSP_REPORT_ONLY: ${CSP_REPORT_ONLY:-false}
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/sign-in', {signal: AbortSignal.timeout(5000)}).then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 15s
+      timeout: 10s
+      start_period: 30s
+      retries: 5
+
   db:
     image: postgres:16-alpine
     restart: unless-stopped
@@ -72,6 +104,12 @@ services:
       TEST_DATABASE_URL: postgresql://jobnavigator:password@db-test:5432/jobnavigator_test
     ports:
       - "127.0.0.1:8000:8000"   # the Next.js app proxies /api/* here (BACKEND_URL)
+    healthcheck:
+      test: ["CMD", "python", "-m", "backend.scripts.check_ready", "--role", "api"]
+      interval: 15s
+      timeout: 10s
+      start_period: 60s
+      retries: 5
     depends_on:
       db:
         condition: service_healthy
@@ -105,6 +143,12 @@ services:
     environment:
       DATABASE_URL: postgresql://jobnavigator:${POSTGRES_PASSWORD:-password}@db:5432/jobnavigator
       BENCHQ_ENV: development
+    healthcheck:
+      test: ["CMD", "python", "-m", "backend.scripts.check_ready", "--role", "worker"]
+      interval: 15s
+      timeout: 10s
+      start_period: 60s
+      retries: 5
     depends_on:
       db:
         condition: service_healthy

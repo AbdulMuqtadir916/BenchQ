@@ -13,6 +13,16 @@ async function headerRules() {
 
 const PAGE_HEADER_KEYS = ["X-Content-Type-Options", "Referrer-Policy", "X-Frame-Options", "Cross-Origin-Opener-Policy", "Permissions-Policy"];
 
+describe("next.config output", () => {
+  it("is standalone only for the frontend image, so a host install keeps `next start`", async () => {
+    for (const [value, output] of [["", undefined], ["1", "standalone"]] as const) {
+      vi.stubEnv("BENCHQ_STANDALONE", value);
+      vi.resetModules();
+      expect((await import("../../../next.config")).default.output).toBe(output);
+    }
+  });
+});
+
 describe("next.config security headers", () => {
   it("hides X-Powered-By", () => {
     expect(nextConfig.poweredByHeader).toBe(false);

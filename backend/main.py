@@ -20,6 +20,8 @@ from backend.body_limit import BodySizeLimit
 from backend.logging_setup import configure_logging
 from backend.request_log import HEADER as REQUEST_ID_HEADER, NO_ROUTE, RequestLog
 from backend.security_headers import SecurityHeaders
+from backend.build_info import build_commit
+from backend.deployment import DeploymentGate, validation_mode
 from backend.auth.scoping import reader_firm_id, scoped, scoped_jobs
 from backend.config import ALLOWED_ORIGINS, TELEGRAM_BOT_TOKEN
 from backend.job_monitor import launch_background, JobAlreadyRunningError, get_all_active, start_heartbeat, sanitize_run_error
@@ -78,6 +80,11 @@ async def lifespan(app: FastAPI):
     # then the schema.
     startup_checks.require_config("api")
     check_schema_at_head()
+    if validation_mode():
+        # Read/decrypt validation only: no seeds, scoring, heartbeat, or provider/network warmups.
+        _require_ai_secret()
+        yield
+        return
     run_seeds()
     _require_ai_secret()
     # The job search's scraping library, loaded once before any search can run: two sources loading it at once fail.
@@ -212,6 +219,7 @@ async def _oauth_browser_result(request: Request, call_next):
 
 
 # ── Request log (docs/team/uzair.md §1, step 4a) ─────────────────────────────
+app.add_middleware(DeploymentGate)
 # Added last, so it runs first: the request id covers every line of the request, and the access line times and
 # reports everything, a 413 or 401 from the middleware above included.
 app.add_middleware(RequestLog)
@@ -332,7 +340,8 @@ def health_check():
     while the pool is drained, and it is in _PUBLIC_PREFIXES so the auth
     middleware's settings read is skipped too.
     """
-    return {"status": "ok", "service": "JobNavigator", "version": APP_VERSION}
+    return {"status": "ok", "service": "JobNavigator", "version": APP_VERSION,
+            "commit": build_commit(), "mode": "validation" if validation_mode() else "serving"}
 
 
 async def _tracer_click_and_redirect(token: str, request: Request):

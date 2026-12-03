@@ -1,4 +1,4 @@
-# Only the backend image is built from this repo; send nothing else to Docker.
+# Legacy backend-only context. Each image now supplies its own Dockerfile-specific ignore file.
 *
 !backend/
 backend/**/__pycache__

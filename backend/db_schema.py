@@ -1,7 +1,8 @@
 """Schema management: the only way the database schema changes is an Alembic revision.
 
 `upgrade_database()` is called once, before the API process starts (backend/scripts/db_upgrade.py).
-`check_schema_at_head()` is called by the API's lifespan and refuses to start on any other schema.
+API and worker call `check_schema_at_head()`: an unknown schema is refused unless a trusted deployer record
+authorizes this exact tested image/revision pair. Local startup still owns migrations by default.
 """
 from pathlib import Path
 
@@ -33,17 +34,19 @@ def current_revision(engine) -> str | None:
 
 
 def check_schema_at_head() -> None:
-    """Fail fast, with the fix in the message, when the database is not at the newest revision."""
+    """Require this image's head or a narrowly authorized, tested rollback revision."""
     engine = create_engine(DATABASE_URL, poolclass=pool.NullPool)
     try:
         current = current_revision(engine)
     finally:
         engine.dispose()
     head = head_revision()
-    if current != head:
+    from backend.schema_compatibility import permits_schema
+    if current != head and not permits_schema(head, current):
         raise RuntimeError(
             f"Database schema is at {current or 'no revision'}, but this code needs {head}. "
-            "Run `python -m backend.scripts.db_upgrade` (docker compose runs it before the API starts)."
+            "Local development uses `python -m backend.scripts.db_upgrade`; production must use its reviewed "
+            "deployment or recovery procedure."
         )
 
 
