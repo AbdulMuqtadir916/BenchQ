@@ -27,9 +27,9 @@ for each frontend image not yet on the server. Layers shared with the running im
 measuring a real release, `BENCHQ_BACKEND_IMAGE_RESERVE_GB` and `BENCHQ_FRONTEND_IMAGE_RESERVE_GB` in `static.env`
 can change the two reserves.
 
-After a release succeeds, the server keeps the serving images and the pair before it, and removes older
-`benchq-frontend` and `benchq-backend` images from GHCR. It never forces a removal and never touches Postgres,
-volumes, other images or anything built on the server. Nothing is removed after a held, rolled-back or blocked
+After a release succeeds, the server keeps the serving images and the pair before it, and removes from its own disk
+the older `benchq-frontend` and `benchq-backend` images it pulled. Nothing in GHCR is deleted. It never forces a
+removal and never touches Postgres, volumes, other images or anything built on the server. Nothing is removed after a held, rolled-back or blocked
 release; a removal that fails is mentioned in the success message.
 
 Once maintenance starts:

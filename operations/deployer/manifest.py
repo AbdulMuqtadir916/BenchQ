@@ -34,6 +34,15 @@ def sha256(data: bytes) -> str:
     return "sha256:" + hashlib.sha256(data).hexdigest()
 
 
+def file_sha256(path: Path) -> str:
+    """For files that may not fit in memory, such as a database dump."""
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        for block in iter(lambda: source.read(1024 * 1024), b""):
+            digest.update(block)
+    return "sha256:" + digest.hexdigest()
+
+
 def compose_digest() -> str:
     return sha256(COMPOSE.read_bytes())
 

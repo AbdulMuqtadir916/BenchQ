@@ -278,7 +278,7 @@ class Deployer:
             try:
                 self.host.upload(backup, key)
                 self.host.download(key, copy)
-                if manifests.sha256(copy.read_bytes()) != manifests.sha256(backup.read_bytes()):
+                if manifests.file_sha256(copy) != manifests.file_sha256(backup):
                     raise CommandFailed("The off-server backup does not match the dump")
                 restored = self.host.restore_check(self.settings["POSTGRES_IMAGE"], copy,
                                                    f"benchq-restore-{release['release_id']}")

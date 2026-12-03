@@ -1,11 +1,13 @@
 """The deployer's decisions, run against a fake server: what it does on each failure, and what it leaves behind."""
+import contextlib
+import io
 import json
 from pathlib import Path
 import tempfile
 import unittest
 
-from operations.deployer import deploy, envfile, manifest as manifests
-from operations.deployer.host import CommandFailed, CommandTimedOut
+from operations.deployer import alert, deploy, envfile, manifest as manifests
+from operations.deployer.host import CommandFailed, CommandTimedOut, Host
 
 OLD, NEW = "a" * 40, "b" * 40
 
@@ -406,6 +408,32 @@ class DeployerTests(unittest.TestCase):
         self.host.running = (OLD, "validation")
         with self.assertRaisesRegex(deploy.Held, "validation mode"):
             self.deployer.check()
+
+
+class HostTests(unittest.TestCase):
+    def test_a_scratch_database_whose_start_times_out_is_still_removed(self):
+        host, commands = Host({"POSTGRES_USER": "u", "POSTGRES_DB": "d"}), []
+
+        def run(label, args, **kwargs):
+            commands.append(args[1])
+            if args[1] == "run":
+                raise CommandTimedOut("Start scratch database timed out")
+            return ""
+
+        host._run = run
+        with self.assertRaises(CommandTimedOut):
+            host.restore_check("image", Path("dump"), "scratch")
+        self.assertEqual(commands, ["run", "rm"])
+
+    def test_a_file_hash_matches_the_hash_of_its_bytes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "dump"
+            path.write_bytes(b"x" * (3 * 1024 * 1024 + 5))
+            self.assertEqual(manifests.file_sha256(path), manifests.sha256(path.read_bytes()))
+
+    def test_a_malformed_webhook_address_does_not_raise(self):
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertFalse(alert.send("https://[not-an-address", "message"))
 
 
 class EnvFileTests(unittest.TestCase):

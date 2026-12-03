@@ -11,9 +11,9 @@ def send(webhook: str, message: str) -> bool:
     if not webhook.startswith("https://"):
         print("Alert not sent: no webhook is configured", file=sys.stderr)
         return False
-    request = Request(webhook, data=json.dumps({"text": message}).encode(),
-                      headers={"Content-Type": "application/json"})
     try:
+        request = Request(webhook, data=json.dumps({"text": message}).encode(),
+                          headers={"Content-Type": "application/json"})
         with urlopen(request, timeout=10) as response:
             return 200 <= response.status < 300
     except Exception as failed:  # the webhook address is a secret, so only the error's type is printed

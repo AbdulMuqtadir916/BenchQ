@@ -150,10 +150,10 @@ class Host:
     def restore_check(self, image: str, path: Path, name: str) -> tuple[str, str]:
         """Restore into a throwaway Postgres with no network, and return its revision and row counts."""
         user, database = self.settings["POSTGRES_USER"], self.settings["POSTGRES_DB"]
-        self._run("Start scratch database", [
-            "docker", "run", "--detach", "--name", name, "--network", "none", "--env", f"POSTGRES_USER={user}",
-            "--env", f"POSTGRES_DB={database}", "--env", "POSTGRES_HOST_AUTH_METHOD=trust", image])
-        try:
+        try:  # a start that fails or times out can still leave the container behind
+            self._run("Start scratch database", [
+                "docker", "run", "--detach", "--name", name, "--network", "none", "--env", f"POSTGRES_USER={user}",
+                "--env", f"POSTGRES_DB={database}", "--env", "POSTGRES_HOST_AUTH_METHOD=trust", image])
             for attempt in range(60):
                 try:  # TCP only answers once the image's first-start setup has finished
                     self._run("Wait for scratch database",
