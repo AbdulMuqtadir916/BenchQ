@@ -22,6 +22,8 @@ jobs:
       frontend: ${{ steps.paths.outputs.frontend }}
       extension: ${{ steps.paths.outputs.extension }}
       backend: ${{ steps.paths.outputs.backend }}
+      runtime: ${{ steps.paths.outputs.runtime }}
+      backend-shards: ${{ steps.paths.outputs.backend-shards }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -33,6 +35,7 @@ jobs:
           frontend=false
           extension=false
           backend=false
+          runtime=false
 
           # The first parent of the PR merge commit is the base that this CI run tests against.
           # Disable rename detection so both the old and new paths are considered.
@@ -40,11 +43,18 @@ jobs:
           git diff --name-only --no-renames -z HEAD^1 HEAD > "$RUNNER_TEMP/benchq-changed-paths"
           while IFS= read -r -d '' path; do
             case "$path" in
+              operations/*.md)
+                ;;
+              Dockerfile.*|docker-compose.yml|.dockerignore|operations/*|scripts/qa/frontend-docker/*|scripts/qa/backend-docker/*)
+                runtime=true
+                frontend=true
+                backend=true
+                ;;
               backend/auth/policy_table.json|src/mocks/data/*|src/lib/api/dto/demo-ids.json)
                 frontend=true
                 backend=true
                 ;;
-              backend/*|pytest.ini|Dockerfile.backend|docker-compose.yml|.dockerignore)
+              backend/*|pytest.ini)
                 backend=true
                 ;;
               extension/*|.nvmrc)
@@ -62,11 +72,13 @@ jobs:
                 frontend=true
                 extension=true
                 backend=true
+                runtime=true
                 break
                 ;;
             esac
           done < "$RUNNER_TEMP/benchq-changed-paths"
-          printf 'frontend=%s\nextension=%s\nbackend=%s\n' "$frontend" "$extension" "$backend" >> "$GITHUB_OUTPUT"
+          printf 'frontend=%s\nextension=%s\nbackend=%s\nruntime=%s\n' "$frontend" "$extension" "$backend" "$runtime" >> "$GITHUB_OUTPUT"
+          printf 'backend-shards=%s\n' "$(jq -cn '[range(12)]')" >> "$GITHUB_OUTPUT"
 
   frontend:
     needs: changes
@@ -110,11 +122,16 @@ jobs:
       # The store's own build: https only, no local address, no all-sites access. Fails here instead of in review.
       - run: npm --prefix extension run build:store
 
-  backend:
+  backend-shards:
+    name: backend (${{ matrix.shard }})
     needs: changes
     if: ${{ always() && !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.backend != 'false') }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.changes.outputs.backend-shards || '[0]') }}
     services:
       # Mirrors docker-compose's db-test service: same image, user and database, on port 5433.
       db-test:
@@ -132,6 +149,8 @@ jobs:
           --health-retries 10
     env:
       TEST_DATABASE_URL: postgresql://jobnavigator:password@localhost:5433/jobnavigator_test
+      BENCHQ_TEST_SHARD: ${{ matrix.shard }}
+      BENCHQ_TEST_SHARD_COUNT: ${{ strategy.job-total }}
     steps:
       - uses: actions/checkout@v4
       # The backend image runs Python 3.12 (Dockerfile.backend).
@@ -142,7 +161,83 @@ jobs:
           cache-dependency-path: backend/requirements.txt
       - run: pip install -r backend/requirements.txt
       # "live" tests hit a running stack over HTTP; there is none here.
-      - run: python -m pytest backend/tests -q -o asyncio_mode=auto -m "not live" -p no:cacheprovider
+      - run: python -m pytest backend/tests -q -o asyncio_mode=auto -m "not live" -p no:cacheprovider -p backend.tests.ci_shard --durations=15
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: backend-${{ github.run_attempt }}-${{ matrix.shard }}
+          path: backend-shard.json
+          if-no-files-found: error
+          retention-days: 3
+
+  backend-pure:
+    needs: changes
+    if: ${{ always() && !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.backend != 'false') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      BENCHQ_TEST_SHARD: pure
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - run: pip install -r backend/requirements.txt
+      - run: python -m pytest backend/tests -q -o asyncio_mode=auto -m "not live" -p no:cacheprovider -p backend.tests.ci_shard --durations=15
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: backend-${{ github.run_attempt }}-pure
+          path: backend-shard.json
+          if-no-files-found: error
+          retention-days: 3
+
+  operations:
+    needs: changes
+    if: ${{ always() && !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.runtime != 'false') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s operations/tests -v
+
+  frontend_image:
+    needs: changes
+    if: ${{ always() && !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.runtime != 'false' || needs.changes.outputs.frontend != 'false') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: .nvmrc
+      - name: Build the frontend artifact
+        run: docker build --platform linux/amd64 --file Dockerfile.frontend --build-arg NEXT_PUBLIC_LIVE_MODULES=applications,inbox --tag benchq-frontend:ci .
+      - name: Check packaged frontend without local source mounts
+        run: node scripts/qa/frontend-docker/smoke.mjs benchq-frontend:ci
+
+  backend_image:
+    needs: changes
+    if: ${{ always() && !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.runtime != 'false' || needs.changes.outputs.backend != 'false') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: .nvmrc
+      - name: Build the backend artifact with the checked commit
+        run: docker build --platform linux/amd64 --file Dockerfile.backend --build-arg BUILD_SHA="$GITHUB_SHA" --tag benchq-backend:ci .
+      - name: Check packaged API and worker against isolated Postgres
+        run: node scripts/qa/backend-docker/smoke.mjs benchq-backend:ci linux/amd64
 
   # Secret scan of the PR with the pinned gitleaks release (not the Marketplace action), rules and allowlists in the
   # base branch's .gitleaks.toml. Runs on every PR, whatever the paths. Two scans, both required to pass:
@@ -228,9 +323,39 @@ jobs:
           "$RUNNER_TEMP/gitleaks/gitleaks" git --config "$RUNNER_TEMP/gitleaks.toml" --ignore-gitleaks-allow --redact \
             --no-banner --verbose --log-opts="${merge_base}..${net}" .
 
+  backend:
+    name: backend
+    needs: [changes, backend-shards, backend-pure]
+    if: ${{ always() && !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.backend != 'false') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check backend job results
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          SHARDS: ${{ needs.backend-shards.result }}
+          PURE: ${{ needs.backend-pure.result }}
+        run: |
+          if [[ "$CHANGES" != success || "$SHARDS" != success || "$PURE" != success ]]; then
+            echo "::error::Expected successful path detection and backend jobs"
+            exit 1
+          fi
+      - uses: actions/checkout@v4
+        if: ${{ !cancelled() }}
+      - uses: actions/download-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          pattern: backend-${{ github.run_attempt }}-*
+          path: ${{ runner.temp }}/backend-shards
+      - name: Check every backend test ran once and write the summary
+        if: ${{ !cancelled() }}
+        env:
+          BACKEND_SHARDS: ${{ needs.changes.outputs.backend-shards }}
+        run: python3 backend/tests/ci_shard.py "$RUNNER_TEMP/backend-shards" "$BACKEND_SHARDS"
+
   required:
     name: CI required
-    needs: [changes, frontend, extension, backend, gitleaks]
+    needs: [changes, frontend, extension, backend, operations, frontend_image, backend_image, gitleaks]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -242,10 +367,16 @@ jobs:
           FRONTEND: ${{ needs.frontend.result }}
           EXTENSION: ${{ needs.extension.result }}
           BACKEND: ${{ needs.backend.result }}
+          OPERATIONS: ${{ needs.operations.result }}
+          FRONTEND_IMAGE: ${{ needs.frontend_image.result }}
+          BACKEND_IMAGE: ${{ needs.backend_image.result }}
           GITLEAKS: ${{ needs.gitleaks.result }}
           EXPECTED_FRONTEND: ${{ needs.changes.outputs.frontend == 'false' && 'skipped' || 'success' }}
           EXPECTED_EXTENSION: ${{ needs.changes.outputs.extension == 'false' && 'skipped' || 'success' }}
           EXPECTED_BACKEND: ${{ needs.changes.outputs.backend == 'false' && 'skipped' || 'success' }}
+          EXPECTED_OPERATIONS: ${{ needs.changes.outputs.runtime == 'false' && 'skipped' || 'success' }}
+          EXPECTED_FRONTEND_IMAGE: ${{ needs.changes.outputs.runtime == 'false' && needs.changes.outputs.frontend == 'false' && 'skipped' || 'success' }}
+          EXPECTED_BACKEND_IMAGE: ${{ needs.changes.outputs.runtime == 'false' && needs.changes.outputs.backend == 'false' && 'skipped' || 'success' }}
         run: |
           check() {
             if [[ "$2" != "$3" ]]; then
@@ -257,5 +388,8 @@ jobs:
           check frontend "$FRONTEND" "$EXPECTED_FRONTEND"
           check extension "$EXTENSION" "$EXPECTED_EXTENSION"
           check backend "$BACKEND" "$EXPECTED_BACKEND"
+          check operations "$OPERATIONS" "$EXPECTED_OPERATIONS"
+          check frontend_image "$FRONTEND_IMAGE" "$EXPECTED_FRONTEND_IMAGE"
+          check backend_image "$BACKEND_IMAGE" "$EXPECTED_BACKEND_IMAGE"
           # Never path-gated, so anything but success (a skip included) fails.
           check gitleaks "$GITLEAKS" success

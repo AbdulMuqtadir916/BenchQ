@@ -435,7 +435,12 @@ def test_a_day_when_the_clocks_change_is_23_hours_long(anonymous_client, test_db
     assert (day("07"), day("08"), day("09")) == (["end of 7th"], ["end of 8th", "start of 8th"], ["start of 9th"])
 
 
-@pytest.mark.parametrize("cursor", ["nonsense", "12_notauuid", "x_y", f"99999999999999999999_{uuid.uuid4()}"])
+@pytest.mark.parametrize("cursor", [
+    "nonsense",
+    "12_notauuid",
+    "x_y",
+    pytest.param(f"99999999999999999999_{uuid.uuid4()}", id="timestamp-overflow"),
+])
 def test_a_bad_cursor_is_refused(api_client, world, cursor):
     assert api_client.get(f"{world.url}?cursor={cursor}").status_code == 400
 
