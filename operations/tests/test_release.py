@@ -1,9 +1,11 @@
 """Release inputs that must stay in step, and delivery of configuration values through Compose itself."""
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
 import tempfile
+import textwrap
 import unittest
 from unittest import mock
 
@@ -32,6 +34,20 @@ class ReleaseTests(unittest.TestCase):
         self.assertIn("vars.BENCHQ_PUBLISH_ENABLED == 'true'", WORKFLOW)
         self.assertEqual(WORKFLOW.count("vars.BENCHQ_DEPLOY_ENABLED == 'true'"), 3)
         self.assertNotIn("cancel-in-progress: true", WORKFLOW)
+
+    def test_a_release_gets_every_output_ci_declares(self):
+        # release.yml calls ci.yml on a push: its change detection must still say what to run, shard list included.
+        job = (ROOT / ".github/workflows/ci.yml").read_text().split("\n  changes:\n")[1].split("\n  frontend:\n")[0]
+        declared = set(re.findall(r"^      ([a-z-]+): \$\{\{ steps\.paths", job, re.M))
+        script = textwrap.dedent(job.split("        run: |\n")[1])
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "output"
+            subprocess.run(["bash", "-euo", "pipefail", "-c", script], check=True,
+                           env=dict(os.environ, GITHUB_EVENT_NAME="push", GITHUB_OUTPUT=str(output)))
+            values = dict(line.split("=", 1) for line in output.read_text().splitlines())
+        self.assertEqual(set(values), declared)
+        self.assertEqual(json.loads(values.pop("backend-shards")), list(range(12)))
+        self.assertEqual(set(values.values()), {"true"})
 
     def test_an_incomplete_configuration_is_refused(self):
         complete = {name: "value" for name in SETTINGS["required"]}

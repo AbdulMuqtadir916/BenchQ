@@ -37,6 +37,7 @@ jobs:
           extension=false
           backend=false
           runtime=false
+          printf 'backend-shards=%s\n' "$(jq -cn '[range(12)]')" >> "$GITHUB_OUTPUT"
 
           # A release (called from main) checks everything.
           if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then
@@ -85,7 +86,6 @@ jobs:
             esac
           done < "$RUNNER_TEMP/benchq-changed-paths"
           printf 'frontend=%s\nextension=%s\nbackend=%s\nruntime=%s\n' "$frontend" "$extension" "$backend" "$runtime" >> "$GITHUB_OUTPUT"
-          printf 'backend-shards=%s\n' "$(jq -cn '[range(12)]')" >> "$GITHUB_OUTPUT"
 
   frontend:
     needs: changes
