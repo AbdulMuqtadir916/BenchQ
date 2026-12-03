@@ -1,0 +1,32 @@
+{
+  "schemaVersion": "2.2",
+  "description": "BenchQ: deploy one tested release",
+  "parameters": {
+    "release": {
+      "type": "String",
+      "allowedPattern": "^[0-9]{1,12}-[0-9a-f]{12}$"
+    },
+    "manifestSha256": {
+      "type": "String",
+      "allowedPattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "configVersion": {
+      "type": "String",
+      "allowedPattern": "^[0-9]{1,9}$"
+    }
+  },
+  "mainSteps": [
+    {
+      "action": "aws:runShellScript",
+      "name": "run",
+      "inputs": {
+        "timeoutSeconds": "7200",
+        "runCommand": [
+          "export HOME=/root",
+          "cd /opt/benchq",
+          "exec python3 -m operations.deployer.deploy deploy --release '{{ release }}' --manifest-sha256 '{{ manifestSha256 }}' --config-version '{{ configVersion }}'"
+        ]
+      }
+    }
+  ]
+}

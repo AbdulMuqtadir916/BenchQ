@@ -1,0 +1,18 @@
+{
+  "schemaVersion": "2.2",
+  "description": "BenchQ: read the deployed release",
+  "mainSteps": [
+    {
+      "action": "aws:runShellScript",
+      "name": "run",
+      "inputs": {
+        "timeoutSeconds": "7200",
+        "runCommand": [
+          "export HOME=/root",
+          "cd /opt/benchq",
+          "exec python3 -m operations.deployer.deploy status"
+        ]
+      }
+    }
+  ]
+}
