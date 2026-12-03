@@ -9,6 +9,7 @@ from sqlalchemy import text
 from backend import startup_checks
 from backend.build_info import build_commit
 from backend.deployment import check_worker_state, validation_mode
+from backend.logging_setup import redact
 
 
 def check(role: str) -> None:
@@ -40,7 +41,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         check(args.role)
     except Exception as refused:
-        print(f"Readiness check failed ({type(refused).__name__})", file=sys.stderr)
+        # A plain RuntimeError is this app's own refusal and names no values; other messages can, so only their type.
+        reason = redact(str(refused)) if type(refused) is RuntimeError else type(refused).__name__
+        print(f"Readiness check failed: {reason}", file=sys.stderr)
         return 1
     print(f"{args.role} ready")
     return 0

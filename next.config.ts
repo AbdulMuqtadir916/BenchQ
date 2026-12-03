@@ -18,8 +18,9 @@ const PAGE_HEADERS = [
 const PAGE_HEADERS_SOURCE = "/((?!api(?:/|$)|health$).*)";
 
 const nextConfig: NextConfig = {
-  // Package the server and its traced dependencies for the frontend runtime image.
-  output: "standalone",
+  // Standalone output only for the frontend image (Dockerfile.frontend). A host install runs `next start`,
+  // which Next.js does not support with standalone output.
+  output: process.env.BENCHQ_STANDALONE === "1" ? "standalone" : undefined,
   // No `X-Powered-By: Next.js`.
   poweredByHeader: false,
   // Hide the Next.js "N" indicator so it doesn't sit on the design preview.

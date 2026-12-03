@@ -39,8 +39,9 @@ hot reload and local checks; container-only startup builds the frontend inside D
    `pnpm typecheck && pnpm lint && pnpm test`
    *Done when* all three exit 0. Backend tests run on Postgres: `docs/integration/README.md`, "Tests run on Postgres".
 
-After changing frontend source or its build settings, rebuild with `docker compose build frontend`,
-then run `docker compose up -d`. Compose reads interpolation settings from the shell or root `.env`,
+The frontend is a built image, while the backend runs your working tree. After a `git pull`, or after changing
+frontend source or its build settings, run `docker compose up -d --build`, or the old screens run against the
+new backend. Compose reads interpolation settings from the shell or root `.env`,
 not `.env.local`; alternatively use `docker compose --env-file .env.local build frontend`. Only explicitly
 listed public settings go to the frontend build. Its default optional live modules are `applications,inbox`.
 Backend secrets stay in `backend/.env`. Local frontend defaults target Linux amd64 to match the release

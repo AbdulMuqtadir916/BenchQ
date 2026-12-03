@@ -221,14 +221,32 @@ def test_runtime_checks_before_migration_and_executes_one_process(monkeypatch, r
     assert events == ["config:" + role] + (["migrate"] if migrates else []) + ["exec"]
 
 
-def test_migration_failure_never_executes_app(monkeypatch):
+def test_migration_failure_never_executes_app(monkeypatch, caplog):
+    from backend.logging_setup import format_exception
     from backend.scripts import db_upgrade
+    monkeypatch.setattr(start_runtime, "configure_logging", lambda: None)
     monkeypatch.setattr(start_runtime.startup_checks, "require_config", lambda _: None)
     monkeypatch.setattr(db_upgrade, "main", Mock(side_effect=RuntimeError("planted migration failure")))
     execute = Mock()
     monkeypatch.setattr(start_runtime.os, "execv", execute)
     assert start_runtime.main(["--role", "api"]) == 1
     execute.assert_not_called()
+    # The reason must reach the log: it is where the developer reads how to fix the database.
+    failure = next(r for r in caplog.records if r.name == start_runtime.__name__)
+    assert "planted migration failure" in format_exception(failure.exc_info[1])
+
+
+@pytest.mark.parametrize("error,shown,hidden", [
+    (RuntimeError("Worker state is stale"), "Worker state is stale", None),
+    (ValueError("planted-private-value"), "ValueError", "planted-private-value"),
+])
+def test_readiness_reports_its_own_reason_only(monkeypatch, capsys, error, shown, hidden):
+    from backend.scripts import check_ready
+    monkeypatch.setattr(check_ready, "check", Mock(side_effect=error))
+    assert check_ready.main(["--role", "worker"]) == 1
+    printed = capsys.readouterr().err
+    assert shown in printed
+    assert hidden is None or hidden not in printed
 
 
 def test_mistyped_controls_fail_without_echoing_values(monkeypatch, capsys):

@@ -52,7 +52,7 @@ API, worker, and one-shot migration command use the same backend image digest.
 Observed implementation requirements:
 
 Current main (`466dbfee`) names **Caddy** in `next.config.ts`, while the supplied live-site audit reports
-**nginx** and no HSTS header. T09 must establish the actual server routing/TLS/HSTS configuration before
+**nginx**. T09 must establish the actual server routing/TLS/HSTS configuration before
 cutover. Preserve the verified existing proxy; no proxy migration is requested by this plan.
 
 - `.dockerignore` currently excludes everything except `backend/`. Introduce separate Dockerfile-specific
@@ -313,13 +313,18 @@ these are assigned setup tasks rather than an unresolved access concern.
 
 ### Implementation tracker
 
-Last updated: **2026-12-02**. Status: **review fixes committed; actual packaged images verified locally; GitHub CI and backend-owner review pending**.
-Branch: `chore/frontend-docker`; existing [draft #178](https://github.com/AbdulMuqtadir916/BenchQ/pull/178)
-is the combined PR. The user reviewed the implementation and selected read-only production validation;
-scoped commits contain only CI/CD work. Unrelated cost guides, `aws-setup.md`, and QA files are excluded.
-The existing draft is updated for normal CI/review; it is not approved or merged.
-Base main is `466dbfee`; its merge was completed in `1be50143`. Production is unchanged.
-Next: pass GitHub CI, finish review/merge of combined PR 1, then start **T05** in PR 2. T09–T16 remain uncompleted setup/rollout tasks.
+Last updated: **2026-12-03**. Status: **combined PR 1 open and awaiting backend-owner review**.
+Branch: `chore/frontend-docker`; [PR #178](https://github.com/AbdulMuqtadir916/BenchQ/pull/178)
+is the combined PR. The user selected read-only production validation; scoped commits contain only CI/CD
+work. Unrelated cost guides, `aws-setup.md`, and QA files are excluded. Base main is `466dbfee`, merged in
+`1be50143`. Hosted CI passed on `75f3606e`; the review fixes below need their own CI run. Production is unchanged.
+Next: finish review/merge of combined PR 1, then start **T05** in PR 2. T09–T16 remain uncompleted setup/rollout tasks.
+
+**Review fixes (2026-12-03):** startup migration failures log their masked message and traceback; standalone
+output is limited to the frontend image, so a host `next start` is unchanged; readiness reports its own refusal
+reason; production Compose requires the database user and name; the README says to rebuild after a pull.
+Local checks: typecheck, lint (two existing warnings), 1,144 frontend tests, 7 operations checks, frontend
+image smoke check, and the full non-live backend suite pass.
 
 Use `[x]` only when a task's exit criteria and applicable checks pass. Local implementation, PR merge,
 and production activation are distinct states. After completing a task, record evidence, update the

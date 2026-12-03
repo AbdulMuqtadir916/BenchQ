@@ -42,7 +42,8 @@ using the frozen lockfile.
 
 ## Runtime
 
-The final image runs standalone `server.js` as the unprivileged `node` user. It includes `public` and
+`Dockerfile.frontend` sets `BENCHQ_STANDALONE=1`, the only thing that turns standalone output on; a host
+install (`pnpm build && pnpm start`) is unchanged. The final image runs standalone `server.js` as the unprivileged `node` user. It includes `public` and
 `.next/static`; no dependency installation is needed on the production host. Port is `3000`, listening
 on `0.0.0.0` inside the container. Keep the writable Next.js cache available to the runtime user.
 

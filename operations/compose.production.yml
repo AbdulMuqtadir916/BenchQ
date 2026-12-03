@@ -51,8 +51,8 @@ services:
     restart: unless-stopped
     logging: *logging
     environment:
-      POSTGRES_USER: ${POSTGRES_USER:-jobnavigator}
-      POSTGRES_DB: ${POSTGRES_DB:-jobnavigator}
+      POSTGRES_USER: ${POSTGRES_USER:?Supply the existing database user}
+      POSTGRES_DB: ${POSTGRES_DB:?Supply the existing database name}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Supply the existing database password securely}
     volumes:
       - pgdata:/var/lib/postgresql/data
