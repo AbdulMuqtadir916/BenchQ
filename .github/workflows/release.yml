@@ -47,8 +47,9 @@ jobs:
           NEXT_PUBLIC_LIVE_MODULES: ${{ vars.NEXT_PUBLIC_LIVE_MODULES }}
           NEXT_PUBLIC_MOCK_DELAY_MS: ${{ vars.NEXT_PUBLIC_MOCK_DELAY_MS || '60' }}
         run: |
-          # An unset list would silently ship a production build that runs on mock data.
-          test -n "$NEXT_PUBLIC_LIVE_MODULES" || { echo "::error::Set the NEXT_PUBLIC_LIVE_MODULES variable"; exit 1; }
+          # An unset list would silently ship a production build that runs on mock data. GitHub cannot save an empty
+          # variable, so a deliberate "no optional module is live" is written `none`, which names no module.
+          test -n "$NEXT_PUBLIC_LIVE_MODULES" || { echo "::error::Set NEXT_PUBLIC_LIVE_MODULES (a list, or none)"; exit 1; }
           docker build --platform linux/amd64 --file Dockerfile.frontend \
             --build-arg NEXT_PUBLIC_LIVE_MODULES="$NEXT_PUBLIC_LIVE_MODULES" \
             --build-arg NEXT_PUBLIC_MOCK_DELAY_MS="$NEXT_PUBLIC_MOCK_DELAY_MS" --tag benchq-frontend:release .

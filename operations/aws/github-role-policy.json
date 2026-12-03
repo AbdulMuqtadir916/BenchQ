@@ -16,7 +16,12 @@
       "Sid": "ReadCommandResults",
       "Effect": "Allow",
       "Action": "ssm:GetCommandInvocation",
-      "Resource": "*"
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestedRegion": "REGION"
+        }
+      }
     },
     {
       "Sid": "WriteRuntimeConfiguration",

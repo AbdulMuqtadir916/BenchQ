@@ -78,6 +78,10 @@ placeholders in [`aws/`](aws/).
 
 No SSH port is opened for deployments and no key is stored in GitHub.
 
+AWS cannot limit `ssm:GetCommandInvocation` to particular commands or servers, so the release role may read any
+command's output in that region if it knows the command id. It is given no way to list ids. Do not run other SSM
+commands that print secrets in this account and region.
+
 ### GitHub
 
 Create the `production` environment, restricted to `main`, with no required reviewer.
@@ -123,7 +127,8 @@ WantedBy=multi-user.target
 
 ## Turning it on (T11–T15)
 
-1. Set `NEXT_PUBLIC_LIVE_MODULES` and `BENCHQ_PUBLISH_ENABLED=true`. Merges now publish images; nothing deploys.
+1. Set `NEXT_PUBLIC_LIVE_MODULES` (the live modules, comma separated, or `none` to keep every optional module on
+   mock data) and `BENCHQ_PUBLISH_ENABLED=true`. Merges now publish images; nothing deploys.
 2. Rehearse on a separate server or instance: a normal release, a migration, each failure above, a reboot in the
    middle, and a real restore from an S3 backup. Record how long each takes.
 3. Cut production over to Compose by hand with a published pair (README.md, "Maintenance and controlled
