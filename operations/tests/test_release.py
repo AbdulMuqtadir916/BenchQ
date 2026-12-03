@@ -10,7 +10,7 @@ import unittest
 from unittest import mock
 
 from operations.deployer import envfile
-from operations.release import compatibility, publish
+from operations.release import compatibility, live_modules, publish
 
 ROOT = Path(__file__).resolve().parents[2]
 SETTINGS = json.loads((ROOT / "operations/release/backend-settings.json").read_text())
@@ -35,6 +35,13 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(len(seconds), WORKFLOW.count("aws-actions/configure-aws-credentials@"))
         longest = max(int(value) for value in re.findall(r"timeout-minutes: (\d+)", WORKFLOW))
         self.assertGreater(min(seconds), longest * 60)
+
+    def test_a_misspelt_or_unset_module_list_stops_the_build(self):
+        for good in ("none", "inbox", " applications , inbox "):
+            self.assertEqual(live_modules.problem(good), "", good)
+        for bad in ("", ",", "inbx", "applications inbox", "inbox,none", "Inbox", "candidates"):
+            self.assertIn("NEXT_PUBLIC_LIVE_MODULES", live_modules.problem(bad), bad)
+        self.assertIn("python3 -m operations.release.live_modules", WORKFLOW)
 
     def test_publishing_and_deploying_are_off_unless_switched_on(self):
         self.assertIn("vars.BENCHQ_PUBLISH_ENABLED == 'true'", WORKFLOW)
