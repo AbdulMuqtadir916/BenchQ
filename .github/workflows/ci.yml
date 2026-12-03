@@ -292,7 +292,7 @@ jobs:
         with:
           pattern: backend-${{ github.run_attempt }}-*
           path: ${{ runner.temp }}/backend-shards
-      - name: Verify backend test coverage
+      - name: Check every backend test ran once and write the summary
         if: ${{ !cancelled() }}
         env:
           BACKEND_SHARDS: ${{ needs.changes.outputs.backend-shards }}

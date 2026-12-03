@@ -293,18 +293,16 @@ docker compose up -d db-test backend      # db-test is a throwaway Postgres on p
 docker compose exec -T backend python -m pytest backend/tests -q -o asyncio_mode=auto -m "not live" -p no:cacheprovider
 ```
 
-The schema is built once per database-backed run by `alembic upgrade head`, and tables are emptied
-before each database-backed test. Tests marked `no_db` skip this setup and fail if they try to connect.
-GitHub Actions runs them in a job without PostgreSQL alongside 12 integration shards with separate
-database services. The required `backend` check verifies the combined test inventory, publishes
-the total pytest outcomes on the Actions run's Summary page, and reports to `CI required`.
-Use **Re-run all jobs**
-for a CI retry so the coverage artifacts come from the same attempt.
+The schema is built once per run by `alembic upgrade head`, and every table is emptied before each test that uses the
+database. Tests marked `no_db` skip both and fail if they try to connect, so they need no `db-test`:
+`docker compose exec -T backend python -m pytest backend/tests -q -o asyncio_mode=auto -m no_db -p no:cacheprovider`
+runs only them. Any other test needs the database even if it never touches it, because its tables are emptied first.
+GitHub Actions runs the `no_db` tests in one job without PostgreSQL and the rest across 12 shards, each with its own
+database. The required `backend` check makes sure every test ran exactly once, and the run's Summary page shows the
+totals, each job's time, and every failed or skipped test by name. To retry a failed run, use **Re-run all jobs**:
+the check reads only the current attempt's shard reports.
 Tests refuse to run against a database whose name does not end in `_test`. To run pytest on your machine
 instead of in the container, set `TEST_DATABASE_URL=postgresql://jobnavigator:password@localhost:5433/jobnavigator_test`.
-Every test needs that database, even one that never touches it (`test_resume_tailor_competency_gate.py`,
-`test_phone_numbers.py`): `backend/tests/conftest.py` empties the tables before each test. To run such a file without
-a database, add `--noconftest`.
 A test that needs a row another table points to (a `Job` for `job_runs.target_job_id`, a `Search` for
 `scrape_log.search_id`) must create it first: the foreign keys are real now (`tests/r4_support.make_job`).
 CI (`.github/workflows/ci.yml`) starts on every PR into `main` and runs the suites affected by its changed files.
