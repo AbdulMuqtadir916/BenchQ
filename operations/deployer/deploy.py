@@ -383,12 +383,12 @@ class Deployer:
         self._check_live_revision(state)
         journal = self._journal("deploy", release_id, state)
         self._switch(journal, state, candidate, release)
-        self._record(journal, dict(
+        note = self._record(journal, dict(
             candidate, sequence=release["sequence"], attempted=release["sequence"], release_id=release_id,
             revision=release["schema"]["target_revision"], image_head=release["schema"]["target_revision"],
             compatibility=None, previous={key: state[key] for key in ("commit", "images", "release_id")},
         ))
-        return f"deployed {release_id}"
+        return f"deployed {release_id}{note}"
 
     def refresh_config(self, config_version: int) -> str:
         """Recreate the current images with another configuration version; back to the old one if that fails."""
@@ -398,8 +398,8 @@ class Deployer:
         candidate = dict(state, config_version=config_version)
         journal = self._journal("refresh-config", state["release_id"], state)
         self._switch(journal, state, candidate, None)
-        self._record(journal, candidate)
-        return f"configuration {config_version} active"
+        note = self._record(journal, candidate)
+        return f"configuration {config_version} active{note}"
 
     def _ready(self) -> dict:
         if (self.root / "disabled").exists():
@@ -419,7 +419,8 @@ class Deployer:
         return {"action": action, "release_id": release_id, "revision": state["revision"], "steps": [],
                 "step": "checking", "status": "done"}  # nothing is unresolved until maintenance starts
 
-    def _record(self, journal: dict, state: dict) -> None:
+    def _record(self, journal: dict, state: dict) -> str:
+        """Record a release that is serving, then tidy up. Returns anything to add to the success message."""
         self._write("state.json", state)
         if not state.get("compatibility"):
             self._record_path().unlink(missing_ok=True)
@@ -431,6 +432,25 @@ class Deployer:
                 path.unlink()
             except OSError:
                 pass  # the release is recorded; a leftover file must not report it as failed
+        return self._remove_old_images(state)
+
+    def _remove_old_images(self, state: dict) -> str:
+        """Keep the serving pair and the one before it. Only this repository's two images are ever looked at."""
+        kept = {image for release in (state, state.get("previous") or {})
+                for image in release.get("images", {}).values()}
+        failed = 0
+        try:
+            for name in ("frontend", "backend"):
+                for image in self.host.local_images(manifests.IMAGE_PREFIX + name):
+                    if image in kept:
+                        continue
+                    try:
+                        self.host.remove_image(image)
+                    except CommandFailed:
+                        failed += 1  # Docker refuses an image that a container still uses
+        except Exception:  # the release is serving and recorded: tidying up must not report it as failed
+            return "; old images could not be cleaned up"
+        return f"; {failed} old image(s) could not be removed" if failed else ""
 
     def init(self, state: dict) -> str:
         """Record what production runs today. Reads the live revision; changes nothing."""

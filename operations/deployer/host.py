@@ -80,6 +80,15 @@ class Host:
             return False  # absent, or unknown: either way room is kept for it
         return True
 
+    def local_images(self, repository: str) -> list[str]:
+        """This repository's images on disk, as the digest references the deployer pulls."""
+        text = self._run("List images", ["docker", "image", "ls", "--digests", "--format",
+                                         "{{.Repository}}@{{.Digest}}", repository])
+        return sorted({line for line in text.splitlines() if line.startswith(f"{repository}@sha256:")})
+
+    def remove_image(self, image: str) -> None:
+        self._run("Remove old image", ["docker", "image", "rm", image])  # never forced
+
     def image_roots(self) -> list[Path]:
         """Where Docker writes images and volumes. Its containerd image store is a separate directory."""
         root = self._run("Find Docker storage", ["docker", "info", "--format", "{{.DockerRootDir}}"])

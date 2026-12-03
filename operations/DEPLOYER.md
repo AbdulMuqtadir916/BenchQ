@@ -25,7 +25,12 @@ Disk is checked before anything is pulled, on Docker's data directory, `/var/lib
 directory: 3 GB, plus three times the database when there is a migration, plus 7 GB for each backend image and 1 GB
 for each frontend image not yet on the server. Layers shared with the running images are not discounted. After
 measuring a real release, `BENCHQ_BACKEND_IMAGE_RESERVE_GB` and `BENCHQ_FRONTEND_IMAGE_RESERVE_GB` in `static.env`
-can change the two reserves. Old images are not removed automatically.
+can change the two reserves.
+
+After a release succeeds, the server keeps the serving images and the pair before it, and removes older
+`benchq-frontend` and `benchq-backend` images from GHCR. It never forces a removal and never touches Postgres,
+volumes, other images or anything built on the server. Nothing is removed after a held, rolled-back or blocked
+release; a removal that fails is mentioned in the success message.
 
 Once maintenance starts:
 
@@ -181,7 +186,8 @@ it to finish or end it with `pg_terminate_backend`. Only then read the revision.
 
 - Scheduled off-server backups. The S3 copies are taken only before a migration; the daily server dump stays local.
 - Resource monitoring (memory, disk, restarts) after a release.
-- Removal of old images.
+- Removal of old images from GHCR, or of images built on the server before the cutover (remove those by hand once the
+  old setup is no longer the fallback).
 - Backups of the auth volumes and LinkedIn directory.
 - Expiry of old configuration: Parameter Store keeps earlier versions, rotated secrets included.
 - Signed manifests: authenticity rests on only the release role being able to write `releases/` and run the documents.

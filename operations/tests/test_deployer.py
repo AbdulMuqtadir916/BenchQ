@@ -29,6 +29,7 @@ class FakeHost:
         self.free = 10 ** 12
         self.present = set()  # images already on disk
         self.stoppable = True
+        self.disk_images, self.removed = [], []
 
     def _maybe_fail(self, step):
         self.calls.append(step)
@@ -107,6 +108,13 @@ class FakeHost:
 
     def has_image(self, image):
         return image in self.present
+
+    def local_images(self, repository):
+        return [image for image in self.disk_images if image.startswith(repository + "@")]
+
+    def remove_image(self, image):
+        self._maybe_fail("remove image")
+        self.removed.append(image)
 
     def image_roots(self):
         return [Path("/docker")]
@@ -250,6 +258,32 @@ class DeployerTests(unittest.TestCase):
         self.host.stoppable = False
         self.assertEqual(self.run_deploy(self.release()), 2)
         self.assertIn("may still be running", self.host.alerts[-1])
+
+    def put_images_on_disk(self):
+        self.host.disk_images = [image for letter in "0123" for image in images(letter).values()]
+        self.host.disk_images.append("ghcr.io/else/other@sha256:" + "9" * 64)
+
+    def test_a_successful_release_keeps_its_images_and_the_previous_pair_only(self):
+        self.put_images_on_disk()
+        self.assertEqual(self.run_deploy(self.release()), 0)
+        older = set(images("0").values()) | set(images("3").values())
+        self.assertEqual(set(self.host.removed), older)  # 1 is the previous pair, 2 is serving
+
+    def test_nothing_is_removed_when_a_release_does_not_succeed(self):
+        for failure in ("pull", "start b validation", "migrate"):
+            with self.subTest(failure):
+                self.setUp()
+                self.put_images_on_disk()
+                self.host.failures = {failure}
+                self.assertNotEqual(self.run_deploy(self.release()), 0)
+                self.assertEqual(self.host.removed, [])
+
+    def test_a_failed_cleanup_does_not_fail_the_release(self):
+        self.put_images_on_disk()
+        self.host.failures = {"remove image"}
+        self.assertEqual(self.run_deploy(self.release()), 0)
+        self.assertIn("4 old image(s) could not be removed", self.host.alerts[-1])
+        self.assertEqual(self.state()["commit"], NEW)
 
     def test_a_full_disk_holds_before_anything_is_pulled(self):
         self.host.free = 10 * 1024 ** 3  # enough for the backup, not for two incoming images as well
