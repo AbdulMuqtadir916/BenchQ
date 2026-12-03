@@ -459,3 +459,15 @@ def test_review_and_verify_get_the_masked_employer_and_links_too(monkeypatch):
     assert "[NAME] Consulting" in seen[2]["prompt"] and "[NAME] Consulting" in seen[4]["prompt"]
     assert copy["experience"][0]["company"] == "Asha Verma Consulting"
     assert "Shipped the demos at ashaverma.dev/projects." in copy["experience"][0]["bullets"]
+
+
+def test_the_contact_lines_portfolio_is_masked_and_a_headlines_tools_stay(monkeypatch):
+    """Abdul's follow-up review (2026-12-03): a portfolio item reaches the "Contact line:" as written and went out whole;
+    tools in the headline must stay, so the tailor never reads its first lines as a header."""
+    seen = []
+    header = {**PRIVATE_BASE["header"], "title": "Senior Developer | ASP.NET, socket.io",
+              "contact_items": PRIVATE_BASE["header"]["contact_items"] + [{"text": "ashbuilds.dev", "url": ""}]}
+    _replies_from(monkeypatch, [ANALYSIS, DRAFT, REVIEW, DRAFT, VERIFY], seen)
+    _run({**PRIVATE_BASE, "header": header})
+    first = seen[0]["prompt"]
+    assert "ashbuilds" not in first and "Headline: Senior Developer | ASP.NET, socket.io" in first, first[:400]

@@ -175,3 +175,78 @@ def test_an_address_with_a_phone_like_run_in_it_is_masked_and_comes_back_whole(t
     assert "9876543210" not in sent and "5125550147" not in sent and private not in sent, sent
     assert "]]" not in sent and not [value for value in masked.values if "[" in value], (sent, masked.values)
     assert masked.unmask(sent) == text
+
+
+# ── The header of a whole résumé, a "Contact:" label, and .NET namespaces (2026-12-03) ─────────────────────────────────
+
+RESUME = ("Asha Verma\n"
+          "Senior .NET Developer\n"
+          "Hyderabad, India • ashbuilds.dev/work\n"
+          "ashportfolio.dev\n"
+          "\n"
+          "PROFESSIONAL SUMMARY\n"
+          "Built apps in asp.net/MVC with socket.io/redis.\n"
+          "Skills: asp.net, socket.io, h2o.ai\n"
+          "Demos at mysite.dev/demo\n")
+
+
+def test_a_whole_resumes_header_masks_an_address_standing_alone_and_the_body_keeps_its_tools():
+    masked = Masked()
+    sent = masked.mask(RESUME, header=True)
+    assert "ashbuilds" not in sent and "ashportfolio" not in sent, sent
+    for kept in ("Senior .NET Developer", "Hyderabad, India", "asp.net/MVC", "socket.io/redis",
+                 "Skills: asp.net, socket.io, h2o.ai"):
+        assert kept in sent, (kept, sent)
+    assert "mysite.dev/demo" in sent          # the known limit: a two-part address below the header, nothing around it
+    assert masked.unmask(sent) == RESUME
+
+
+def test_the_header_rule_is_off_unless_asked_for():
+    """The tailor masks parts of a résumé, whose first line may be a headline listing tools: no header there."""
+    sent = Masked().mask(RESUME)
+    assert "ashbuilds.dev/work" in sent and "ashportfolio.dev" in sent
+
+
+@pytest.mark.parametrize("text", [
+    "Asha Verma\nSkills: socket.io, asp.net, h2o.ai",                   # an inline heading ends the header
+    "Asha Verma\nSUMMARY\nsocket.io, asp.net",                           # so does a heading line
+    "Asha Verma\nTechnical Skills\nsocket.io, asp.net",
+    "Asha Verma\nl2\nl3\nl4\nl5\nl6\nsocket.io, asp.net",                # no heading: the header is six lines at most
+    "Asha Verma\nFull Stack Developer — React, Node.js, Express",       # in the header, a part with more in it stays
+])
+def test_a_tool_below_or_inside_the_header_stays(text):
+    assert Masked().mask(text, header=True) == text.replace("Asha Verma", "[NAME]")
+
+
+def test_a_tool_standing_alone_in_the_header_is_masked_and_comes_back():
+    """The cost of the header rule, kept in the docstring: the skills section, where it stays, usually names it too."""
+    masked = Masked()
+    text = "ASHA VERMA | Java | socket.io\nSkills: socket.io, Java"
+    sent = masked.mask(text, header=True)
+    assert sent == "[NAME] | Java | [LINK_1]\nSkills: socket.io, Java"
+    assert masked.unmask(sent) == text
+
+
+@pytest.mark.parametrize("text,private", [
+    ("Contact line: Austin, TX | ashbuilds.dev | H-1B", "ashbuilds.dev"),    # the tailor's contact line
+    ("Contact: Hyderabad • AshBuilds.Dev/Work", "AshBuilds.Dev/Work"),
+    ("CONTACT INFO: ashbuilds.io", "ashbuilds.io"),
+])
+def test_a_line_labelled_contact_is_a_contact_line(text, private):
+    masked = Masked()
+    sent = masked.mask(text, name="Asha Verma")
+    assert private.lower() not in sent.lower() and "[LINK_1]" in sent, sent
+    assert masked.unmask(sent) == text
+
+
+def test_a_headline_listing_tools_keeps_them():
+    text = "Headline: Senior Developer | ASP.NET, socket.io, h2o.ai\nContact line: Austin, TX | H-1B"
+    assert Masked().mask(text, name="Asha Verma") == text
+
+
+@pytest.mark.parametrize("text", [
+    "Used Microsoft.AspNetCore.App and Microsoft.Extensions.Hosting.App",
+    "System.Web.App, system.net.http.app",
+])
+def test_a_dotnet_namespace_stays(text):
+    assert Masked().mask(text, name="Asha Verma", header=True) == text

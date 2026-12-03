@@ -204,7 +204,7 @@ async def read_resume(text: str, kind: str, db, firm_id=None, name: str | None =
     note = PDF_INPUT_NOTE if kind == "pdf" else DOCX_INPUT_NOTE
     # Name, emails, phones and links out before the text leaves for OpenRouter (Zuhair 2026-12-01); back in the reply.
     masked = pii.Masked()
-    sent = masked.mask(text, name=name)
+    sent = masked.mask(text, name=name, header=True)     # the whole résumé: its first lines are its header
     if masked.values:
         note = f"{note}\n{pii.NOTE}"
     # Plain replace, never .format (the rules hold braces); {resume} last, so a résumé printing "{input_note}" stays.

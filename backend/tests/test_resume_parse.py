@@ -408,6 +408,17 @@ async def test_the_model_reads_no_name_email_phone_or_link_and_the_parse_gets_th
 
 
 @pytest.mark.asyncio
+async def test_the_parser_masks_a_portfolio_in_the_header_and_keeps_the_tools_below(test_db, model, monkeypatch):
+    """The parser sends the whole résumé, so its header is a contact block (Abdul's follow-up review, 2026-12-03)."""
+    sent = _answering(monkeypatch, ANSWER)
+    text = ("Asha Verma\nSenior .NET Developer\nHyderabad, India | ashbuilds.dev\n\nSUMMARY\n"
+            "Built apps in asp.net/MVC with socket.io/Redis.\nSkills: asp.net, socket.io\n")
+    await parser.read_resume(text, "pdf", test_db)
+    assert "ashbuilds" not in sent[0] and "asha verma" not in sent[0].lower()
+    assert "asp.net/MVC with socket.io/Redis" in sent[0] and "Skills: asp.net, socket.io" in sent[0]
+
+
+@pytest.mark.asyncio
 async def test_a_later_upload_masks_the_candidates_own_name_wherever_it_is(test_db, model, monkeypatch):
     sent = _answering(monkeypatch, ANSWER)
     await parser.read_resume("Senior Data Engineer\nRavi Reddy | ravi@example.com\nBuilt APIs.", "pdf", test_db,

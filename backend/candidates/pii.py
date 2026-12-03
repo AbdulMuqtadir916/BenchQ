@@ -11,11 +11,13 @@ wherever the model wrote its code. Nothing is stored: the codes live only for on
 - **Links without "https://" or "www."** are told from a tool's name by where they sit and their shape, never by
   their capitals or a list of tools (Abdul's reviews, 2026-12-02 and 12-03): one after a label ("Portfolio:
   ashaverma.dev"), one holding the candidate's name ("asha-verma.dev"), one standing alone between the separators of a
-  line that holds an email or a phone number ("asha@x.com | ashbuilds.dev"), or one with three or more parts ending in
-  a web suffix ("mydemos.vercel.app", "asha.github.io"). Anything else stays as written: "asp.net/MVC",
-  "Socket.IO/Redis", "Node.js", "amazon.com/jobs", a Java package ("com.google.cloud"). Not caught: a two-part personal
-  address with no label, not holding the name and not on a contact line; masked though a tool: a three-part name ending
-  in a web suffix ("Microsoft.AspNetCore.App").
+  contact line ("asha@x.com | ashbuilds.dev"), or one with three or more parts ending in a web suffix
+  ("mydemos.vercel.app", "asha.github.io"). A contact line holds an email or a phone number, is labelled as one
+  ("Contact: …"), or, in a whole résumé (the parser's), sits in its header: the first lines, before the first section
+  heading ("Summary", "Skills: …"). Anything else stays as written: "asp.net/MVC", "Socket.IO/Redis", "Node.js",
+  "amazon.com/jobs", a Java or .NET namespace ("com.google.cloud", "Microsoft.AspNetCore.App"). Not caught: a two-part personal address below the header, with no label, not holding
+  the name and not on a line with an email or phone. Masked though a tool: one standing alone between the separators
+  of a contact line ("ASHA VERMA | Java | socket.io"); it is usually in the skills section too, where it stays.
 - **Two links differ** when anything after the site differs, capitals included: only the site part is read without
   them ("HTTPS://Example.test/Portfolio" and "https://example.test/Portfolio" are one link, ".../portfolio" another).
 - **The name** is masked when it is known (a later upload, a tailoring) or when the text's first line reads as a name
@@ -40,10 +42,21 @@ URL = re.compile(r"(?i)(?<![\w@/])(?:https?://|www\.)[^\s<>\"'|]+"
 _WEB_SUFFIXES = frozenset(
     "com net org io dev me app ai co in us uk ca au de tech site xyz page info blog online cloud codes design website "
     "portfolio space live pro link bio so sh gg".split())
-# A first part that starts a Java package, not an address ("com.google.cloud").
-_PACKAGE_START = frozenset({"com", "org", "net", "io"})
-# An email's code makes a line a contact line; so does a phone number (found by `phone_numbers`).
+# A first part that starts a Java or .NET namespace, not an address ("com.google.cloud", "Microsoft.AspNetCore.App").
+_PACKAGE_START = frozenset({"com", "org", "net", "io", "microsoft", "system"})
+# An email's code makes a line a contact line; so does a phone number (found by `phone_numbers`), a label saying so
+# ("Contact: …", the tailor's "Contact line: …"), or a place in a whole résumé's header.
 _CONTACT_CODE = re.compile(r"\[EMAIL_\d{1,3}\]")
+_CONTACT_LABEL = re.compile(r"(?i)\s*contact(?:\s+(?:line|info|information|details))?\s*:")
+# The header is at most this many non-empty lines, so a text with no heading found never becomes all header.
+_HEADER_LINES = 6
+# A first word that starts a section heading ("Professional Summary", "SKILLS", "Technical Skills: Java, …"). A word
+# taken for one by mistake only ends the header early, which masks less, never more.
+_HEADING_WORDS = frozenset(
+    "summary profile objective experience employment skills competencies technologies education projects "
+    "certifications certificates achievements awards publications languages interests references training "
+    "accomplishments highlights qualifications about career professional work technical key core academic tech "
+    "tools expertise strengths overview".split())
 # What separates the parts of a contact line ("asha@x.com | ashbuilds.dev • +1 469 555 0182").
 _SEPARATOR = re.compile(r"(\s*[|•·,;\t]\s*|\s+[-–—]\s+|\s{2,})")
 # Any address after a label that says it is one ("Portfolio: ashaverma.dev"). Not after "Web:", which heads a skills
@@ -100,6 +113,12 @@ def _is_deep_web(address: str) -> bool:
     return len(parts) >= 3 and parts[-1] in _WEB_SUFFIXES and parts[0] not in _PACKAGE_START
 
 
+def _is_heading(line: str) -> bool:
+    """A section heading: its first word is a heading's and the line is short or labelled ("Skills: Java, …")."""
+    words = re.sub(r"[^\w\s:]", " ", line).split()
+    return bool(words) and words[0].strip(":").lower() in _HEADING_WORDS and (len(words) <= 5 or ":" in line)
+
+
 def _link_key(url: str) -> str:
     """A link as its code is chosen: the scheme and the site without capitals, which don't change where it goes; the
     path and the query as written, where they can ("/Portfolio" and "/portfolio" are two pages)."""
@@ -138,28 +157,44 @@ class Masked:
         kind = "LINKEDIN" if "linkedin." in kept.lower() else "GITHUB" if "github." in kept.lower() else "LINK"
         return self._code(kind, kept) + url[len(kept):]
 
+    def _contact_lines(self, text: str, header: bool) -> str:
+        """`text` with `_contact_line` applied to each contact line: one labelled as one ("Contact: …"), one holding
+        an email or a phone number, or, when `header`, one in the header."""
+        out, seen, in_header = [], 0, header
+        for line in text.splitlines(keepends=True):
+            if line.strip():
+                seen += 1
+                in_header = in_header and seen <= _HEADER_LINES and not _is_heading(line)
+            contact = (in_header or _CONTACT_LABEL.match(line) or _CONTACT_CODE.search(line)
+                       or phone_numbers.phone_spans(line))
+            out.append(self._contact_line(line) if contact else line)
+        return "".join(out)
+
     def _contact_line(self, line: str) -> str:
-        """On a line holding an email or a phone number, each part that is nothing but a web address, as a code
-        ("[EMAIL_1] | ashbuilds.dev/work"). A part with more in it stays ("ASP.NET Developer | [EMAIL_1]")."""
-        if not (_CONTACT_CODE.search(line) or phone_numbers.phone_spans(line)):
-            return line
-        parts = _SEPARATOR.split(line)
+        """Each part of the line that is nothing but a web address, as a code ("[EMAIL_1] | ashbuilds.dev/work"). A
+        part with more in it stays ("ASP.NET Developer | [EMAIL_1]"), and so does a namespace ("System.Web.App")."""
+        label = _CONTACT_LABEL.match(line)
+        start = label.end() if label else 0       # "Contact: ashbuilds.io": the address alone after the label
+        parts = _SEPARATOR.split(line[start:])
         for i in range(0, len(parts), 2):          # the separators sit at the odd places
             core = parts[i].strip().rstrip(_TRAILING)
-            if core and ADDRESS.fullmatch(core) and _is_web(core):
+            if (core and ADDRESS.fullmatch(core) and _is_web(core)
+                    and _site_parts(core)[0] not in _PACKAGE_START):
                 parts[i] = parts[i].replace(core, self._link(None, core), 1)
-        return "".join(parts)
+        return line[:start] + "".join(parts)
 
-    def mask(self, text: str, name: str | None = None) -> str:
+    def mask(self, text: str, name: str | None = None, *, header: bool = False) -> str:
         """`text` with its contact details as codes. `name` is the candidate's when known; otherwise the text's own,
-        when its first line reads as a name."""
+        when its first line reads as a name. `header` when `text` is a whole résumé as uploaded, whose first lines are
+        its header (the parser); never for a part of one, whose first line may be a headline listing tools (the
+        tailor's "Headline: …")."""
         text = text or ""
         text = URL.sub(self._link, text)
         text = EMAIL.sub(lambda m: self._code("EMAIL", m.group(0)), text)
         text = LABELLED.sub(lambda m: m.group(1) + self._link(m, m.group(2)), text)
         text = ADDRESS.sub(lambda m: self._link(m) if _is_deep_web(m.group(0)) else m.group(0), text)
         # Before the phones are codes, so an address with a digit run in it is taken whole ("ashbuilds.dev/9876543210").
-        text = "".join(self._contact_line(line) for line in text.splitlines(keepends=True))
+        text = self._contact_lines(text, header)
         text = phone_numbers.replace_phones(text, lambda value: self._code("PHONE", value))
         name = " ".join((name or "").split()) or name_on_top(text)
         if name:
