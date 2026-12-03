@@ -31,6 +31,7 @@ class FakeHost:
         self.free = 10 ** 12
         self.present = set()  # images already on disk
         self.stoppable = True
+        self.restarting = False
         self.disk_images, self.removed = [], []
 
     def _maybe_fail(self, step):
@@ -76,7 +77,10 @@ class FakeHost:
         elif args[0] == "run":
             self._maybe_fail("check_config")
         elif args[0] == "ps":
-            return "" if "--status" in args and self.running is None else "container1"
+            if "--status" not in args:
+                return "container1"
+            looping = "container2" if self.restarting and "restarting" in args else ""
+            return looping if self.running is None else "container1"
         return ""
 
     def revision(self, env_file):
@@ -287,6 +291,18 @@ class DeployerTests(unittest.TestCase):
         self.assertIn("4 old image(s) could not be removed", self.host.alerts[-1])
         self.assertEqual(self.state()["commit"], NEW)
 
+    def test_a_service_stuck_restarting_is_reported_as_possibly_running(self):
+        self.fail_writing("state.json", lambda value: value.get("commit") == NEW)
+        self.host.restarting = True
+        self.assertEqual(self.run_deploy(self.release()), 2)
+        self.assertIn("may still be running", self.host.alerts[-1])
+
+    def test_a_configuration_refresh_also_keeps_the_previous_pair(self):
+        self.assertEqual(self.run_deploy(self.release()), 0)
+        self.put_images_on_disk()
+        self.assertEqual(self.deployer.run(lambda: self.deployer.refresh_config(3), label="refresh-config"), 0)
+        self.assertEqual(set(self.host.removed), set(images("0").values()) | set(images("3").values()))
+
     def test_a_full_disk_holds_before_anything_is_pulled(self):
         self.host.free = 10 * 1024 ** 3  # enough for the backup, not for two incoming images as well
         self.assertEqual(self.run_deploy(self.release()), 1)
@@ -411,6 +427,41 @@ class DeployerTests(unittest.TestCase):
 
 
 class HostTests(unittest.TestCase):
+    def host(self, answer=lambda args: ""):
+        host, commands = Host({}), []
+
+        def run(label, args, **kwargs):
+            commands.append(args)
+            return answer(args)
+
+        host._run = run
+        return host, commands
+
+    def test_only_digest_references_of_the_asked_repository_are_listed(self):
+        repository = manifests.IMAGE_PREFIX + "backend"
+        wanted = f"{repository}@sha256:{'1' * 64}"
+        listing = "\n".join([wanted, wanted, f"{repository}@<none>", f"{repository}-old@sha256:{'2' * 64}",
+                             "postgres@sha256:" + "3" * 64])
+        host, commands = self.host(lambda args: listing)
+        self.assertEqual(host.local_images(repository), [wanted])
+        self.assertEqual(commands[0][-1], repository)
+
+    def test_an_image_is_removed_without_force(self):
+        host, commands = self.host()
+        host.remove_image("repository@sha256:x")
+        self.assertEqual(commands, [["docker", "image", "rm", "repository@sha256:x"]])
+
+    def test_an_image_that_cannot_be_inspected_counts_as_absent(self):
+        def fail(args):
+            raise CommandFailed("Inspect image failed (exit 1)")
+
+        self.assertFalse(self.host(fail)[0].has_image("image"))
+        self.assertTrue(self.host()[0].has_image("image"))
+
+    def test_the_docker_data_directory_is_checked_for_space(self):
+        host, _ = self.host(lambda args: "/data/docker")
+        self.assertEqual(host.image_roots()[0], Path("/data/docker"))
+
     def test_a_scratch_database_whose_start_times_out_is_still_removed(self):
         host, commands = Host({"POSTGRES_USER": "u", "POSTGRES_DB": "d"}), []
 

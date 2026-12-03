@@ -168,9 +168,9 @@ class Deployer:
             self.host.compose(self.env_file, "stop", "--timeout", "120", "backend", "worker", label="Stop services")
         except CommandFailed:
             pass  # the listing below is the answer
-        try:
-            running = self.host.compose(self.env_file, "ps", "--status", "running", "-q", "backend", "worker",
-                                        label="List services").strip()
+        try:  # a container between restarts comes back by itself, so it counts as running
+            running = self.host.compose(self.env_file, "ps", "--status", "running", "--status", "restarting", "-q",
+                                        "backend", "worker", label="List services").strip()
         except CommandFailed:
             running = "unknown"
         return problems + ("; the API or worker may still be running" if running else "")

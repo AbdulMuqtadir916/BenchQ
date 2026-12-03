@@ -32,6 +32,17 @@ the older `benchq-frontend` and `benchq-backend` images it pulled. Nothing in GH
 removal and never touches Postgres, volumes, other images or anything built on the server. Nothing is removed after a held, rolled-back or blocked
 release; a removal that fails is mentioned in the success message.
 
+So images from failed releases stay until the next successful one, and several of them can leave too little disk for
+that release. To free space by hand, list the images, keep every one named under `images` and `previous` in
+`/var/lib/benchq-deployer/state.json`, and remove the others one at a time. Do not use `docker image prune -a`: it can
+take the rollback pair.
+
+```sh
+sudo docker image ls --digests --filter 'reference=ghcr.io/*/benchq-*'
+sudo cat /var/lib/benchq-deployer/state.json
+sudo docker image rm REPOSITORY@sha256:DIGEST
+```
+
 Once maintenance starts:
 
 | Failure | Result |
