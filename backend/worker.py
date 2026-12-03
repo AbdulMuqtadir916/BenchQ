@@ -15,11 +15,13 @@ import logging
 import signal
 
 from backend.logging_setup import configure_logging
+from backend import deployment
 
 logger = logging.getLogger("jobnavigator.worker")
 
 # Stops this process's heartbeat (job_monitor.start_heartbeat); set by start().
 _stop_heartbeat = None
+_scheduler_started = False
 
 
 def start() -> None:
@@ -36,19 +38,39 @@ def start() -> None:
 
     statement_timeout.install(engine)
     check_schema_at_head()
-    global _stop_heartbeat
+    global _stop_heartbeat, _scheduler_started
+    if deployment.validation_mode():
+        logger.info("Worker validated; business processing remains paused.")
+        return
     _stop_heartbeat = start_heartbeat()
     configure_scheduler()
     scheduler.start()
+    _scheduler_started = True
     logger.info("Worker started: scheduler running.")
 
 
 def stop() -> None:
-    from backend.scheduler import scheduler
-    scheduler.shutdown()
-    if _stop_heartbeat is not None:
-        _stop_heartbeat()
+    global _stop_heartbeat, _scheduler_started
+    started, stop_heartbeat = _scheduler_started, _stop_heartbeat
+    _stop_heartbeat = None
+    _scheduler_started = False
+    try:
+        if started:
+            from backend.scheduler import scheduler
+            scheduler.shutdown()
+    finally:
+        if stop_heartbeat is not None:
+            stop_heartbeat()
     logger.info("Worker stopped.")
+
+
+async def _warm_prices() -> None:
+    """Prices for the AI cost the classifier logs (non-fatal), as the API does at its start."""
+    try:
+        from backend.analyzer.llm_cost import refresh_openrouter_prices
+        await refresh_openrouter_prices(force=True)
+    except Exception as e:
+        logger.warning(f"OpenRouter price warmup failed: {e}")
 
 
 async def run(stop_event: asyncio.Event | None = None) -> None:
@@ -60,17 +82,27 @@ async def run(stop_event: asyncio.Event | None = None) -> None:
             loop.add_signal_handler(sig, stop_event.set)
         except (NotImplementedError, RuntimeError):  # Windows, or not the main thread
             pass
-    start()
-    # Prices for the AI cost the classifier logs (non-fatal), as the API does at its start.
+    deployment.WORKER_STATE.unlink(missing_ok=True)
+    warmup = None
     try:
-        from backend.analyzer.llm_cost import refresh_openrouter_prices
-        await refresh_openrouter_prices(force=True)
-    except Exception as e:
-        logger.warning(f"OpenRouter price warmup failed: {e}")
-    try:
-        await stop_event.wait()
+        start()
+        # Beside the wait, not before it: a stop signal must reach the running scheduler while the fetch is slow.
+        # No provider calls while validating an image.
+        if not deployment.validation_mode():
+            warmup = asyncio.create_task(_warm_prices())
+        while True:
+            deployment.write_worker_state()
+            try:
+                await asyncio.wait_for(stop_event.wait(), timeout=5)
+                break
+            except asyncio.TimeoutError:
+                pass
     finally:
         stop()
+        deployment.WORKER_STATE.unlink(missing_ok=True)
+        if warmup is not None:
+            warmup.cancel()
+            await asyncio.gather(warmup, return_exceptions=True)
 
 
 def main() -> None:

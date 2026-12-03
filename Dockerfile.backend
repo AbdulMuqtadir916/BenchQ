@@ -51,8 +51,14 @@ COPY backend/ ./backend/
 ENV PYTHONPATH=/app
 ENV PYTHONUNBUFFERED=1
 
+# Set to the exact merged commit in release CI; local builds remain explicitly unidentified.
+ARG BUILD_SHA=unknown
+RUN mkdir -p /opt/benchq && printf '%s\n' "$BUILD_SHA" > /opt/benchq/build-sha \
+    && chmod 0444 /opt/benchq/build-sha
+LABEL org.opencontainers.image.revision=${BUILD_SHA}
+
 EXPOSE 8000
 
-# Migrate first, then serve (backend/scripts/start.sh). Run exactly one worker: the scheduler lives
-# inside the API process (docs/integration/07-auth-and-tenancy.md, Q37).
+# Startup migrations remain the local default; production's installed deployer explicitly owns them.
+# The scheduler runs separately in exactly one worker container.
 CMD ["sh", "backend/scripts/start.sh"]

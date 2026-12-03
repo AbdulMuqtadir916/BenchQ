@@ -107,6 +107,10 @@ def check_production_config(env: Mapping, role: str) -> list[str]:
     production = is_production(env)
 
     # ── Every process, every environment ──
+    if _get(env, "BENCHQ_VALIDATION_MODE").lower() not in ("", "true", "false"):
+        problems.append("BENCHQ_VALIDATION_MODE must be true or false")
+    if _get(env, "BENCHQ_MIGRATION_OWNER").lower() not in ("", "startup", "deployer"):
+        problems.append("BENCHQ_MIGRATION_OWNER must be startup or deployer")
     database_url = _get(env, "DATABASE_URL")
     if not database_url:
         problems.append("DATABASE_URL is not set")

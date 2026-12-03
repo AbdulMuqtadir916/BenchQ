@@ -300,7 +300,7 @@ def test_the_start_scripts_check_before_they_migrate():
     for name, role in (("start.sh", "api"), ("start_worker.sh", "worker")):
         text = scripts.joinpath(name).read_text(encoding="utf-8")
         check = text.index(f"python -m backend.scripts.check_config --role {role}")
-        assert check < text.index("python -m backend.scripts.db_upgrade"), name
+        assert check < text.index(f"python -m backend.scripts.start_runtime --role {role}"), name
 
 
 # ── The scripts that write to the database check first too ───────────────────

@@ -159,7 +159,8 @@ def test_a_route_that_sets_its_own_csp_keeps_it_and_decides_its_framing():
 
 def test_uvicorn_sends_no_server_header():
     """The `server` header is uvicorn's, below the app: start.sh switches it off."""
-    assert "--no-server-header" in START_SH.read_text(encoding="utf-8")
+    runtime = START_SH.with_name("start_runtime.py").read_text(encoding="utf-8")
+    assert "--no-server-header" in runtime
 
 
 

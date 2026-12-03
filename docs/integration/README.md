@@ -220,6 +220,12 @@ breaks joins, unless both use the seeded ids (F5 derives backend UUIDs from the 
 
 ## Running locally
 
+For all four app services together, use `docker compose up -d` from the repository root; the frontend
+opens at `http://localhost:3000`. For frontend hot reload with the commands below, first stop the
+container frontend with `docker compose stop frontend` so port 3000 is available to `pnpm dev`.
+The test DB and Adminer remain opt-in. Frontend source/build-setting changes need `docker compose build frontend`
+before restarting the container. See the root README for Compose build-variable handling.
+
 **Requirements:** Node 22+, pnpm 12.5.1 (`corepack enable`), Docker; the Quick start in the root `README.md` sets them up. Python
 3.12 only if you run the backend outside Docker.
 
