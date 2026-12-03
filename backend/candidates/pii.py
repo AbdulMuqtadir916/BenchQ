@@ -8,9 +8,14 @@ wherever the model wrote its code. Nothing is stored: the codes live only for on
 - **Emails, links and phone numbers** are found by their shape. Phones as `backend.phone_numbers` finds them (the
   assistant's finder too): 10 to 15 digits, alone or in parts ("+1 (469) 555-0182", "+91 98765 43210"), however two
   are joined, with digits beside them that could be part of one; a date beside one is left alone.
-- **Links without "https://" or "www."** are masked when they can't be a tool's name: a lowercase address with a path
-  ("ashaverma.dev/projects"; "ASP.NET/MVC" stays), one after a label ("Portfolio: ashaverma.dev"), or one holding the
-  candidate's name ("asha-verma.dev"). "Socket.IO" or "Node.js" alone stays (Abdul's review, 2026-12-02).
+- **Links without "https://" or "www."** are told from a tool's name by where they sit and their shape, never by
+  their capitals or a list of tools (Abdul's reviews, 2026-12-02 and 12-03): one after a label ("Portfolio:
+  ashaverma.dev"), one holding the candidate's name ("asha-verma.dev"), one standing alone between the separators of a
+  line that holds an email or a phone number ("asha@x.com | ashbuilds.dev"), or one with three or more parts ending in
+  a web suffix ("mydemos.vercel.app", "asha.github.io"). Anything else stays as written: "asp.net/MVC",
+  "Socket.IO/Redis", "Node.js", "amazon.com/jobs", a Java package ("com.google.cloud"). Not caught: a two-part personal
+  address with no label, not holding the name and not on a contact line; masked though a tool: a three-part name ending
+  in a web suffix ("Microsoft.AspNetCore.App").
 - **Two links differ** when anything after the site differs, capitals included: only the site part is read without
   them ("HTTPS://Example.test/Portfolio" and "https://example.test/Portfolio" are one link, ".../portfolio" another).
 - **The name** is masked when it is known (a later upload, a tailoring) or when the text's first line reads as a name
@@ -31,17 +36,23 @@ NOTE = ("Contact details in the text are replaced by codes: [NAME], [EMAIL_1], [
 EMAIL = re.compile(r"(?<![\w.+-])[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 URL = re.compile(r"(?i)(?<![\w@/])(?:https?://|www\.)[^\s<>\"'|]+"
                  r"|(?<![\w@/.])(?:[\w-]+\.)*(?:linkedin|github)\.com/[^\s<>\"'|]*")
-# A link without "https://" or "www.": a lowercase address ending in a web suffix, followed by a path. Lowercase,
-# because a tool's name with a path is written in capitals ("ASP.NET/MVC", "Socket.IO/Redis").
-_SUFFIX = (r"(?:com|net|org|io|dev|me|app|ai|co|in|us|uk|ca|au|de|tech|site|xyz|page|info|blog|online|cloud|codes|"
-           r"design|website|portfolio|space|live|pro|link|bio|so|sh|gg)")
-BARE = re.compile(r"(?<![\w@/.\-])(?:[a-z0-9][a-z0-9-]*\.)+" + _SUFFIX + r"/[^\s<>\"'|]*")
+# The suffixes that end a web address, read without capitals. "js" isn't one: "Node.js" is a tool.
+_WEB_SUFFIXES = frozenset(
+    "com net org io dev me app ai co in us uk ca au de tech site xyz page info blog online cloud codes design website "
+    "portfolio space live pro link bio so sh gg".split())
+# A first part that starts a Java package, not an address ("com.google.cloud").
+_PACKAGE_START = frozenset({"com", "org", "net", "io"})
+# An email's code makes a line a contact line; so does a phone number (found by `phone_numbers`).
+_CONTACT_CODE = re.compile(r"\[EMAIL_\d{1,3}\]")
+# What separates the parts of a contact line ("asha@x.com | ashbuilds.dev • +1 469 555 0182").
+_SEPARATOR = re.compile(r"(\s*[|•·,;\t]\s*|\s+[-–—]\s+|\s{2,})")
 # Any address after a label that says it is one ("Portfolio: ashaverma.dev"). Not after "Web:", which heads a skills
 # line ("Web: React.js").
 LABELLED = re.compile(r"(?i)(\b(?:portfolio|website|web\s*site|personal\s+site|homepage|blog|site|url)\s*[:\-–]\s*)"
-                      r"((?:[\w-]+\.)+[a-z]{2,}(?:/[^\s<>\"'|]*)?)")
-# Any address at all, for the check that it holds the candidate's name ("asha-verma.dev", "AshaVerma.com").
-ADDRESS = re.compile(r"(?i)(?<![\w@/.\-])(?:[\w-]+\.)+[a-z]{2,}(?:/[^\s<>\"'|]*)?")
+                      r"((?:[\w-]+\.)+[a-z]{2,}(?:/[^\s<>\"'|\[\]]*)?)")
+# Any address at all, for the checks below ("asha-verma.dev", "AshaVerma.com", "mydemos.vercel.app/ml"). Never into
+# a code's brackets: an address with a phone code in its path keeps the code apart, and both come back.
+ADDRESS = re.compile(r"(?i)(?<![\w@/.\-])(?:[\w-]+\.)+[a-z]{2,}(?:/[^\s<>\"'|\[\]]*)?")
 _TRAILING = ".,;:)]}"
 # Words that make a first line a heading or a title, not a name.
 _NOT_A_NAME = {
@@ -70,6 +81,23 @@ def name_on_top(text: str) -> str | None:
     # After a "Name:" label, one word is the name too ("Name: Abcdef"); without one, a single word could be anything.
     one_word = bool(labelled) and len(part) >= 3 and looks_like_a_name(f"{part} {part}")
     return part if looks_like_a_name(part) or one_word else None
+
+
+def _site_parts(address: str) -> list[str]:
+    """The site's parts, without capitals ("MyDemos.Vercel.App/ML" → ["mydemos", "vercel", "app"])."""
+    return address.split("/", 1)[0].lower().split(".")
+
+
+def _is_web(address: str) -> bool:
+    """The address ends in a web suffix."""
+    return _site_parts(address)[-1] in _WEB_SUFFIXES
+
+
+def _is_deep_web(address: str) -> bool:
+    """Three or more parts ending in a web suffix, not a Java package: a site on a host ("mydemos.vercel.app",
+    "asha.github.io", "asha.co.uk"). A tool's name has two parts ("asp.net", "socket.io")."""
+    parts = _site_parts(address)
+    return len(parts) >= 3 and parts[-1] in _WEB_SUFFIXES and parts[0] not in _PACKAGE_START
 
 
 def _link_key(url: str) -> str:
@@ -110,6 +138,18 @@ class Masked:
         kind = "LINKEDIN" if "linkedin." in kept.lower() else "GITHUB" if "github." in kept.lower() else "LINK"
         return self._code(kind, kept) + url[len(kept):]
 
+    def _contact_line(self, line: str) -> str:
+        """On a line holding an email or a phone number, each part that is nothing but a web address, as a code
+        ("[EMAIL_1] | ashbuilds.dev/work"). A part with more in it stays ("ASP.NET Developer | [EMAIL_1]")."""
+        if not (_CONTACT_CODE.search(line) or phone_numbers.phone_spans(line)):
+            return line
+        parts = _SEPARATOR.split(line)
+        for i in range(0, len(parts), 2):          # the separators sit at the odd places
+            core = parts[i].strip().rstrip(_TRAILING)
+            if core and ADDRESS.fullmatch(core) and _is_web(core):
+                parts[i] = parts[i].replace(core, self._link(None, core), 1)
+        return "".join(parts)
+
     def mask(self, text: str, name: str | None = None) -> str:
         """`text` with its contact details as codes. `name` is the candidate's when known; otherwise the text's own,
         when its first line reads as a name."""
@@ -117,7 +157,9 @@ class Masked:
         text = URL.sub(self._link, text)
         text = EMAIL.sub(lambda m: self._code("EMAIL", m.group(0)), text)
         text = LABELLED.sub(lambda m: m.group(1) + self._link(m, m.group(2)), text)
-        text = BARE.sub(self._link, text)
+        text = ADDRESS.sub(lambda m: self._link(m) if _is_deep_web(m.group(0)) else m.group(0), text)
+        # Before the phones are codes, so an address with a digit run in it is taken whole ("ashbuilds.dev/9876543210").
+        text = "".join(self._contact_line(line) for line in text.splitlines(keepends=True))
         text = phone_numbers.replace_phones(text, lambda value: self._code("PHONE", value))
         name = " ".join((name or "").split()) or name_on_top(text)
         if name:
