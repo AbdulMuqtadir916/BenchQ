@@ -48,7 +48,7 @@ Required interpolation values (these are names/descriptions, not usable default 
 | `FRONTEND_IMAGE` | Reviewed GHCR frontend reference with `@sha256:` digest |
 | `BACKEND_IMAGE` | Reviewed GHCR backend reference with `@sha256:` digest |
 | `BACKEND_DIGEST` | `sha256:` digest matching `BACKEND_IMAGE` |
-| `POSTGRES_IMAGE` | Existing compatible Postgres 16 image pinned by digest; no implicit DB upgrade |
+| `POSTGRES_IMAGE` | Existing Postgres 16 image written as `postgres:16…@sha256:…`; check the digest really is 16; no implicit DB upgrade |
 | `BACKEND_ENV_FILE` | Absolute root-only runtime env file path |
 | `POSTGRES_USER`, `POSTGRES_DB`, `POSTGRES_PASSWORD` | Existing DB identity/credentials; no development fallback password |
 | `DB_VOLUME` | Exact existing Postgres data volume |

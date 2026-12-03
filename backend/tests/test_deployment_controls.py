@@ -262,6 +262,13 @@ def test_mistyped_controls_fail_without_echoing_values(monkeypatch, capsys):
     upgrade.assert_not_called()
 
 
+def test_empty_controls_mean_the_defaults(monkeypatch):
+    monkeypatch.setenv("BENCHQ_VALIDATION_MODE", "")
+    monkeypatch.setenv("BENCHQ_MIGRATION_OWNER", "")
+    assert deployment.validation_mode() is False
+    assert deployment.migration_owner() == "startup"
+
+
 def test_compatibility_record_cannot_run_startup_migrations(monkeypatch):
     from backend.scripts import db_upgrade
     monkeypatch.setattr(start_runtime.startup_checks, "require_config", lambda _: None)

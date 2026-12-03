@@ -42,7 +42,8 @@ hot reload and local checks; container-only startup builds the frontend inside D
 The frontend is a built image, while the backend runs your working tree. After a `git pull`, or after changing
 frontend source or its build settings, run `docker compose up -d --build`, or the old screens run against the
 new backend. Compose reads interpolation settings from the shell or root `.env`,
-not `.env.local`; alternatively use `docker compose --env-file .env.local build frontend`. Only explicitly
+not `.env.local`. To build with `.env.local`, run `docker compose --env-file .env.local up -d --build`
+(a later build without that flag goes back to the shell or `.env` values). Only explicitly
 listed public settings go to the frontend build. Its default optional live modules are `applications,inbox`.
 Backend secrets stay in `backend/.env`. Local frontend defaults target Linux amd64 to match the release
 image; set `FRONTEND_PLATFORM=linux/arm64` for a native Apple-silicon build if desired.

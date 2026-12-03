@@ -44,6 +44,9 @@ def validate(model: dict) -> list[str]:
                     errors.append(f"{name}: unexpected bind target")
                 if mount.get("target") == "/run/benchq" and not mount.get("read_only"):
                     errors.append(f"{name}: deployment records must be mounted read-only")
+    # The existing data volume is Postgres 16. This reads the written tag only; it cannot see inside the digest.
+    if not re.search(r"(^|/)postgres:16([.-][\w.-]*)?@sha256:", services["db"].get("image", "")):
+        errors.append("db: a postgres:16 tag is required beside the digest")
     backend_image = services["backend"].get("image", "")
     for name in ("backend", "worker", "migrate"):
         service = services[name]

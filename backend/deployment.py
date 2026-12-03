@@ -11,14 +11,14 @@ WORKER_STATE = Path("/tmp/benchq-worker-state.json")
 
 
 def validation_mode() -> bool:
-    value = os.environ.get("BENCHQ_VALIDATION_MODE", "false").strip().lower()
+    value = os.environ.get("BENCHQ_VALIDATION_MODE", "").strip().lower() or "false"
     if value not in ("true", "false"):
         raise RuntimeError("BENCHQ_VALIDATION_MODE must be true or false")
     return value == "true"
 
 
 def migration_owner() -> str:
-    value = os.environ.get("BENCHQ_MIGRATION_OWNER", "startup").strip().lower()
+    value = os.environ.get("BENCHQ_MIGRATION_OWNER", "").strip().lower() or "startup"
     if value not in ("startup", "deployer"):
         raise RuntimeError("BENCHQ_MIGRATION_OWNER must be startup or deployer")
     return value

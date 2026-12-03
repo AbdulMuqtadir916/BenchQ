@@ -83,6 +83,15 @@ class ComposeContract(unittest.TestCase):
         self.assertIn("worker: image identity must match backend digest", errors)
         self.assertIn("backend: production/deployer settings required", errors)
 
+    def test_database_image_must_be_tagged_postgres_16(self):
+        digest = "@sha256:" + "c" * 64
+        for image in ("postgres:17-alpine", "postgres:160", "postgres", "example/other:16"):
+            self.model["services"]["db"]["image"] = image + digest
+            self.assertIn("db: a postgres:16 tag is required beside the digest", compose.validate(self.model), image)
+        for image in ("postgres:16", "postgres:16.4-alpine3.20", "docker.io/library/postgres:16-alpine"):
+            self.model["services"]["db"]["image"] = image + digest
+            self.assertEqual(compose.validate(self.model), [], image)
+
 
 if __name__ == "__main__":
     unittest.main()
