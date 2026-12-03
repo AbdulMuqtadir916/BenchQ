@@ -26,6 +26,9 @@ class FakeHost:
         self.release = b""
         self.sessions = 0
         self.container_removable = True
+        self.free = 10 ** 12
+        self.present = set()  # images already on disk
+        self.stoppable = True
 
     def _maybe_fail(self, step):
         self.calls.append(step)
@@ -65,11 +68,12 @@ class FakeHost:
             self.running = (commit, mode)
         elif args[0] == "stop":
             self._maybe_fail("stop")
-            self.running = None
+            if self.stoppable:
+                self.running = None
         elif args[0] == "run":
             self._maybe_fail("check_config")
         elif args[0] == "ps":
-            return "container1"
+            return "" if "--status" in args and self.running is None else "container1"
         return ""
 
     def revision(self, env_file):
@@ -99,7 +103,13 @@ class FakeHost:
         return "0036", self.counts_value
 
     def free_bytes(self, path):
-        return 10 ** 12
+        return self.free
+
+    def has_image(self, image):
+        return image in self.present
+
+    def image_roots(self):
+        return [Path("/docker")]
 
     def http(self, url):
         if url.startswith("https://") and (self.test.maintenance / "active").exists():
@@ -204,11 +214,51 @@ class DeployerTests(unittest.TestCase):
         state["attempted"] = 0
         self.deployer._write("state.json", state)
 
-    def test_a_cleanly_rolled_back_migration_resumes_the_previous_release(self):
+    def test_a_failed_migration_blocks_even_when_revision_and_row_counts_are_unchanged(self):
+        # An autocommit block can have committed an UPDATE that neither of those shows.
         self.host.failures = {"migrate"}
+        self.assertEqual(self.run_deploy(self.release()), 2)
+        self.assertEqual((self.host.revision_value, self.host.counts_value), ("0036", "users|3"))
+        self.assertTrue(self.maintained())
+        self.assertIsNone(self.host.running)
+        self.assertEqual(self.journal()["status"], "blocked")
+
+    def fail_writing(self, name, when=lambda value: True):
+        original = self.deployer._write
+
+        def write(target, value):
+            if target == name and when(value):
+                raise OSError("No space left on device")
+            original(target, value)
+
+        self.deployer._write = write
+
+    def test_a_record_that_cannot_be_written_after_activation_stops_the_api_and_worker(self):
+        for name, when in (("state.json", lambda value: value.get("commit") == NEW),
+                           ("journal.json", lambda value: value["status"] == "done")):
+            with self.subTest(name):
+                self.setUp()
+                self.fail_writing(name, when)
+                self.assertEqual(self.run_deploy(self.release()), 2)
+                self.assertIsNone(self.host.running)
+                self.assertTrue(self.maintained())
+                self.assertIn("BLOCKED at step activating", self.host.alerts[-1])
+                self.assertNotIn("may still be running", self.host.alerts[-1])
+
+    def test_services_that_will_not_stop_are_reported(self):
+        self.fail_writing("state.json", lambda value: value.get("commit") == NEW)
+        self.host.stoppable = False
+        self.assertEqual(self.run_deploy(self.release()), 2)
+        self.assertIn("may still be running", self.host.alerts[-1])
+
+    def test_a_full_disk_holds_before_anything_is_pulled(self):
+        self.host.free = 10 * 1024 ** 3  # enough for the backup, not for two incoming images as well
         self.assertEqual(self.run_deploy(self.release()), 1)
-        self.assertEqual(self.host.running, (OLD, "serving"))
-        self.assertFalse(self.maintained())
+        self.assertIn("Not enough free disk", self.host.alerts[-1])
+        self.assertNotIn("pull", self.host.calls)
+        self.assertNotIn("stop", self.host.calls)
+        self.host.present = set(images("1").values()) | set(images("2").values())
+        self.assertEqual(self.run_deploy(self.release()), 0)
 
     def time_out_migration(self):
         original = self.host.compose

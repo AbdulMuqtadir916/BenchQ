@@ -30,6 +30,12 @@ class ReleaseTests(unittest.TestCase):
                 # Both jobs that write configuration: deploy and refresh-config.
                 self.assertEqual(WORKFLOW.count(f"{name}: ${{{{ {store}.{name} }}}}"), 2)
 
+    def test_aws_credentials_outlast_the_longest_job_that_uses_them(self):
+        seconds = [int(value) for value in re.findall(r"role-duration-seconds: (\d+)", WORKFLOW)]
+        self.assertEqual(len(seconds), WORKFLOW.count("aws-actions/configure-aws-credentials@"))
+        longest = max(int(value) for value in re.findall(r"timeout-minutes: (\d+)", WORKFLOW))
+        self.assertGreater(min(seconds), longest * 60)
+
     def test_publishing_and_deploying_are_off_unless_switched_on(self):
         self.assertIn("vars.BENCHQ_PUBLISH_ENABLED == 'true'", WORKFLOW)
         self.assertEqual(WORKFLOW.count("vars.BENCHQ_DEPLOY_ENABLED == 'true'"), 3)

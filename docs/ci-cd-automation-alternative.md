@@ -277,7 +277,7 @@ Routine deployments can have downtime; this plan does not promise zero-downtime 
 |---|---|---|
 | Before production changes | Hold candidate and alert; leave current release serving | Resolve failed checks or configuration |
 | Backup fails before migration | Confirm unchanged DB, resume previous services, alert | Repair backup/verification failure |
-| Migration fails and a complete transaction rollback is confirmed | Verify original revision and integrity, resume previous services, alert | Investigate migration |
+| Migration fails and a complete transaction rollback is confirmed | Verify original revision and integrity, resume previous services, alert. The deployer cannot confirm this, so it keeps maintenance on instead (`operations/DEPLOYER.md`) | Investigate migration |
 | Migration result is partial or unknown, including interrupted execution | Keep maintenance mode and processing paused; alert; block retries | Inspect state, then choose corrective migration or restore |
 | App validation fails without a schema change | Restore previous image pair and valid configuration; verify before reopening; alert | Investigate release |
 | Migration succeeds but app validation fails | Stop candidate API/worker; restore tested previous image pair and valid configuration; keep upgraded schema; verify and alert | Investigate release; intervene if rollback fails |

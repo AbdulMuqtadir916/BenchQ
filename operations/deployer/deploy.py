@@ -23,6 +23,8 @@ from operations.deployer import envfile, manifest as manifests
 from operations.deployer.host import CommandFailed, CommandTimedOut, Host
 
 HEADROOM = 3 * 1024 ** 3
+# Room kept for an image that still has to be pulled and unpacked. The static settings file can override each.
+IMAGE_RESERVE_GB = {"backend": 7, "frontend": 1}
 COMPATIBILITY_NAME = "schema-compatibility.json"
 SERVICES = ("backend", "worker", "frontend")
 FRONTEND = "http://127.0.0.1:3000"
@@ -55,6 +57,7 @@ class Deployer:
         self.root = root
         self.maintenance = maintenance
         self.env_file = root / "deployment.env"
+        self._midway = None  # the last journaled step while this run's deployment is unfinished
 
     # Files.
     def _read(self, name: str) -> dict | None:
@@ -70,6 +73,7 @@ class Deployer:
         journal.update(step=step, status=status, updated_at=int(time.time()))
         journal["steps"].append(step)
         self._write("journal.json", journal)
+        self._midway = None if status == "done" else step  # unchanged when the write fails
 
     def _state(self) -> dict:
         state = self._read("state.json")
@@ -153,13 +157,30 @@ class Deployer:
         self._expect(f"{public}/health", 200, "Public health", lambda body: body.get("mode") == "serving")
 
     # Recovery.
-    def _block(self, journal: dict, reason: str):
-        self._maintenance(True)
+    def _halt(self) -> str:
+        """Maintenance on, nothing processing. Returns what could not be done or confirmed, for the alert."""
+        problems = ""
+        try:
+            self._maintenance(True)
+        except OSError:
+            problems += "; maintenance mode could not be switched on"
         try:
             self.host.compose(self.env_file, "stop", "--timeout", "120", "backend", "worker", label="Stop services")
         except CommandFailed:
-            reason += "; the API or worker may still be running"
-        self._step(journal, "blocked", "blocked")
+            pass  # the listing below is the answer
+        try:
+            running = self.host.compose(self.env_file, "ps", "--status", "running", "-q", "backend", "worker",
+                                        label="List services").strip()
+        except CommandFailed:
+            running = "unknown"
+        return problems + ("; the API or worker may still be running" if running else "")
+
+    def _block(self, journal: dict, reason: str):
+        reason += self._halt()
+        try:
+            self._step(journal, "blocked", "blocked")
+        except OSError:
+            reason += "; the journal could not be written"
         raise Blocked(reason)
 
     def _resume(self, journal: dict, previous: dict, reason: str):
@@ -175,9 +196,22 @@ class Deployer:
         raise RolledBack(f"{reason}; the previous release is serving again")
 
     # The switch from one release to another, shared by deploy and refresh-config.
+    def _require_disk(self, needed: int) -> None:
+        """The same room is wanted wherever images, volumes and backups are written, which may be one disk."""
+        for path in (*self.host.image_roots(), self.root):
+            free = self.host.free_bytes(path)
+            if free < needed:
+                raise Held(f"Not enough free disk at {path} for the images, backup and scratch restore: "
+                           f"{free // 1024 ** 3} GB free, {-(-needed // 1024 ** 3)} GB needed")
+
     def _preflight(self, previous: dict, candidate: dict, pending: list) -> None:
         """Everything that can be checked while the running release keeps serving."""
         self._use(candidate, validating=True)
+        size = self.host.database_bytes(self.env_file) if pending else 0
+        incoming = sum(int(self.settings.get(f"BENCHQ_{name.upper()}_IMAGE_RESERVE_GB") or IMAGE_RESERVE_GB[name])
+                       for release in (candidate, previous) for name, image in release["images"].items()
+                       if not self.host.has_image(image))
+        self._require_disk(incoming * 1024 ** 3 + HEADROOM + 3 * size)
         for image in candidate["images"].values():
             self.host.pull(image)
         for image in previous["images"].values():
@@ -188,9 +222,7 @@ class Deployer:
         for role in ("api", "worker"):
             self.host.compose(self.env_file, "run", "--rm", "--no-deps", "backend", "python", "-m",
                               "backend.scripts.check_config", "--role", role, label=f"Configuration check ({role})")
-        size = self.host.database_bytes(self.env_file) if pending else 0
-        if self.host.free_bytes(self.root) < HEADROOM + 3 * size:
-            raise Held("Not enough free disk for the release, backup and scratch restore")
+        self._require_disk(HEADROOM + 3 * size)  # again, with the images now on disk
         if not (self.maintenance / "ready").is_file():
             raise Held("The maintenance control directory is not set up")
 
@@ -259,31 +291,25 @@ class Deployer:
 
         self._step(journal, "migrating")
         self._use(candidate, validating=True)
-        failed, timed_out = "", False
+        failed = None
         container = f"benchq-migrate-{release['release_id']}"
         try:
             self.host.compose(self.env_file, "--profile", "deployment", "run", "--rm", "--no-deps", "--name", container,
                               "migrate", label="Migration", timeout=1800)
-        except CommandTimedOut as error:
-            failed, timed_out = str(error), True
         except CommandFailed as error:
-            failed = str(error)
+            failed = error
         if failed:
-            # An error here says nothing until the migration has provably stopped: it could still commit.
+            # A migration can commit part of its work (an autocommit block) while the revision and row counts stay
+            # the same, so nothing read from here proves a rollback. A person looks before anything runs again.
             stopped = self.host.remove_container(container) and self._database_quiet()
-            if timed_out:
-                self._block(journal, "The migration timed out" + ("" if stopped else " and may still be running")
-                            + "; inspect the database before resuming")
-            if not stopped:
-                self._block(journal, "The migration failed but may still be running")
+            how = "timed out" if isinstance(failed, CommandTimedOut) else "failed"
+            self._block(journal, f"The migration {how}" + ("" if stopped else " and may still be running")
+                        + "; inspect the database before resuming")
         try:
             revision = self.host.revision(self.env_file)
-            unchanged = bool(failed) and revision == before and self.host.counts(self.env_file) == counts
         except CommandFailed:
             self._block(journal, "The migration result is unknown: the database could not be read")
-        if failed and unchanged:
-            self._resume(journal, previous, "Migration failed and was rolled back completely")
-        if failed or revision != target:
+        if revision != target:
             self._block(journal, "The migration is partial or its result is unexpected")
         journal["revision"] = target
         self._step(journal, "migrated")
@@ -401,7 +427,10 @@ class Deployer:
         keep = self._config_file(state["config_version"])
         older = sorted((p for p in keep.parent.glob("backend-*.env") if p != keep), key=lambda p: p.stat().st_mtime)
         for path in older[:-1]:  # one previous version stays for recovery
-            path.unlink()
+            try:
+                path.unlink()
+            except OSError:
+                pass  # the release is recorded; a leftover file must not report it as failed
 
     def init(self, state: dict) -> str:
         """Record what production runs today. Reads the live revision; changes nothing."""
@@ -475,10 +504,12 @@ class Deployer:
                 return self._report(*self._unexpected(label, type(failed).__name__))
 
     def _unexpected(self, label: str, reason: str) -> tuple[int, str]:
-        journal = self._read("journal.json")
-        if journal and journal["status"] != "done":
-            self._maintenance(True)
-            return 2, f"{label} BLOCKED at step {journal['step']}: {reason}"
+        step = self._midway
+        if step is None:
+            journal = self._read("journal.json")
+            step = journal["step"] if journal and journal["status"] != "done" else None
+        if step is not None:
+            return 2, f"{label} BLOCKED at step {step}: {reason}{self._halt()}"
         return 1, f"{label} held: {reason}"
 
     def _report(self, code: int, message: str) -> int:

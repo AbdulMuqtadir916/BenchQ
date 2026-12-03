@@ -21,17 +21,26 @@ unresolved; the release is older than one already tried; production differs from
 digest or the installed Compose file differs; an image, the Postgres major version, configuration, disk space or
 the maintenance include fails its check.
 
+Disk is checked before anything is pulled, on Docker's data directory, `/var/lib/containerd` and the deployer's own
+directory: 3 GB, plus three times the database when there is a migration, plus 7 GB for each backend image and 1 GB
+for each frontend image not yet on the server. Layers shared with the running images are not discounted. After
+measuring a real release, `BENCHQ_BACKEND_IMAGE_RESERVE_GB` and `BENCHQ_FRONTEND_IMAGE_RESERVE_GB` in `static.env`
+can change the two reserves. Old images are not removed automatically.
+
 Once maintenance starts:
 
 | Failure | Result |
 |---|---|
 | Backup, upload, download or scratch restore | Previous release restarts; no migration ran |
-| Migration, with the revision and row counts unchanged | Previous release restarts |
-| Migration timed out, or failed and may still be running | **Blocked**, even if nothing has changed yet |
-| Migration partial or unreadable | **Blocked**: maintenance stays on |
+| Migration failed or timed out, whatever the database then shows | **Blocked**: maintenance stays on |
+| Migration finished but the revision is unexpected or unreadable | **Blocked** |
+| The release cannot be recorded after it started | **Blocked** |
 | New release fails its checks, no migration | Previous images and configuration restart |
 | New release fails its checks, after a migration | Previous images restart on the new schema with the tested record |
 | The previous release cannot restart | **Blocked** |
+
+A failed migration is never resumed automatically: it can have committed part of its work (an autocommit block)
+while the revision and row counts stay the same. This is stricter than the plan's failure table.
 
 It never runs `alembic downgrade` and never restores production. A release that reached maintenance and failed is
 not replayed: fix it and release again. Every outcome is posted to Slack.
@@ -68,7 +77,9 @@ placeholders in [`aws/`](aws/).
 1. S3 bucket in the server's region: block all public access, default encryption, versioning, and a lifecycle
    rule expiring `backups/` after the agreed retention.
 2. IAM identity provider `token.actions.githubusercontent.com` (audience `sts.amazonaws.com`), and a role with
-   `aws/github-role-trust.json` and `aws/github-role-policy.json`.
+   `aws/github-role-trust.json` and `aws/github-role-policy.json`. Set the role's **maximum session duration to 3
+   hours** (`aws iam update-role --role-name ROLE --max-session-duration 10800`): a deployment can outlast the
+   default hour, and the workflow cannot sign in if the role allows less than it asks for.
 3. Instance role: `AmazonSSMManagedInstanceCore` plus `aws/server-role-policy.json`. It cannot delete backups.
    The managed policy lets the server read any parameter in the account: keep other secrets out of it.
 4. Set the instance metadata hop limit to 1, so containers cannot use the instance role:
@@ -170,6 +181,7 @@ it to finish or end it with `pg_terminate_backend`. Only then read the revision.
 
 - Scheduled off-server backups. The S3 copies are taken only before a migration; the daily server dump stays local.
 - Resource monitoring (memory, disk, restarts) after a release.
+- Removal of old images.
 - Backups of the auth volumes and LinkedIn directory.
 - Expiry of old configuration: Parameter Store keeps earlier versions, rotated secrets included.
 - Signed manifests: authenticity rests on only the release role being able to write `releases/` and run the documents.

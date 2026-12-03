@@ -100,6 +100,7 @@ jobs:
         with:
           role-to-assume: ${{ vars.BENCHQ_AWS_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
+          role-duration-seconds: 10800 # outlasts the job; the role's maximum session duration must allow it
       - name: Sign in to GHCR
         env:
           TOKEN: ${{ github.token }}
@@ -211,6 +212,7 @@ jobs:
         with:
           role-to-assume: ${{ vars.BENCHQ_AWS_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
+          role-duration-seconds: 10800 # outlasts the job; the role's maximum session duration must allow it
       - name: Deliver the runtime configuration
         id: config
         env:

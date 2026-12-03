@@ -73,6 +73,19 @@ class Host:
     def pull(self, image: str) -> None:
         self._run("Pull image", ["docker", "pull", "--quiet", image], timeout=900)
 
+    def has_image(self, image: str) -> bool:
+        try:
+            self._run("Inspect image", ["docker", "image", "inspect", "--format", "{{.Id}}", image])
+        except CommandFailed:
+            return False  # absent, or unknown: either way room is kept for it
+        return True
+
+    def image_roots(self) -> list[Path]:
+        """Where Docker writes images and volumes. Its containerd image store is a separate directory."""
+        root = self._run("Find Docker storage", ["docker", "info", "--format", "{{.DockerRootDir}}"])
+        containerd = Path("/var/lib/containerd")
+        return [Path(root), *([containerd] if containerd.is_dir() else [])]
+
     def postgres_major(self, image: str) -> int:
         text = self._run("Read Postgres version", ["docker", "run", "--rm", "--network", "none", "--entrypoint",
                                                    "postgres", image, "--version"])
