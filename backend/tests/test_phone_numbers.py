@@ -8,6 +8,8 @@ import pytest
 
 from backend.phone_numbers import phone_spans, replace_phones
 
+pytestmark = pytest.mark.no_db
+
 PHONES = [
     "4155550199", "415-555-0199", "(415) 555-0199", "415.555.0199", "415 555 0199", "+1 415 555 0199",
     "+1-415-555-0199", "+1 (415) 555-0199", "1-415-555-0199", "+91 98765 43210", "+919876543210", "098765 43210",
