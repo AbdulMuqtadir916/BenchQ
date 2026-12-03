@@ -3,7 +3,8 @@
 This is the frontend packaging step (T01) of the [revised CI/CD plan](ci-cd-automation-alternative.md).
 It does not change the running production services or add a deployment workflow. Local Compose now
 includes the frontend: `docker compose up -d` starts frontend, API, worker, and database together.
-Rebuild changed frontend source/settings with `docker compose build frontend` before starting it.
+After changing frontend source or settings, run `docker compose up -d --build frontend`: it rebuilds the image and
+replaces the container (`docker compose restart` keeps the old image).
 
 ## Build
 
