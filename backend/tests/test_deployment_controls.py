@@ -326,6 +326,28 @@ def test_api_readiness_uses_read_only_connection_and_rejects_wrong_live_identity
         check_ready.check("api")
 
 
+@pytest.mark.asyncio
+async def test_worker_stops_while_the_price_fetch_is_still_waiting(monkeypatch, tmp_path):
+    from backend import worker
+    from backend.analyzer import llm_cost
+    monkeypatch.setattr(deployment, "WORKER_STATE", tmp_path / "state.json")
+    stop = asyncio.Event()
+    events = []
+    monkeypatch.setattr(worker, "start", lambda: events.append("start"))
+    monkeypatch.setattr(worker, "stop", lambda: events.append("stop"))
+
+    async def never_answers(**_kwargs):
+        stop.set()  # the stop signal arrives mid-fetch
+        try:
+            await asyncio.Event().wait()
+        finally:
+            events.append("fetch cancelled")
+
+    monkeypatch.setattr(llm_cost, "refresh_openrouter_prices", never_answers)
+    await asyncio.wait_for(worker.run(stop), timeout=5)
+    assert events == ["start", "stop", "fetch cancelled"]
+
+
 def test_worker_startup_failure_stops_a_started_business_heartbeat(monkeypatch, tmp_path):
     from backend import worker, job_monitor, scheduler
     monkeypatch.setattr(deployment, "WORKER_STATE", tmp_path / "state.json")

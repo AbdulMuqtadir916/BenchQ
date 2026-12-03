@@ -64,6 +64,15 @@ def stop() -> None:
     logger.info("Worker stopped.")
 
 
+async def _warm_prices() -> None:
+    """Prices for the AI cost the classifier logs (non-fatal), as the API does at its start."""
+    try:
+        from backend.analyzer.llm_cost import refresh_openrouter_prices
+        await refresh_openrouter_prices(force=True)
+    except Exception as e:
+        logger.warning(f"OpenRouter price warmup failed: {e}")
+
+
 async def run(stop_event: asyncio.Event | None = None) -> None:
     """Run until SIGTERM/SIGINT (or until `stop_event` is set, for tests)."""
     stop_event = stop_event or asyncio.Event()
@@ -74,15 +83,13 @@ async def run(stop_event: asyncio.Event | None = None) -> None:
         except (NotImplementedError, RuntimeError):  # Windows, or not the main thread
             pass
     deployment.WORKER_STATE.unlink(missing_ok=True)
+    warmup = None
     try:
         start()
+        # Beside the wait, not before it: a stop signal must reach the running scheduler while the fetch is slow.
         # No provider calls while validating an image.
         if not deployment.validation_mode():
-            try:
-                from backend.analyzer.llm_cost import refresh_openrouter_prices
-                await refresh_openrouter_prices(force=True)
-            except Exception as e:
-                logger.warning(f"OpenRouter price warmup failed: {e}")
+            warmup = asyncio.create_task(_warm_prices())
         while True:
             deployment.write_worker_state()
             try:
@@ -93,6 +100,9 @@ async def run(stop_event: asyncio.Event | None = None) -> None:
     finally:
         stop()
         deployment.WORKER_STATE.unlink(missing_ok=True)
+        if warmup is not None:
+            warmup.cancel()
+            await asyncio.gather(warmup, return_exceptions=True)
 
 
 def main() -> None:
