@@ -1,17 +1,18 @@
 # Checks every PR into main (named codex/json-data-migration until 2026-10-22; handoff step 3, after F1/0002).
-# No push trigger and no pip-audit, by decision. The commands are the same ones a contributor runs locally (CLAUDE.md "Commands",
+# No push trigger and no pip-audit, by decision. release.yml calls this workflow to check the exact merged commit. The commands are the same ones a contributor runs locally (CLAUDE.md "Commands",
 # docs/integration/README.md "Tests run on Postgres").
 name: CI
 
 on:
   pull_request:
     branches: [main]
+  workflow_call:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number }}
+  group: ci-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: true
 
 jobs:
@@ -35,6 +36,12 @@ jobs:
           extension=false
           backend=false
           runtime=false
+
+          # A release (called from main) checks everything.
+          if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then
+            printf 'frontend=true\nextension=true\nbackend=true\nruntime=true\n' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
 
           # The first parent of the PR merge commit is the base that this CI run tests against.
           # Disable rename detection so both the old and new paths are considered.
@@ -214,6 +221,8 @@ jobs:
   # To bump: change GITLEAKS_VERSION and GITLEAKS_SHA256 together, the hash taken from that release's
   # gitleaks_<version>_checksums.txt (linux_x64 line).
   gitleaks:
+    # Compares a PR with its base, so it has nothing to scan on a release; the commit passed it as a PR.
+    if: ${{ github.event_name == 'pull_request' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -302,6 +311,7 @@ jobs:
           FRONTEND_IMAGE: ${{ needs.frontend_image.result }}
           BACKEND_IMAGE: ${{ needs.backend_image.result }}
           GITLEAKS: ${{ needs.gitleaks.result }}
+          EXPECTED_GITLEAKS: ${{ github.event_name == 'pull_request' && 'success' || 'skipped' }}
           EXPECTED_FRONTEND: ${{ needs.changes.outputs.frontend == 'false' && 'skipped' || 'success' }}
           EXPECTED_EXTENSION: ${{ needs.changes.outputs.extension == 'false' && 'skipped' || 'success' }}
           EXPECTED_BACKEND: ${{ needs.changes.outputs.backend == 'false' && 'skipped' || 'success' }}
@@ -322,5 +332,5 @@ jobs:
           check operations "$OPERATIONS" "$EXPECTED_OPERATIONS"
           check frontend_image "$FRONTEND_IMAGE" "$EXPECTED_FRONTEND_IMAGE"
           check backend_image "$BACKEND_IMAGE" "$EXPECTED_BACKEND_IMAGE"
-          # Never path-gated, so anything but success (a skip included) fails.
-          check gitleaks "$GITLEAKS" success
+          # Never path-gated: on a PR anything but success (a skip included) fails.
+          check gitleaks "$GITLEAKS" "$EXPECTED_GITLEAKS"

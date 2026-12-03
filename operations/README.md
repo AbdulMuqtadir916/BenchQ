@@ -1,5 +1,7 @@
 # Production runtime prerequisites
 
+Automatic releases (publishing, deployer, backups, alerts, setup and recovery) are in [DEPLOYER.md](DEPLOYER.md).
+
 This is combined PR 1 of the [revised CI/CD plan](../docs/ci-cd-automation-alternative.md).
 It supplies production configuration and backend controls. It does **not** install anything on AWS,
 publish GHCR images, take production backups, or enable deployments. Those steps remain separately tracked.

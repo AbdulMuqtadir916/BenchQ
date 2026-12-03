@@ -1,0 +1,284 @@
+# Publishes and deploys the exact merged main commit. Setup and recovery: operations/DEPLOYER.md.
+# Both switches are repository variables and are off until set to exactly "true":
+#   BENCHQ_PUBLISH_ENABLED  run the checks and push both images to GHCR
+#   BENCHQ_DEPLOY_ENABLED   also deploy to the production server (needs publishing)
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      action:
+        description: release (build and deploy main) or refresh-config (apply changed secrets to the running release)
+        type: choice
+        options: [release, refresh-config]
+        default: release
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    if: >-
+      ${{ github.ref == 'refs/heads/main' && vars.BENCHQ_PUBLISH_ENABLED == 'true'
+      && (github.event_name == 'push' || inputs.action == 'release') }}
+    uses: ./.github/workflows/ci.yml
+
+  images:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      frontend: ${{ steps.push.outputs.frontend }}
+      backend: ${{ steps.push.outputs.backend }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: .nvmrc
+      - name: Build both images
+        env:
+          NEXT_PUBLIC_LIVE_MODULES: ${{ vars.NEXT_PUBLIC_LIVE_MODULES }}
+          NEXT_PUBLIC_MOCK_DELAY_MS: ${{ vars.NEXT_PUBLIC_MOCK_DELAY_MS || '60' }}
+        run: |
+          # An unset list would silently ship a production build that runs on mock data.
+          test -n "$NEXT_PUBLIC_LIVE_MODULES" || { echo "::error::Set the NEXT_PUBLIC_LIVE_MODULES variable"; exit 1; }
+          docker build --platform linux/amd64 --file Dockerfile.frontend \
+            --build-arg NEXT_PUBLIC_LIVE_MODULES="$NEXT_PUBLIC_LIVE_MODULES" \
+            --build-arg NEXT_PUBLIC_MOCK_DELAY_MS="$NEXT_PUBLIC_MOCK_DELAY_MS" --tag benchq-frontend:release .
+          docker build --platform linux/amd64 --file Dockerfile.backend --build-arg BUILD_SHA="$GITHUB_SHA" \
+            --tag benchq-backend:release .
+      - name: Check the images that will be published
+        run: |
+          node scripts/qa/frontend-docker/smoke.mjs benchq-frontend:release
+          node scripts/qa/backend-docker/smoke.mjs benchq-backend:release linux/amd64
+      - name: Push to GHCR and record the digests
+        id: push
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          echo "$TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          owner="${GITHUB_REPOSITORY_OWNER,,}"
+          for name in frontend backend; do
+            image="ghcr.io/$owner/benchq-$name"
+            docker tag "benchq-$name:release" "$image:$GITHUB_SHA"
+            docker push --quiet "$image:$GITHUB_SHA"
+            digest="$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$image:$GITHUB_SHA" | grep -F "$image@" | head -1)"
+            test -n "$digest"
+            echo "$name=$digest" >> "$GITHUB_OUTPUT"
+          done
+
+  deploy:
+    needs: images
+    if: ${{ vars.BENCHQ_DEPLOY_ENABLED == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    environment: production
+    # One at a time, from reading production's state to the result. A running deployment is never cancelled.
+    concurrency:
+      group: benchq-production
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      packages: read
+      id-token: write
+    env:
+      BENCHQ_INSTANCE_ID: ${{ vars.BENCHQ_INSTANCE_ID }}
+      BENCHQ_RELEASE_BUCKET: ${{ vars.BENCHQ_RELEASE_BUCKET }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
+        with:
+          role-to-assume: ${{ vars.BENCHQ_AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - name: Sign in to GHCR
+        env:
+          TOKEN: ${{ github.token }}
+        run: echo "$TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+      - name: Read what production runs
+        run: python3 -m operations.release.publish server-status --out "$RUNNER_TEMP/status.json"
+      - name: Test this release against production's schema
+        env:
+          BACKEND_IMAGE: ${{ needs.images.outputs.backend }}
+        run: >-
+          python3 -m operations.release.compatibility --status "$RUNNER_TEMP/status.json"
+          --backend-image "$BACKEND_IMAGE" --out "$RUNNER_TEMP/evidence.json"
+      - name: Deliver the runtime configuration
+        id: config
+        env:
+          BENCHQ_CONFIG_PARAMETER: ${{ vars.BENCHQ_CONFIG_PARAMETER }}
+          # Only the settings listed in operations/release/backend-settings.json (a test keeps the two in step).
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          AI_SETTINGS_ENCRYPTION_KEY: ${{ secrets.AI_SETTINGS_ENCRYPTION_KEY }}
+          ALLOWED_ORIGINS: ${{ vars.ALLOWED_ORIGINS }}
+          PASSWORD_RESET_BASE_URL: ${{ vars.PASSWORD_RESET_BASE_URL }}
+          SESSION_COOKIE_SECURE: ${{ vars.SESSION_COOKIE_SECURE }}
+          TRUSTED_PROXY_HOPS: ${{ vars.TRUSTED_PROXY_HOPS }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          FREEHIRE_API_KEY: ${{ secrets.FREEHIRE_API_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          GMAIL_CLIENT_ID: ${{ secrets.GMAIL_CLIENT_ID }}
+          GMAIL_CLIENT_SECRET: ${{ secrets.GMAIL_CLIENT_SECRET }}
+          GMAIL_REFRESH_TOKEN: ${{ secrets.GMAIL_REFRESH_TOKEN }}
+          LMSTUDIO_BASE_URL: ${{ vars.LMSTUDIO_BASE_URL }}
+          LOG_FORMAT: ${{ vars.LOG_FORMAT }}
+          LOG_LEVEL: ${{ vars.LOG_LEVEL }}
+          MATCH_PASS_ON_START: ${{ vars.MATCH_PASS_ON_START }}
+          CANDIDATE_GMAIL_ENABLED: ${{ vars.CANDIDATE_GMAIL_ENABLED }}
+          CANDIDATE_GMAIL_CLIENT_ID: ${{ secrets.CANDIDATE_GMAIL_CLIENT_ID }}
+          CANDIDATE_GMAIL_CLIENT_SECRET: ${{ secrets.CANDIDATE_GMAIL_CLIENT_SECRET }}
+          CANDIDATE_GMAIL_REDIRECT_URI: ${{ vars.CANDIDATE_GMAIL_REDIRECT_URI }}
+          CANDIDATE_GMAIL_ENCRYPTION_KEY: ${{ secrets.CANDIDATE_GMAIL_ENCRYPTION_KEY }}
+          CANDIDATE_EMAIL_CLASSIFICATION_ENABLED: ${{ vars.CANDIDATE_EMAIL_CLASSIFICATION_ENABLED }}
+          CANDIDATE_EMAIL_REAL_MAIL_APPROVED: ${{ vars.CANDIDATE_EMAIL_REAL_MAIL_APPROVED }}
+          CANDIDATE_EMAIL_PURGE_ENABLED: ${{ vars.CANDIDATE_EMAIL_PURGE_ENABLED }}
+          CANDIDATE_EMAIL_AUTO_STATUS_ENABLED: ${{ vars.CANDIDATE_EMAIL_AUTO_STATUS_ENABLED }}
+          CANDIDATE_EMAIL_AUTOMATION_APPROVED: ${{ vars.CANDIDATE_EMAIL_AUTOMATION_APPROVED }}
+          CANDIDATE_EMAIL_AUTOMATION_START_AT: ${{ vars.CANDIDATE_EMAIL_AUTOMATION_START_AT }}
+          CANDIDATE_EMAIL_CLASSIFY_CONCURRENCY: ${{ vars.CANDIDATE_EMAIL_CLASSIFY_CONCURRENCY }}
+          CANDIDATE_EMAIL_SWEEP_LIMIT: ${{ vars.CANDIDATE_EMAIL_SWEEP_LIMIT }}
+          CANDIDATE_EMAIL_SETUP_RECOVERY_ENABLED: ${{ vars.CANDIDATE_EMAIL_SETUP_RECOVERY_ENABLED }}
+          CANDIDATE_EMAIL_HISTORICAL_ENABLED: ${{ vars.CANDIDATE_EMAIL_HISTORICAL_ENABLED }}
+          CANDIDATE_EMAIL_PURGE_EVALUATED: ${{ vars.CANDIDATE_EMAIL_PURGE_EVALUATED }}
+          CANDIDATE_EMAIL_PURGE_EVALUATION_CONFIG_ID: ${{ vars.CANDIDATE_EMAIL_PURGE_EVALUATION_CONFIG_ID }}
+        run: |
+          version="$(python3 -m operations.release.publish config)"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Write the release manifest
+        env:
+          FRONTEND_IMAGE: ${{ needs.images.outputs.frontend }}
+          BACKEND_IMAGE: ${{ needs.images.outputs.backend }}
+          NEXT_PUBLIC_LIVE_MODULES: ${{ vars.NEXT_PUBLIC_LIVE_MODULES }}
+          NEXT_PUBLIC_MOCK_DELAY_MS: ${{ vars.NEXT_PUBLIC_MOCK_DELAY_MS || '60' }}
+        run: >-
+          python3 -m operations.release.publish manifest --sequence "$GITHUB_RUN_NUMBER"
+          --status "$RUNNER_TEMP/status.json" --evidence "$RUNNER_TEMP/evidence.json"
+          --frontend-image "$FRONTEND_IMAGE" --backend-image "$BACKEND_IMAGE" --out "$RUNNER_TEMP/manifest.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-${{ github.run_number }}
+          path: |
+            ${{ runner.temp }}/manifest.json
+            ${{ runner.temp }}/evidence.json
+      - name: Deploy
+        env:
+          VERSION: ${{ steps.config.outputs.version }}
+        run: >-
+          python3 -m operations.release.publish deploy --manifest "$RUNNER_TEMP/manifest.json"
+          --config-version "$VERSION"
+      - name: Alert when the release stops here
+        if: ${{ failure() }}
+        env:
+          WEBHOOK: ${{ secrets.BENCHQ_ALERT_WEBHOOK }}
+          MESSAGE: "BenchQ release workflow failed: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+        run: |
+          [[ -n "$WEBHOOK" ]] || exit 0
+          python3 -c 'import os; from operations.deployer import alert; alert.send(os.environ["WEBHOOK"], os.environ["MESSAGE"])'
+
+  refresh-config:
+    if: >-
+      ${{ github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+      && inputs.action == 'refresh-config' && vars.BENCHQ_DEPLOY_ENABLED == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    environment: production
+    concurrency:
+      group: benchq-production
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      BENCHQ_INSTANCE_ID: ${{ vars.BENCHQ_INSTANCE_ID }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
+        with:
+          role-to-assume: ${{ vars.BENCHQ_AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - name: Deliver the runtime configuration
+        id: config
+        env:
+          BENCHQ_CONFIG_PARAMETER: ${{ vars.BENCHQ_CONFIG_PARAMETER }}
+          # Only the settings listed in operations/release/backend-settings.json (a test keeps the two in step).
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          AI_SETTINGS_ENCRYPTION_KEY: ${{ secrets.AI_SETTINGS_ENCRYPTION_KEY }}
+          ALLOWED_ORIGINS: ${{ vars.ALLOWED_ORIGINS }}
+          PASSWORD_RESET_BASE_URL: ${{ vars.PASSWORD_RESET_BASE_URL }}
+          SESSION_COOKIE_SECURE: ${{ vars.SESSION_COOKIE_SECURE }}
+          TRUSTED_PROXY_HOPS: ${{ vars.TRUSTED_PROXY_HOPS }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          FREEHIRE_API_KEY: ${{ secrets.FREEHIRE_API_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          GMAIL_CLIENT_ID: ${{ secrets.GMAIL_CLIENT_ID }}
+          GMAIL_CLIENT_SECRET: ${{ secrets.GMAIL_CLIENT_SECRET }}
+          GMAIL_REFRESH_TOKEN: ${{ secrets.GMAIL_REFRESH_TOKEN }}
+          LMSTUDIO_BASE_URL: ${{ vars.LMSTUDIO_BASE_URL }}
+          LOG_FORMAT: ${{ vars.LOG_FORMAT }}
+          LOG_LEVEL: ${{ vars.LOG_LEVEL }}
+          MATCH_PASS_ON_START: ${{ vars.MATCH_PASS_ON_START }}
+          CANDIDATE_GMAIL_ENABLED: ${{ vars.CANDIDATE_GMAIL_ENABLED }}
+          CANDIDATE_GMAIL_CLIENT_ID: ${{ secrets.CANDIDATE_GMAIL_CLIENT_ID }}
+          CANDIDATE_GMAIL_CLIENT_SECRET: ${{ secrets.CANDIDATE_GMAIL_CLIENT_SECRET }}
+          CANDIDATE_GMAIL_REDIRECT_URI: ${{ vars.CANDIDATE_GMAIL_REDIRECT_URI }}
+          CANDIDATE_GMAIL_ENCRYPTION_KEY: ${{ secrets.CANDIDATE_GMAIL_ENCRYPTION_KEY }}
+          CANDIDATE_EMAIL_CLASSIFICATION_ENABLED: ${{ vars.CANDIDATE_EMAIL_CLASSIFICATION_ENABLED }}
+          CANDIDATE_EMAIL_REAL_MAIL_APPROVED: ${{ vars.CANDIDATE_EMAIL_REAL_MAIL_APPROVED }}
+          CANDIDATE_EMAIL_PURGE_ENABLED: ${{ vars.CANDIDATE_EMAIL_PURGE_ENABLED }}
+          CANDIDATE_EMAIL_AUTO_STATUS_ENABLED: ${{ vars.CANDIDATE_EMAIL_AUTO_STATUS_ENABLED }}
+          CANDIDATE_EMAIL_AUTOMATION_APPROVED: ${{ vars.CANDIDATE_EMAIL_AUTOMATION_APPROVED }}
+          CANDIDATE_EMAIL_AUTOMATION_START_AT: ${{ vars.CANDIDATE_EMAIL_AUTOMATION_START_AT }}
+          CANDIDATE_EMAIL_CLASSIFY_CONCURRENCY: ${{ vars.CANDIDATE_EMAIL_CLASSIFY_CONCURRENCY }}
+          CANDIDATE_EMAIL_SWEEP_LIMIT: ${{ vars.CANDIDATE_EMAIL_SWEEP_LIMIT }}
+          CANDIDATE_EMAIL_SETUP_RECOVERY_ENABLED: ${{ vars.CANDIDATE_EMAIL_SETUP_RECOVERY_ENABLED }}
+          CANDIDATE_EMAIL_HISTORICAL_ENABLED: ${{ vars.CANDIDATE_EMAIL_HISTORICAL_ENABLED }}
+          CANDIDATE_EMAIL_PURGE_EVALUATED: ${{ vars.CANDIDATE_EMAIL_PURGE_EVALUATED }}
+          CANDIDATE_EMAIL_PURGE_EVALUATION_CONFIG_ID: ${{ vars.CANDIDATE_EMAIL_PURGE_EVALUATION_CONFIG_ID }}
+        run: |
+          version="$(python3 -m operations.release.publish config)"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Recreate the running release with it
+        env:
+          VERSION: ${{ steps.config.outputs.version }}
+        run: python3 -m operations.release.publish refresh-config --config-version "$VERSION"
+      - name: Alert when the release stops here
+        if: ${{ failure() }}
+        env:
+          WEBHOOK: ${{ secrets.BENCHQ_ALERT_WEBHOOK }}
+          MESSAGE: "BenchQ release workflow failed: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+        run: |
+          [[ -n "$WEBHOOK" ]] || exit 0
+          python3 -c 'import os; from operations.deployer import alert; alert.send(os.environ["WEBHOOK"], os.environ["MESSAGE"])'
+
+  failed-before-deploy:
+    needs: [checks, images]
+    if: ${{ failure() && vars.BENCHQ_DEPLOY_ENABLED == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: production
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Alert when the release stops here
+        if: ${{ failure() }}
+        env:
+          WEBHOOK: ${{ secrets.BENCHQ_ALERT_WEBHOOK }}
+          MESSAGE: "BenchQ release workflow failed: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+        run: |
+          [[ -n "$WEBHOOK" ]] || exit 0
+          python3 -c 'import os; from operations.deployer import alert; alert.send(os.environ["WEBHOOK"], os.environ["MESSAGE"])'

@@ -1,0 +1,154 @@
+# Automatic releases: setup, behaviour, and recovery
+
+PR 2 of the [CI/CD plan](../docs/ci-cd-automation-alternative.md). Merging it changes nothing: the release
+workflow does nothing until the switches below are set. Read [README.md](README.md) first for the production
+Compose file, maintenance include and compatibility record.
+
+## What happens to a merge
+
+| Step | Where | What stops it |
+|---|---|---|
+| Run every CI check on the merged commit | `release.yml` → `ci.yml` | Any failing check |
+| Build, smoke-test and push both images | GitHub runner → GHCR | Failed build or smoke test; `NEXT_PUBLIC_LIVE_MODULES` unset |
+| Read what production runs | SSM `BenchQ-Status` | Unreachable server |
+| Test against production's schema | `release/compatibility.py` | An unreviewed migration; a previous or new image that cannot sign in |
+| Store the runtime configuration | SSM Parameter Store | A required setting missing |
+| Write and upload the manifest | S3 `releases/` | |
+| Deploy | SSM `BenchQ-Deploy` → `deployer/deploy.py` | See below |
+
+The deployer holds, with the running release untouched, when: deployments are disabled; an earlier one is
+unresolved; the release is older than one already tried; production differs from what was tested; the manifest
+digest or the installed Compose file differs; an image, the Postgres major version, configuration, disk space or
+the maintenance include fails its check.
+
+Once maintenance starts:
+
+| Failure | Result |
+|---|---|
+| Backup, upload, download or scratch restore | Previous release restarts; no migration ran |
+| Migration, with the revision and row counts unchanged | Previous release restarts |
+| Migration partial or unreadable | **Blocked**: maintenance stays on |
+| New release fails its checks, no migration | Previous images and configuration restart |
+| New release fails its checks, after a migration | Previous images restart on the new schema with the tested record |
+| The previous release cannot restart | **Blocked** |
+
+It never runs `alembic downgrade` and never restores production. A release that reached maintenance and failed is
+not replayed: fix it and release again. Every outcome is posted to Slack.
+
+## Approving a migration
+
+A release with a new Alembic revision is held until the same PR (or a later one) adds it to
+[`release/migrations.json`](release/migrations.json):
+
+```json
+{ "0037_example": { "backward_compatible": true, "reason": "Adds a nullable column the old code ignores." } }
+```
+
+Approve only expand-and-contract changes (the plan's "Migration rules"). The automatic test proves both images
+start, sign in, read and sign out. It does **not** exercise every table: the reviewer's reason covers the rest.
+
+## One-time setup (T09–T10)
+
+Nothing here has been done. Values in capitals (`ACCOUNT_ID`, `REGION`, `INSTANCE_ID`, `BUCKET`) are
+placeholders in [`aws/`](aws/).
+
+### AWS
+
+1. S3 bucket in the server's region: block all public access, default encryption, versioning, and a lifecycle
+   rule expiring `backups/` after the agreed retention.
+2. IAM identity provider `token.actions.githubusercontent.com` (audience `sts.amazonaws.com`), and a role with
+   `aws/github-role-trust.json` and `aws/github-role-policy.json`.
+3. Instance role: `AmazonSSMManagedInstanceCore` plus `aws/server-role-policy.json`. It cannot delete backups.
+   The managed policy lets the server read any parameter in the account: keep other secrets out of it.
+4. Set the instance metadata hop limit to 1, so containers cannot use the instance role:
+   `aws ec2 modify-instance-metadata-options --instance-id INSTANCE_ID --http-tokens required --http-put-response-hop-limit 1`
+5. Create the three SSM documents, named exactly `BenchQ-Status`, `BenchQ-Deploy`, `BenchQ-RefreshConfig`, from
+   `aws/ssm-*.json` (type Command, format JSON).
+
+No SSH port is opened for deployments and no key is stored in GitHub.
+
+### GitHub
+
+Create the `production` environment, restricted to `main`, with no required reviewer.
+
+- Repository variables (leave unset until the step that needs them): `BENCHQ_PUBLISH_ENABLED`,
+  `BENCHQ_DEPLOY_ENABLED`, `NEXT_PUBLIC_LIVE_MODULES`, `NEXT_PUBLIC_MOCK_DELAY_MS`.
+- Environment variables: `BENCHQ_AWS_ROLE_ARN`, `AWS_REGION`, `BENCHQ_INSTANCE_ID`, `BENCHQ_RELEASE_BUCKET`,
+  `BENCHQ_CONFIG_PARAMETER` (`/benchq/production/backend-env`).
+- Environment secrets and variables for the backend: every name in
+  [`release/backend-settings.json`](release/backend-settings.json); those under `secret` are secrets, the rest
+  variables. Copy them from the server's current configuration; the values replace it. A setting the server uses
+  that is not listed must be added to that file and to `release.yml` first.
+- `BENCHQ_ALERT_WEBHOOK` secret: the Slack incoming webhook.
+
+The repository is public, so workflow logs are too. Secrets are masked; variables (instance id, bucket, role
+ARN, allowed origins) are visible. After the first publish, confirm both GHCR packages are **private**.
+
+### Server
+
+1. Docker Compose 2.20 or newer, Python 3.9 or newer, AWS CLI v2, the SSM agent running.
+2. `sudo docker login ghcr.io` with a token that has `read:packages` only (enter it at the prompt).
+3. Copy this repository's `operations/` directory to `/opt/benchq/operations`, root-owned. Repeat whenever it
+   changes: the deployer refuses a release whose Compose file differs from the installed one.
+4. `/etc/benchq/runtime/static.env`, root, mode 0600: the interpolation values from [README.md](README.md)
+   (all but the image, digest, env-file and mode lines), plus `BENCHQ_PUBLIC_URL`, `BENCHQ_RELEASE_BUCKET`,
+   `BENCHQ_CONFIG_PARAMETER`, `AWS_REGION`, `BENCHQ_ALERT_WEBHOOK`. Quote values with single quotes.
+5. Maintenance control directory and nginx include, as in README.md.
+6. A boot check that alerts if a reboot left production in maintenance, unresolved or in validation mode:
+
+```ini
+# /etc/systemd/system/benchq-check.service  (enable it)
+[Unit]
+After=docker.service network-online.target
+Wants=network-online.target
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/benchq
+ExecStartPre=/bin/sleep 120
+ExecStart=/usr/bin/python3 -m operations.deployer.deploy check
+[Install]
+WantedBy=multi-user.target
+```
+
+## Turning it on (T11–T15)
+
+1. Set `NEXT_PUBLIC_LIVE_MODULES` and `BENCHQ_PUBLISH_ENABLED=true`. Merges now publish images; nothing deploys.
+2. Rehearse on a separate server or instance: a normal release, a migration, each failure above, a reboot in the
+   middle, and a real restore from an S3 backup. Record how long each takes.
+3. Cut production over to Compose by hand with a published pair (README.md, "Maintenance and controlled
+   cutover").
+4. Run the workflow's configuration step once (or put the parameter by hand), then record production on the
+   server:
+
+```sh
+cd /opt/benchq && sudo python3 -m operations.deployer.deploy init --commit FULL_SHA \
+  --frontend-image ghcr.io/OWNER/benchq-frontend@sha256:… --backend-image ghcr.io/OWNER/benchq-backend@sha256:… \
+  --image-head 0036 --config-version 1
+```
+
+5. Set `BENCHQ_DEPLOY_ENABLED=true` only after the plan's acceptance checks pass.
+
+## Day to day
+
+- **Changed a secret:** Actions → Release → Run workflow → `refresh-config`.
+- **Stop new deployments:** set `BENCHQ_DEPLOY_ENABLED` to `false`, or on the server
+  `python3 -m operations.deployer.deploy disable`. Neither stops one already running.
+- **What is running:** `python3 -m operations.deployer.deploy status`.
+
+## When it says BLOCKED
+
+Maintenance is on and the API and worker are stopped (check this; the message says if it could not confirm).
+
+1. Read `/var/lib/benchq-deployer/journal.json`: the last step, and whether a migration ran.
+2. Read the database revision and compare it with `state.json`. Inspect the data.
+3. Choose: a corrective migration, or restoring `s3://BUCKET/backups/RELEASE_ID/db.dump` with matching images.
+   A restore loses everything written after the backup and cannot unsend mail. This is a person's decision.
+4. Once production is healthy, make `state.json` describe it, run
+   `python3 -m operations.deployer.deploy resolve`, and remove `/var/lib/benchq-maintenance/active`.
+
+## Not yet proven
+
+Everything above is tested against a fake server, except the compatibility test (run locally with real images and
+a probe migration) and the deployer's database, backup and scratch-restore commands (run against a throwaway
+Postgres). No AWS call, GHCR push or release workflow run has happened. Timings, disk and memory use on
+production-sized data are unmeasured.

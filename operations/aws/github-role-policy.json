@@ -1,0 +1,34 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "RunOnlyTheBenchQDocumentsOnOneServer",
+      "Effect": "Allow",
+      "Action": "ssm:SendCommand",
+      "Resource": [
+        "arn:aws:ec2:REGION:ACCOUNT_ID:instance/INSTANCE_ID",
+        "arn:aws:ssm:REGION:ACCOUNT_ID:document/BenchQ-Status",
+        "arn:aws:ssm:REGION:ACCOUNT_ID:document/BenchQ-Deploy",
+        "arn:aws:ssm:REGION:ACCOUNT_ID:document/BenchQ-RefreshConfig"
+      ]
+    },
+    {
+      "Sid": "ReadCommandResults",
+      "Effect": "Allow",
+      "Action": "ssm:GetCommandInvocation",
+      "Resource": "*"
+    },
+    {
+      "Sid": "WriteRuntimeConfiguration",
+      "Effect": "Allow",
+      "Action": "ssm:PutParameter",
+      "Resource": "arn:aws:ssm:REGION:ACCOUNT_ID:parameter/benchq/production/backend-env"
+    },
+    {
+      "Sid": "WriteManifests",
+      "Effect": "Allow",
+      "Action": "s3:PutObject",
+      "Resource": "arn:aws:s3:::BUCKET/releases/*"
+    }
+  ]
+}

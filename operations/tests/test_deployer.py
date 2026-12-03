@@ -1,0 +1,310 @@
+"""The deployer's decisions, run against a fake server: what it does on each failure, and what it leaves behind."""
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+from operations.deployer import deploy, envfile, manifest as manifests
+from operations.deployer.host import CommandFailed
+
+OLD, NEW = "a" * 40, "b" * 40
+
+
+def images(letter):
+    return {name: f"ghcr.io/example/benchq-{name}@sha256:{letter * 64}" for name in ("frontend", "backend")}
+
+
+class FakeHost:
+    def __init__(self, test):
+        self.test = test
+        self.calls, self.alerts = [], []
+        self.revision_value = "0036"
+        self.counts_value = "users|3"
+        self.failures = set()  # step names that fail
+        self.migrates_to = "0037"
+        self.running = None  # (commit, mode) of the started release
+        self.release = b""
+
+    def _maybe_fail(self, step):
+        self.calls.append(step)
+        if step in self.failures:
+            raise CommandFailed(f"{step} failed (exit 1)")
+
+    def download(self, key, path):
+        self._maybe_fail("download " + key.split("/")[0])
+        data = self.release if key.startswith("releases/") else self.dumped
+        Path(path).write_bytes(data)
+
+    def upload(self, path, key):
+        self._maybe_fail("upload")
+
+    def parameter(self, version):
+        return "DATABASE_URL='postgresql://x'\nAI_SETTINGS_ENCRYPTION_KEY='k'"
+
+    def pull(self, image):
+        self._maybe_fail("pull")
+
+    def postgres_major(self, image):
+        return 16
+
+    def validate_compose(self, env_file):
+        self._maybe_fail("validate")
+
+    def compose(self, env_file, *args, **kwargs):
+        env = envfile.parse(Path(env_file).read_text())
+        if "migrate" in args:
+            if "migrate" not in self.failures:
+                self.revision_value = self.migrates_to
+            self._maybe_fail("migrate")
+        elif args[0] == "up":
+            commit = NEW if env["BACKEND_IMAGE"] == images("2")["backend"] else OLD
+            mode = "validation" if env["BENCHQ_VALIDATION_MODE"] == "true" else "serving"
+            self._maybe_fail(f"start {commit[0]} {mode}")
+            self.running = (commit, mode)
+        elif args[0] == "stop":
+            self._maybe_fail("stop")
+            self.running = None
+        elif args[0] == "run":
+            self._maybe_fail("check_config")
+        elif args[0] == "ps":
+            return "container1"
+        return ""
+
+    def revision(self, env_file):
+        self._maybe_fail("revision")
+        return self.revision_value
+
+    def counts(self, env_file):
+        return self.counts_value
+
+    def database_bytes(self, env_file):
+        return 1000
+
+    def dump(self, env_file, path):
+        self._maybe_fail("dump")
+        self.dumped = b"dump"
+        Path(path).write_bytes(self.dumped)
+
+    def restore_check(self, image, path, name):
+        self._maybe_fail("restore")
+        return "0036", self.counts_value
+
+    def free_bytes(self, path):
+        return 10 ** 12
+
+    def http(self, url):
+        if url.startswith("https://") and (self.test.maintenance / "active").exists():
+            return 503, {}
+        if self.running is None:
+            return 502, {}
+        commit, mode = self.running
+        if url.endswith("/api/auth/me"):
+            return (503 if mode == "validation" else 401), {}
+        return 200, {"commit": commit, "mode": mode}
+
+    def wait(self, seconds):
+        pass
+
+    def alert(self, message):
+        self.alerts.append(message)
+
+
+class DeployerTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        base = Path(temporary.name)
+        self.root, self.maintenance, self.records = base / "state", base / "maintenance", base / "records"
+        for directory in (self.root, self.maintenance, self.records):
+            directory.mkdir()
+        (self.maintenance / "ready").touch()
+        self.host = FakeHost(self)
+        self.settings = {"BENCHQ_PUBLIC_URL": "https://app.example.test", "POSTGRES_IMAGE": "postgres:16@sha256:x",
+                         "DEPLOYMENT_STATE_DIR": str(self.records)}
+        self.deployer = deploy.Deployer(self.host, self.settings, self.root, self.maintenance)
+        state = {"commit": OLD, "sequence": 1, "images": images("1"), "image_head": "0036", "revision": "0036",
+                 "config_version": 1, "compatibility": None, "release_id": manifests.release_id(1, OLD)}
+        self.deployer._write("state.json", state)
+
+    def release(self, pending=("0037",), sequence=2, **changes):
+        value = {
+            "version": 1, "sequence": sequence, "commit": NEW, "release_id": manifests.release_id(sequence, NEW),
+            "images": images("2"), "compose_digest": manifests.compose_digest(),
+            "frontend_config_version": "sha256:" + "c" * 64,
+            "baseline": {"commit": OLD, "images": images("1"), "revision": "0036", "image_head": "0036"},
+            "schema": {"target_revision": "0037" if pending else "0036", "pending": list(pending),
+                       "evidence_digest": "sha256:" + "e" * 64},
+        }
+        value.update(changes)
+        self.host.release = manifests.dumps(value)
+        return value
+
+    def run_deploy(self, value):
+        return self.deployer.run(lambda: self.deployer.deploy(
+            value["release_id"], manifests.sha256(self.host.release), 2), label="deploy")
+
+    def state(self):
+        return json.loads((self.root / "state.json").read_text())
+
+    def journal(self):
+        return json.loads((self.root / "journal.json").read_text())
+
+    def maintained(self):
+        return (self.maintenance / "active").exists()
+
+    def test_success_with_a_migration_backs_up_first_and_records_the_release(self):
+        self.assertEqual(self.run_deploy(self.release()), 0)
+        order = [c for c in self.host.calls if c in ("dump", "upload", "restore", "migrate", "start b validation",
+                                                     "start b serving")]
+        self.assertEqual(order, ["dump", "upload", "restore", "migrate", "start b validation", "start b serving"])
+        self.assertEqual((self.state()["commit"], self.state()["revision"]), (NEW, "0037"))
+        self.assertFalse(self.maintained())
+        self.assertIn("deployed", self.host.alerts[-1])
+
+    def test_a_release_without_migrations_takes_no_backup(self):
+        self.assertEqual(self.run_deploy(self.release(pending=())), 0)
+        self.assertNotIn("dump", self.host.calls)
+        self.assertNotIn("migrate", self.host.calls)
+
+    def test_failures_before_maintenance_stop_nothing(self):
+        for step in ("pull", "validate", "check_config"):
+            with self.subTest(step):
+                self.host.failures = {step}
+                self.assertEqual(self.run_deploy(self.release()), 1)
+                self.assertIn(f"{step} failed", self.host.alerts[-1])
+                self.assertNotIn("stop", self.host.calls)
+                self.assertFalse(self.maintained())
+        self.host.failures = set()
+        self.assertEqual(self.run_deploy(self.release()), 0)  # a failure before maintenance can be retried
+
+    def test_an_unverified_backup_never_migrates(self):
+        for step in ("dump", "upload", "restore"):
+            with self.subTest(step):
+                self.host.failures = {step}
+                self.setUp_state_attempted()
+                self.assertEqual(self.run_deploy(self.release()), 1)
+                self.assertNotIn("migrate", self.host.calls)
+                self.assertEqual(self.host.running, (OLD, "serving"))
+                self.assertFalse(self.maintained())
+
+    def setUp_state_attempted(self):
+        state = self.state()
+        state["attempted"] = 0
+        self.deployer._write("state.json", state)
+
+    def test_a_cleanly_rolled_back_migration_resumes_the_previous_release(self):
+        self.host.failures = {"migrate"}
+        self.assertEqual(self.run_deploy(self.release()), 1)
+        self.assertEqual(self.host.running, (OLD, "serving"))
+        self.assertFalse(self.maintained())
+
+    def test_a_partial_migration_blocks_with_maintenance_on_and_refuses_later_runs(self):
+        original = self.host.compose
+
+        def partial(env_file, *args, **kwargs):
+            if "migrate" in args:
+                self.host.revision_value = "0036a"
+                raise CommandFailed("Migration failed (exit 1)")
+            return original(env_file, *args, **kwargs)
+
+        self.host.compose = partial
+        self.assertEqual(self.run_deploy(self.release()), 2)
+        self.assertTrue(self.maintained())
+        self.assertIsNone(self.host.running)
+        self.assertEqual(self.journal()["status"], "blocked")
+        self.assertEqual(self.run_deploy(self.release(sequence=3)), 2)
+
+    def test_failed_validation_after_a_migration_restores_the_old_images_on_the_new_schema(self):
+        self.host.failures = {"start b validation"}
+        self.assertEqual(self.run_deploy(self.release()), 1)
+        self.assertEqual(self.host.running, (OLD, "serving"))
+        state = self.state()
+        self.assertEqual((state["commit"], state["revision"], state["image_head"]), (OLD, "0037", "0036"))
+        record = json.loads((self.records / "schema-compatibility.json").read_text())
+        self.assertEqual((record["image_commit"], record["database_revision"]), (OLD, "0037"))
+        self.assertEqual(envfile.parse((self.root / "deployment.env").read_text())
+                         ["BENCHQ_SCHEMA_COMPATIBILITY_FILE"], "/run/benchq/schema-compatibility.json")
+        self.assertNotIn("already started writing", self.host.alerts[-1])
+
+    def test_a_failure_after_activation_says_the_new_release_may_have_written(self):
+        self.host.failures = {"start b serving"}
+        self.assertEqual(self.run_deploy(self.release()), 1)
+        self.assertIn("already started writing", self.host.alerts[-1])
+
+    def test_a_failed_rollback_blocks(self):
+        self.host.failures = {"start b validation", "start a serving"}
+        self.assertEqual(self.run_deploy(self.release()), 2)
+        self.assertTrue(self.maintained())
+
+    def test_stale_changed_or_tampered_releases_are_held(self):
+        self.assertEqual(self.run_deploy(self.release(sequence=1)), 1)
+        changed = self.release(baseline={"commit": NEW, "images": images("1"), "revision": "0036",
+                                         "image_head": "0036"})
+        self.assertEqual(self.run_deploy(changed), 1)
+        self.assertEqual(self.run_deploy(self.release(compose_digest="sha256:" + "0" * 64)), 1)
+        value = self.release()
+        self.assertEqual(self.deployer.run(lambda: self.deployer.deploy(
+            value["release_id"], "sha256:" + "0" * 64, 2), label="deploy"), 1)
+        self.assertNotIn("stop", self.host.calls)
+
+    def test_a_release_that_was_rolled_back_cannot_be_replayed(self):
+        self.host.failures = {"start b validation"}
+        value = self.release()
+        self.run_deploy(value)
+        self.host.failures = set()
+        self.assertEqual(self.run_deploy(value), 1)
+        self.assertEqual(self.host.running, (OLD, "serving"))
+
+    def test_disabled_holds(self):
+        (self.root / "disabled").touch()
+        self.assertEqual(self.run_deploy(self.release()), 1)
+        self.assertNotIn("stop", self.host.calls)
+
+    def test_refresh_config_returns_to_the_previous_version_when_the_new_one_fails(self):
+        original = self.host.compose
+
+        def refuse_version_two(env_file, *args, **kwargs):
+            env = envfile.parse(Path(env_file).read_text())
+            if args[0] == "up" and env["BACKEND_ENV_FILE"].endswith("backend-2.env"):
+                raise CommandFailed("Start services failed (exit 1)")
+            return original(env_file, *args, **kwargs)
+
+        (self.root / "config").mkdir()
+        (self.root / "config" / "backend-1.env").write_text("DATABASE_URL='old'\n")
+        self.host.compose = refuse_version_two
+        code = self.deployer.run(lambda: self.deployer.refresh_config(2), label="refresh-config")
+        self.assertEqual(code, 1)
+        self.assertEqual(self.state()["config_version"], 1)
+        self.assertEqual(self.host.running, (OLD, "serving"))
+
+    def test_check_reports_an_app_left_in_validation_mode(self):
+        self.host.running = (OLD, "validation")
+        with self.assertRaisesRegex(deploy.Held, "validation mode"):
+            self.deployer.check()
+
+
+class EnvFileTests(unittest.TestCase):
+    def test_values_survive_quotes_dollars_hashes_and_newlines(self):
+        values = {"A": "p$ss'word # not a comment", "B": "line one\nline two", "C": "", "D": '{"k": "v\\n"}'}
+        self.assertEqual(envfile.parse(envfile.render(values)), values)
+
+    def test_undeliverable_values_are_refused_without_being_printed(self):
+        for value in ("ends\\", "secret\\'x", "nul\x00"):
+            with self.subTest(), self.assertRaises(ValueError) as refused:
+                envfile.render({"KEY": value})
+            self.assertNotIn("secret", str(refused.exception))
+
+
+class ManifestTests(unittest.TestCase):
+    def test_pending_migrations_must_match_the_revision_change(self):
+        case = DeployerTests("test_disabled_holds")
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        value = case.release()
+        value["schema"]["pending"] = []
+        with self.assertRaises(manifests.ManifestError):
+            manifests.validate(value)
+
+
+if __name__ == "__main__":
+    unittest.main()
