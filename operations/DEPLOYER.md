@@ -11,7 +11,7 @@ Compose file, maintenance include and compatibility record.
 | Run every CI check on the merged commit | `release.yml` → `ci.yml` | Any failing check |
 | Build, smoke-test and push both images | GitHub runner → GHCR | Failed build or smoke test; `NEXT_PUBLIC_LIVE_MODULES` unset |
 | Read what production runs | SSM `BenchQ-Status` | Unreachable server |
-| Test against production's schema | `release/compatibility.py` | An unreviewed migration; a previous or new image that cannot sign in |
+| Test against production's schema | `release/compatibility.py` | An unreviewed or unchecked migration; an image that cannot sign in or work with the business data |
 | Store the runtime configuration | SSM Parameter Store | A required setting missing |
 | Write and upload the manifest | S3 `releases/` | |
 | Deploy | SSM `BenchQ-Deploy` → `deployer/deploy.py` | See below |
@@ -27,6 +27,7 @@ Once maintenance starts:
 |---|---|
 | Backup, upload, download or scratch restore | Previous release restarts; no migration ran |
 | Migration, with the revision and row counts unchanged | Previous release restarts |
+| Migration timed out, or failed and may still be running | **Blocked**, even if nothing has changed yet |
 | Migration partial or unreadable | **Blocked**: maintenance stays on |
 | New release fails its checks, no migration | Previous images and configuration restart |
 | New release fails its checks, after a migration | Previous images restart on the new schema with the tested record |
@@ -38,14 +39,24 @@ not replayed: fix it and release again. Every outcome is posted to Slack.
 ## Approving a migration
 
 A release with a new Alembic revision is held until the same PR (or a later one) adds it to
-[`release/migrations.json`](release/migrations.json):
+[`release/migrations.json`](release/migrations.json), with a check script in `release/checks/`:
 
 ```json
-{ "0037_example": { "backward_compatible": true, "reason": "Adds a nullable column the old code ignores." } }
+{ "0037_example": { "backward_compatible": true, "reason": "Adds a nullable column the old code ignores.",
+                    "check": "0037_example.py" } }
 ```
 
-Approve only expand-and-contract changes (the plan's "Migration rules"). The automatic test proves both images
-start, sign in, read and sign out. It does **not** exercise every table: the reviewer's reason covers the rest.
+The script is run inside an image as `python - PHASE LABEL`: `seed` in the previous image before the upgrade, then
+`verify` in the new image and in the previous one after it. It must read and write what the migration touches and
+exit non-zero when that fails. [`checks/business.py`](release/checks/business.py) is the pattern.
+
+Approve only expand-and-contract changes (the plan's "Migration rules"). On every release both images also start,
+sign in and out, load a row from every mapped table, and read and change each other's candidates, résumés, job
+postings and applications. That does **not** call the business API routes or cover other writes: the migration's
+own check and the reviewer's reason cover the rest.
+
+The deployer also refuses a manifest that does not record this repository's `main` workflow, passing CI and image
+checks, the server's platform and these compatibility checks.
 
 ## One-time setup (T09–T10)
 
@@ -139,6 +150,10 @@ cd /opt/benchq && sudo python3 -m operations.deployer.deploy init --commit FULL_
 
 Maintenance is on and the API and worker are stopped (check this; the message says if it could not confirm).
 
+**A timed-out or "may still be running" migration can still commit.** Killing its container does not stop the
+statement Postgres is running. Before anything else, look in `pg_stat_activity` for its session and either wait for
+it to finish or end it with `pg_terminate_backend`. Only then read the revision.
+
 1. Read `/var/lib/benchq-deployer/journal.json`: the last step, and whether a migration ran.
 2. Read the database revision and compare it with `state.json`. Inspect the data.
 3. Choose: a corrective migration, or restoring `s3://BUCKET/backups/RELEASE_ID/db.dump` with matching images.
@@ -157,6 +172,6 @@ Maintenance is on and the API and worker are stopped (check this; the message sa
 ## Not yet proven
 
 Everything above is tested against a fake server, except the compatibility test (run locally with real images and
-a probe migration) and the deployer's database, backup and scratch-restore commands (run against a throwaway
-Postgres). No AWS call, GHCR push or release workflow run has happened. Timings, disk and memory use on
+probe migrations, harmless and breaking) and the deployer's database, backup, scratch-restore and stuck-migration
+commands (run against a throwaway Postgres). No AWS call, GHCR push or release workflow run has happened. Timings, disk and memory use on
 production-sized data are unmeasured.

@@ -13,6 +13,13 @@ REVISION = re.compile(r"[0-9a-z_]{1,64}")
 RELEASE_ID = re.compile(r"[0-9]{1,12}-[0-9a-f]{12}")
 IMAGE = re.compile(r"ghcr\.io/[a-z0-9._/-]+@sha256:[0-9a-f]{64}")
 COMPOSE = Path(__file__).resolve().parents[1] / "compose.production.yml"
+REPOSITORY = "AbdulMuqtadir916/BenchQ"
+IMAGE_PREFIX = "ghcr.io/" + REPOSITORY.split("/")[0].lower() + "/benchq-"
+PLATFORM = re.compile(r"linux/(amd64|arm64)")
+# What compatibility.py records; the deployer refuses a release that does not carry them.
+CHECKS = ("previous image on the production revision", "candidate image", "business data through both versions")
+MIGRATION_CHECKS = ("upgrade with existing rows", "migration checks",
+                    "previous image on the upgraded revision, after candidate writes")
 
 
 class ManifestError(RuntimeError):
@@ -63,6 +70,16 @@ def validate(manifest: dict) -> dict:
     need("schema.evidence_digest", DIGEST)
     need("compose_digest", DIGEST)
     need("frontend_config_version", DIGEST)
+    need("platform", PLATFORM)
+    need("workflow.run", re.compile(r"[0-9]{1,20}"))
+    for name in ("frontend", "backend"):
+        if not manifest["images"][name].startswith(f"{IMAGE_PREFIX}{name}@"):
+            raise ManifestError(f"Manifest image {name} is not from this repository's registry")
+    workflow = manifest["workflow"]
+    if workflow.get("repository") != REPOSITORY or workflow.get("ref") != "refs/heads/main":
+        raise ManifestError("Manifest was not produced from this repository's main branch")
+    if manifest.get("results") != {"ci": "success", "images": "success"}:
+        raise ManifestError("Manifest does not record passing CI and image checks")
     if manifest["release_id"] != release_id(sequence, manifest["commit"]):
         raise ManifestError("Manifest release_id does not match its sequence and commit")
     pending = manifest["schema"].get("pending")
@@ -71,6 +88,11 @@ def validate(manifest: dict) -> dict:
     # No pending migration means the schema does not move, and the other way round.
     if bool(pending) == (manifest["schema"]["target_revision"] == manifest["baseline"]["revision"]):
         raise ManifestError("Manifest pending migrations do not match its target revision")
+    checks = manifest.get("checks")
+    missing = [name for name in CHECKS + (MIGRATION_CHECKS if pending else ())
+               if not isinstance(checks, list) or name not in checks]
+    if missing:
+        raise ManifestError("Manifest is missing compatibility checks: " + ", ".join(missing))
     return manifest
 
 

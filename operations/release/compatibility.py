@@ -2,9 +2,10 @@
 
     python3 -m operations.release.compatibility --status status.json --backend-image IMAGE --out evidence.json
 
-Pending migrations must be listed in operations/release/migrations.json as reviewed backward compatible, then the
-actual previous and candidate images both start, sign in and sign out on the upgraded schema. Anything else fails,
-which holds the release. Synthetic data only; no production secrets.
+Pending migrations must be listed in operations/release/migrations.json as reviewed backward compatible, each with a
+check script in operations/release/checks/. The actual previous and candidate images then start, sign in and sign
+out, read and change business data (checks/business.py) and pass those checks on the upgraded schema. Anything else
+fails, which holds the release. Synthetic data only; no production secrets.
 """
 from __future__ import annotations
 
@@ -22,6 +23,8 @@ from urllib.request import Request, urlopen
 from operations.deployer import manifest as manifests
 
 APPROVALS = Path(__file__).with_name("migrations.json")
+CHECKS = Path(__file__).with_name("checks")
+BUSINESS = CHECKS / "business.py"
 ORIGIN = "http://localhost:3000"
 EMAIL = "release-check@example.test"
 
@@ -37,10 +40,18 @@ def docker(*args: str, stdin: str | None = None) -> str:
     return result.stdout.strip()
 
 
+def migration_check(approval: dict) -> Path | None:
+    """The approved migration's own check script, only from the checks directory."""
+    name = str(approval.get("check", ""))
+    path = CHECKS / name
+    return path if name.endswith(".py") and Path(name).name == name and name != BUSINESS.name and path.is_file() else None
+
+
 def unapproved(pending: list[str], approvals: dict) -> list[str]:
     return [revision for revision in pending
             if approvals.get(revision, {}).get("backward_compatible") is not True
-            or not str(approvals.get(revision, {}).get("reason", "")).strip()]
+            or not str(approvals.get(revision, {}).get("reason", "")).strip()
+            or not migration_check(approvals.get(revision, {}))]
 
 
 class Stack:
@@ -106,6 +117,17 @@ class Stack:
         interactive = ["--interactive"] if stdin is not None else []
         return docker("run", "--rm", *interactive, "--network", self.name, *self._settings(record), image, *command,
                       stdin=stdin)
+
+    def script(self, image: str, path: Path, phase: str, label: str, record: dict | None = None) -> None:
+        """Run a check file inside an image, against the isolated database."""
+        result = subprocess.run(
+            ["docker", "run", "--rm", "--interactive", "--network", self.name, *self._settings(record), image,
+             "python", "-", phase, label], input=path.read_text(), capture_output=True, text=True, timeout=600)
+        if result.returncode:
+            lines = result.stderr.strip().splitlines() or ["no output"]
+            named = [line for line in lines if "Error:" in line or "Error) " in line]  # SQLAlchemy ends with a link
+            last = (named or lines)[-1].replace(self.password, "***")
+            raise Held(f"{path.name} {phase} failed in the {label} image: {last[:300]}")  # synthetic data only
 
     def serve(self, label: str, image: str, commit: str, password: str, record: dict | None = None) -> None:
         """API and worker start and are ready; a sign-in writes a session, a read uses it, sign-out ends it."""
@@ -201,6 +223,10 @@ def check(status: dict, candidate: str, previous: str, platform: str, approvals:
 
     commit = image_python(candidate, platform, "from backend.build_info import build_commit; print(build_commit())")
     password = secrets.token_hex(20)
+    built_for = docker("image", "inspect", "--format", "{{.Os}}/{{.Architecture}}", candidate)
+    if built_for != platform:
+        raise Held(f"The candidate image is built for {built_for}, not {platform}")
+    scripts = [migration_check(approvals[name]) for name in pending]
     checked = []
     with Stack(platform) as stack:
         # The candidate carries every revision, so it builds the empty database up to production's.
@@ -213,19 +239,34 @@ def check(status: dict, candidate: str, previous: str, platform: str, approvals:
                    "--name", "Release check", "--password-stdin", record=before, stdin=password + "\n")
         stack.serve("baseline", previous, state["commit"], password, before)
         checked.append("previous image on the production revision")
+        stack.script(previous, BUSINESS, "seed", "before", before)  # rows that exist before the upgrade
+        for script in scripts:
+            stack.script(previous, script, "seed", "previous", before)
         if pending:
             stack.once(candidate, "python", "-m", "backend.scripts.db_upgrade")
             checked.append("upgrade with existing rows")
         stack.serve("candidate", candidate, commit, password)
         checked.append("candidate image")
-        if pending:
-            after = record(head)
+        after = record(head)
+        if after:
             stack.write_record(previous, after)
+        # Each version reads and changes what the other wrote: candidate, then previous, then candidate again.
+        stack.script(candidate, BUSINESS, "verify", "candidate")
+        stack.script(previous, BUSINESS, "verify", "previous", after)
+        stack.script(candidate, BUSINESS, "verify", "again")
+        checked.append("business data through both versions")
+        if pending:
+            for script in scripts:
+                stack.script(candidate, script, "verify", "candidate")
+                stack.script(previous, script, "verify", "previous", after)
+            checked.append("migration checks")
             stack.serve("rollback", previous, state["commit"], password, after)
             checked.append("previous image on the upgraded revision, after candidate writes")
     return {"baseline_commit": state["commit"], "baseline_images": state["images"], "baseline_revision": revision,
-            "candidate_commit": commit, "target_revision": head, "pending": pending,
-            "approvals": {name: approvals[name] for name in pending}, "checks": checked}
+            "candidate_commit": commit, "target_revision": head, "pending": pending, "platform": platform,
+            "approvals": {name: approvals[name] for name in pending},
+            "check_scripts": {path.name: manifests.sha256(path.read_bytes()) for path in [BUSINESS, *scripts]},
+            "checks": checked}
 
 
 def main(argv: list[str] | None = None) -> int:

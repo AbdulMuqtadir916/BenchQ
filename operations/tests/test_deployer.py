@@ -5,13 +5,13 @@ import tempfile
 import unittest
 
 from operations.deployer import deploy, envfile, manifest as manifests
-from operations.deployer.host import CommandFailed
+from operations.deployer.host import CommandFailed, CommandTimedOut
 
 OLD, NEW = "a" * 40, "b" * 40
 
 
 def images(letter):
-    return {name: f"ghcr.io/example/benchq-{name}@sha256:{letter * 64}" for name in ("frontend", "backend")}
+    return {name: f"{manifests.IMAGE_PREFIX}{name}@sha256:{letter * 64}" for name in ("frontend", "backend")}
 
 
 class FakeHost:
@@ -24,6 +24,8 @@ class FakeHost:
         self.migrates_to = "0037"
         self.running = None  # (commit, mode) of the started release
         self.release = b""
+        self.sessions = 0
+        self.container_removable = True
 
     def _maybe_fail(self, step):
         self.calls.append(step)
@@ -77,6 +79,13 @@ class FakeHost:
     def counts(self, env_file):
         return self.counts_value
 
+    def other_sessions(self, env_file):
+        return self.sessions
+
+    def remove_container(self, name):
+        self.calls.append("remove " + name.rsplit("-", 2)[0])
+        return self.container_removable
+
     def database_bytes(self, env_file):
         return 1000
 
@@ -119,7 +128,7 @@ class DeployerTests(unittest.TestCase):
             directory.mkdir()
         (self.maintenance / "ready").touch()
         self.host = FakeHost(self)
-        self.settings = {"BENCHQ_PUBLIC_URL": "https://app.example.test", "POSTGRES_IMAGE": "postgres:16@sha256:x",
+        self.settings = {"BENCHQ_PLATFORM": "linux/amd64", "BENCHQ_PUBLIC_URL": "https://app.example.test", "POSTGRES_IMAGE": "postgres:16@sha256:x",
                          "DEPLOYMENT_STATE_DIR": str(self.records)}
         self.deployer = deploy.Deployer(self.host, self.settings, self.root, self.maintenance)
         state = {"commit": OLD, "sequence": 1, "images": images("1"), "image_head": "0036", "revision": "0036",
@@ -131,6 +140,9 @@ class DeployerTests(unittest.TestCase):
             "version": 1, "sequence": sequence, "commit": NEW, "release_id": manifests.release_id(sequence, NEW),
             "images": images("2"), "compose_digest": manifests.compose_digest(),
             "frontend_config_version": "sha256:" + "c" * 64,
+            "platform": "linux/amd64", "results": {"ci": "success", "images": "success"},
+            "workflow": {"run": "1", "repository": manifests.REPOSITORY, "ref": "refs/heads/main"},
+            "checks": list(manifests.CHECKS + (manifests.MIGRATION_CHECKS if pending else ())),
             "baseline": {"commit": OLD, "images": images("1"), "revision": "0036", "image_head": "0036"},
             "schema": {"target_revision": "0037" if pending else "0036", "pending": list(pending),
                        "evidence_digest": "sha256:" + "e" * 64},
@@ -197,6 +209,35 @@ class DeployerTests(unittest.TestCase):
         self.assertEqual(self.run_deploy(self.release()), 1)
         self.assertEqual(self.host.running, (OLD, "serving"))
         self.assertFalse(self.maintained())
+
+    def time_out_migration(self):
+        original = self.host.compose
+
+        def timed_out(env_file, *args, **kwargs):
+            if "migrate" in args:
+                raise CommandTimedOut("Migration timed out")
+            return original(env_file, *args, **kwargs)
+
+        self.host.compose = timed_out
+
+    def test_a_timed_out_migration_blocks_even_though_nothing_has_changed_yet(self):
+        self.time_out_migration()
+        self.assertEqual(self.run_deploy(self.release()), 2)
+        self.assertIn("remove benchq-migrate", self.host.calls)
+        self.assertTrue(self.maintained())
+        self.assertIsNone(self.host.running)
+
+    def test_a_failed_migration_that_may_still_be_running_blocks(self):
+        for cause in ("sessions", "container"):
+            with self.subTest(cause):
+                self.setUp()
+                self.host.failures = {"migrate"}
+                self.host.sessions = 1 if cause == "sessions" else 0
+                self.host.container_removable = cause != "container"
+                self.assertEqual(self.run_deploy(self.release()), 2)
+                self.assertIn("may still be running", self.host.alerts[-1])
+                self.assertTrue(self.maintained())
+                self.assertIsNone(self.host.running)
 
     def test_a_partial_migration_blocks_with_maintenance_on_and_refuses_later_runs(self):
         original = self.host.compose
@@ -296,6 +337,27 @@ class EnvFileTests(unittest.TestCase):
 
 
 class ManifestTests(unittest.TestCase):
+    def test_missing_or_failed_release_evidence_is_refused(self):
+        case = DeployerTests("test_disabled_holds")
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        good = case.release()
+        manifests.validate(good)
+        broken = {
+            "no workflow": {"workflow": None},
+            "another repository": {"workflow": dict(good["workflow"], repository="someone/else")},
+            "another branch": {"workflow": dict(good["workflow"], ref="refs/heads/x")},
+            "failed CI": {"results": {"ci": "failure", "images": "success"}},
+            "no results": {"results": None},
+            "no platform": {"platform": None},
+            "no checks": {"checks": []},
+            "no migration checks": {"checks": list(manifests.CHECKS)},
+            "foreign image": {"images": dict(good["images"], backend="ghcr.io/else/benchq-backend@sha256:" + "2" * 64)},
+        }
+        for name, change in broken.items():
+            with self.subTest(name), self.assertRaises(manifests.ManifestError):
+                manifests.validate(dict(good, **change))
+
     def test_pending_migrations_must_match_the_revision_change(self):
         case = DeployerTests("test_disabled_holds")
         case.setUp()

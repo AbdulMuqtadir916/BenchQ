@@ -104,7 +104,10 @@ def build_manifest(evidence: dict, sequence: int, frontend: str, backend: str, f
                    "evidence_digest": manifests.sha256(manifests.dumps(evidence))},
         "compose_digest": manifests.compose_digest(),
         "frontend_config_version": manifests.sha256(frontend_config.encode()),
-        "workflow": {"run": os.environ.get("GITHUB_RUN_ID", ""), "repository": os.environ.get("GITHUB_REPOSITORY", "")},
+        "platform": evidence["platform"],
+        "workflow": {"run": os.environ.get("GITHUB_RUN_ID", ""), "repository": os.environ.get("GITHUB_REPOSITORY", ""),
+                     "ref": os.environ.get("GITHUB_REF", "")},
+        "results": {"ci": os.environ.get("CI_RESULT", ""), "images": os.environ.get("IMAGES_RESULT", "")},
         "checks": evidence["checks"],
     })
 

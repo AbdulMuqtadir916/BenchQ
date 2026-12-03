@@ -20,7 +20,7 @@ import sys
 import time
 
 from operations.deployer import envfile, manifest as manifests
-from operations.deployer.host import CommandFailed, Host
+from operations.deployer.host import CommandFailed, CommandTimedOut, Host
 
 HEADROOM = 3 * 1024 ** 3
 COMPATIBILITY_NAME = "schema-compatibility.json"
@@ -259,12 +259,23 @@ class Deployer:
 
         self._step(journal, "migrating")
         self._use(candidate, validating=True)
-        failed = ""
+        failed, timed_out = "", False
+        container = f"benchq-migrate-{release['release_id']}"
         try:
-            self.host.compose(self.env_file, "--profile", "deployment", "run", "--rm", "--no-deps", "migrate",
-                              label="Migration", timeout=1800)
+            self.host.compose(self.env_file, "--profile", "deployment", "run", "--rm", "--no-deps", "--name", container,
+                              "migrate", label="Migration", timeout=1800)
+        except CommandTimedOut as error:
+            failed, timed_out = str(error), True
         except CommandFailed as error:
             failed = str(error)
+        if failed:
+            # An error here says nothing until the migration has provably stopped: it could still commit.
+            stopped = self.host.remove_container(container) and self._database_quiet()
+            if timed_out:
+                self._block(journal, "The migration timed out" + ("" if stopped else " and may still be running")
+                            + "; inspect the database before resuming")
+            if not stopped:
+                self._block(journal, "The migration failed but may still be running")
         try:
             revision = self.host.revision(self.env_file)
             unchanged = bool(failed) and revision == before and self.host.counts(self.env_file) == counts
@@ -276,6 +287,17 @@ class Deployer:
             self._block(journal, "The migration is partial or its result is unexpected")
         journal["revision"] = target
         self._step(journal, "migrated")
+
+    def _database_quiet(self) -> bool:
+        for attempt in range(10):
+            try:
+                if self.host.other_sessions(self.env_file) == 0:
+                    return True
+            except CommandFailed:
+                pass
+            if attempt < 9:
+                self.host.wait(3)
+        return False
 
     def _roll_back(self, journal: dict, previous: dict, candidate: dict, release: dict | None, reason: str):
         wrote = "activating" in journal["steps"]
@@ -326,6 +348,8 @@ class Deployer:
         expected = {key: state[key] for key in ("commit", "images", "revision", "image_head")}
         if release["baseline"] != expected:
             raise Held("Production changed since this release was tested; run the release again")
+        if release["platform"] != self.settings["BENCHQ_PLATFORM"]:
+            raise Held("The release was built for another platform than this server")
         if release["compose_digest"] != manifests.compose_digest():
             raise Held("The release needs a newer production Compose file; update the deployer first")
         self._deliver_config(config_version)
@@ -453,6 +477,7 @@ class Deployer:
     def _unexpected(self, label: str, reason: str) -> tuple[int, str]:
         journal = self._read("journal.json")
         if journal and journal["status"] != "done":
+            self._maintenance(True)
             return 2, f"{label} BLOCKED at step {journal['step']}: {reason}"
         return 1, f"{label} held: {reason}"
 

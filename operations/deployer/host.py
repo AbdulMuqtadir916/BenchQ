@@ -29,6 +29,10 @@ class CommandFailed(RuntimeError):
     pass
 
 
+class CommandTimedOut(CommandFailed):
+    """Only the docker client was stopped: whatever it started may still be running."""
+
+
 class Host:
     def __init__(self, settings: dict[str, str]):
         self.settings = settings
@@ -40,7 +44,9 @@ class Host:
         try:
             result = subprocess.run(args, env=self.environment, stdin=stdin, stdout=stdout or subprocess.PIPE,
                                     stderr=subprocess.PIPE, timeout=timeout)
-        except (OSError, subprocess.TimeoutExpired) as failed:
+        except subprocess.TimeoutExpired:
+            raise CommandTimedOut(f"{label} timed out") from None
+        except OSError as failed:
             raise CommandFailed(f"{label} failed ({type(failed).__name__})") from None
         if result.returncode:
             raise CommandFailed(f"{label} failed (exit {result.returncode})")
@@ -92,6 +98,22 @@ class Host:
 
     def counts(self, env_file: Path) -> str:
         return self._psql(env_file, COUNTS_SQL)
+
+    def other_sessions(self, env_file: Path) -> int:
+        """Client connections besides this query's. A killed client's statement runs on until its session ends."""
+        return int(self._psql(env_file, "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
+                                        "AND backend_type = 'client backend' AND pid <> pg_backend_pid()"))
+
+    def remove_container(self, name: str) -> bool:
+        """Kill and remove a one-off container. True only when it is confirmed gone."""
+        try:
+            self._run("Remove container", ["docker", "rm", "--force", name])
+        except CommandFailed:
+            pass  # usually already removed by `run --rm`; the listing below is the answer
+        try:
+            return not self._run("List containers", ["docker", "ps", "--all", "--quiet", "--filter", f"name=^/{name}$"])
+        except CommandFailed:
+            return False
 
     def database_bytes(self, env_file: Path) -> int:
         return int(self._psql(env_file, "SELECT pg_database_size(current_database())"))

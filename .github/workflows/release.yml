@@ -75,7 +75,7 @@ jobs:
           done
 
   deploy:
-    needs: images
+    needs: [checks, images]
     if: ${{ vars.BENCHQ_DEPLOY_ENABLED == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 150
@@ -156,6 +156,8 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Write the release manifest
         env:
+          CI_RESULT: ${{ needs.checks.result }}
+          IMAGES_RESULT: ${{ needs.images.result }}
           FRONTEND_IMAGE: ${{ needs.images.outputs.frontend }}
           BACKEND_IMAGE: ${{ needs.images.outputs.backend }}
           NEXT_PUBLIC_LIVE_MODULES: ${{ vars.NEXT_PUBLIC_LIVE_MODULES }}

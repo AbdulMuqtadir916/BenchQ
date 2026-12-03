@@ -39,11 +39,17 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "DATABASE_URL"):
             publish.runtime_config(dict(complete, DATABASE_URL=""))
 
-    def test_a_migration_needs_a_review_with_a_reason(self):
-        approvals = {"0037": {"backward_compatible": True, "reason": "adds a nullable column"},
-                     "0038": {"backward_compatible": True}, "0039": {"backward_compatible": "yes", "reason": "r"}}
-        self.assertEqual(compatibility.unapproved(["0037", "0038", "0039", "0040"], approvals),
-                         ["0038", "0039", "0040"])
+    def test_a_migration_needs_a_review_with_a_reason_and_its_own_check(self):
+        ok = {"backward_compatible": True, "reason": "adds a nullable column", "check": "m0037.py"}
+        approvals = {"0037": ok, "0038": dict(ok, reason=""), "0039": dict(ok, backward_compatible="yes"),
+                     "0041": dict(ok, check="absent.py"), "0042": dict(ok, check="../m0037.py"),
+                     "0043": dict(ok, check="business.py")}
+        with tempfile.TemporaryDirectory() as directory:
+            for name in ("m0037.py", "business.py"):
+                (Path(directory) / name).write_text("")
+            with mock.patch.object(compatibility, "CHECKS", Path(directory)):
+                refused = compatibility.unapproved(sorted([*approvals, "0040"]), approvals)
+        self.assertEqual(refused, ["0038", "0039", "0040", "0041", "0042", "0043"])
 
     def test_a_warning_on_a_successful_command_stays_out_of_the_status_json(self):
         answers = {"send-command": {"Command": {"CommandId": "c1"}},
