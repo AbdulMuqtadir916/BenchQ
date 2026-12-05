@@ -9,7 +9,6 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.interval import IntervalTrigger
 from apscheduler.triggers.cron import CronTrigger
 
-from backend import worker_liveness
 from backend.models.db import SessionLocal, Setting
 
 logger = logging.getLogger("jobnavigator.scheduler")
@@ -49,8 +48,6 @@ SCHEDULE_SETTING_KEYS = (
     "backup_cron", "digest_cron", "h1b_cron", "cleanup_cron", "reject_cron",
 )
 SCHEDULE_RELOAD_JOB_ID = "schedule_settings_reload"
-# The worker's liveness tick (backend/worker_liveness.py; production layer step 5).
-WORKER_ALIVE_JOB_ID = "worker_alive"
 # pg_dump's limit. The watchdog's (worker_liveness.WATCHDOG_SECONDS) must stay above it (test_worker_liveness.py).
 BACKUP_TIMEOUT_SECONDS = 300
 
@@ -116,11 +113,6 @@ def configure_scheduler():
             logger.error(f"Invalid cron for {job_id}: '{cron_expr}': {e} — job disabled until it is fixed")
 
     scheduler.remove_all_jobs()
-
-    # The worker's liveness tick, first and always: it is re-added on every reconfigure, so a reload never drops it.
-    # On the event loop on purpose (async): a fresh file proves the loop turns. A late tick still runs (5 min grace).
-    scheduler.add_job(worker_alive, IntervalTrigger(seconds=worker_liveness.TICK_SECONDS), id=WORKER_ALIVE_JOB_ID,
-                      replace_existing=True, max_instances=1, coalesce=True, misfire_grace_time=300)
 
     # Interval-based jobs (0 = disabled). The old pool's scheduled scrape (`run_all_scrapes`) is no longer scheduled
     # (job search PR 2, decided 2026-11-10): jobs come from a candidate's search (`job_postings`), and its scoring
@@ -229,12 +221,8 @@ def _count_summary(count: int, noun: str, plural: str = None) -> str:
 
 # ── Scheduled jobs ──────────────────────────────────────────────────────────
 # A job runs on the worker's one event loop: blocking work in it (a subprocess, a long ORM loop) goes on a thread
-# (`asyncio.to_thread`), or the loop stops ticking and the watchdog restarts the worker (backend/worker_liveness.py).
-async def worker_alive():
-    """The loop turned (production layer step 5): refresh the liveness file and tell the watchdog."""
-    worker_liveness.tick()
-
-
+# (`asyncio.to_thread`), or the worker's beat stops (backend/worker.py `run`) and the watchdog restarts the worker
+# (backend/worker_liveness.py).
 async def run_all_scrapes():
     from backend.job_monitor import tracked_run, JobAlreadyRunningError
     try:

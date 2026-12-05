@@ -1,10 +1,14 @@
 """Liveness and readiness (production layer step 5, docs/team/uzair.md): `GET /health` and `GET /ready`.
 
 `GET /health` says the process answers: no database, no lock, no thread. It answers while the pool is drained, and
-an outside uptime monitor polls it through the website's proxy.
+an outside uptime monitor polls it through the website's proxy. It also names the baked build commit and the
+deployment mode (`validation` or `serving`, backend/deployment.py): the deployer (operations/deployer/deploy.py) and the
+release's compatibility test confirm through it that the exact release is the one answering.
 
-`GET /ready` says this copy can serve: the database answers and its schema is the one this code was built for. A
-deployment's health check (Docker, a load balancer) polls it on the server itself; it is public, like every probe,
+`GET /ready` says this copy can serve: the database answers and its schema is the one this code was built for, or the
+one revision a deployer's compatibility record allows this exact image (backend/schema_compatibility.py, the same rule
+as the start-up check). The container's readiness check (`python -m backend.scripts.check_ready --role api`, Docker's
+health check) reads it on the server itself, in validation mode too; it is public, like every probe,
 and is not proxied by the website (it is not under /api and not in next.config.ts). 503 `NOT_READY` with
 `Retry-After: 5` when not ready; the body never says why. The reason goes to the log, once each time it changes
 (ready to not ready, one reason to another, back to ready), never once per probe.
@@ -30,7 +34,9 @@ from dataclasses import dataclass
 from fastapi import APIRouter, Request
 from sqlalchemy import text
 
-from backend import db_schema
+from backend import db_schema, schema_compatibility
+from backend.build_info import build_commit
+from backend.deployment import validation_mode
 from backend.problem import NOT_READY, problem_response
 
 logger = logging.getLogger("jobnavigator.health")
@@ -106,6 +112,9 @@ def _check() -> str | None:
     current = _versions()
     if current == [_revisions.head]:
         return None
+    # A tested rollback: the deployer's record allows this exact image on this one revision (read only on this path).
+    if len(current) == 1 and schema_compatibility.permits_schema(_revisions.head, current[0]):
+        return None
     at = ", ".join(sorted(current)) or "no revision"
     if not current or set(current) <= _revisions.known:
         return f"schema behind (at {at}, head {_revisions.head})"
@@ -177,8 +186,9 @@ async def readiness() -> str | None:
 
 @router.get("/health", summary="Liveness: the process answers")
 async def health():
-    """No database, no lock: the one answer that comes while everything else is stuck."""
-    return {"status": "ok"}
+    """No database, no lock: the one answer that comes while everything else is stuck. `commit` and `mode` are for the
+    deployer's identity check (see the module's docstring)."""
+    return {"status": "ok", "commit": build_commit(), "mode": "validation" if validation_mode() else "serving"}
 
 
 @router.get("/ready", summary="Readiness: this copy can serve")

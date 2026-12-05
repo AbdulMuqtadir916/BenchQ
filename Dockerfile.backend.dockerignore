@@ -1,0 +1,15 @@
+# Backend-only context. Runtime credentials and auth storage stay on the server.
+**
+!backend/
+!backend/**
+backend/**/__pycache__
+backend/**/*.pyc
+backend/**/.env*
+backend/.env*
+backend/.linkedin_api
+backend/.codex
+backend/.gemini
+backend/.venv
+backend/backups
+backend/**/*.pem
+backend/**/*.key

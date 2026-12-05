@@ -70,7 +70,11 @@ def test_the_platform_audit_shows_no_captured_job_text(api_client, anonymous_cli
     assert (entry["entity_label"], entry["summary"]) == ("Captured job", "Captured a job (content restricted).")
 
 
-@pytest.mark.parametrize("tail", ["job-searches", "job-postings", f"job-postings/{uuid.uuid4()}"])
+@pytest.mark.parametrize("tail", [
+    "job-searches",
+    "job-postings",
+    pytest.param(f"job-postings/{uuid.uuid4()}", id="unknown-job-posting"),
+])
 def test_a_malformed_candidate_id_is_422_and_a_missing_one_404(anonymous_client, world, tail):
     base = f"/api/firms/{world['firm'].id}/candidates"
     assert anonymous_client.get(f"{base}/not-a-uuid/{tail}", headers=world["as"]["owner"]).status_code == 422

@@ -1,0 +1,42 @@
+# syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
+
+# Override only to update the reviewed Node 22 base image.
+ARG NODE_IMAGE=node:22.23.4-bookworm-slim@sha256:5ec23b7c622b00547753bc6ffd78085dd868a68aeb41c8e0a1418f033e13d96d
+FROM ${NODE_IMAGE} AS dependencies
+WORKDIR /app
+ENV NEXT_TELEMETRY_DISABLED=1
+RUN corepack enable
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+RUN pnpm install --frozen-lockfile
+
+FROM dependencies AS builder
+# These are public configuration, never backend keys or credentials.
+ARG BACKEND_URL=http://backend:8000
+ARG NEXT_PUBLIC_LIVE_MODULES=__required__
+ARG NEXT_PUBLIC_MOCK_DELAY_MS=60
+ARG NEXT_PUBLIC_SHOW_DEV_ROUTES=false
+ENV BENCHQ_STANDALONE=1 \
+    BACKEND_URL=${BACKEND_URL} \
+    NEXT_PUBLIC_LIVE_MODULES=${NEXT_PUBLIC_LIVE_MODULES} \
+    NEXT_PUBLIC_MOCK_DELAY_MS=${NEXT_PUBLIC_MOCK_DELAY_MS} \
+    NEXT_PUBLIC_SHOW_DEV_ROUTES=${NEXT_PUBLIC_SHOW_DEV_ROUTES}
+COPY next.config.ts tsconfig.json postcss.config.mjs ./
+COPY src ./src
+COPY public ./public
+# Do not silently build the production image with mock-backed optional modules.
+# Pass the reviewed production module list explicitly (an empty list is allowed).
+RUN test -n "$BACKEND_URL" && test "$NEXT_PUBLIC_LIVE_MODULES" != __required__ && pnpm build
+
+FROM ${NODE_IMAGE} AS runtime
+WORKDIR /app
+ENV NODE_ENV=production \
+    NEXT_TELEMETRY_DISABLED=1 \
+    HOSTNAME=0.0.0.0 \
+    PORT=3000 \
+    BACKEND_URL=http://backend:8000
+COPY --from=builder --chown=node:node /app/.next/standalone ./
+COPY --from=builder --chown=node:node /app/.next/static ./.next/static
+COPY --from=builder --chown=node:node /app/public ./public
+USER node
+EXPOSE 3000
+CMD ["node", "server.js"]

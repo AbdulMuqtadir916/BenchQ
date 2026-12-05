@@ -33,6 +33,7 @@ def pytest_configure(config):
         "markers",
         "live: hits the running stack over HTTP (read-only); auto-skips when unreachable",
     )
+    config.addinivalue_line("markers", "no_db: verified to run without PostgreSQL")
 
 
 @pytest.fixture(autouse=True)
@@ -48,10 +49,13 @@ def _email_switches_off(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _worker_alive_file(tmp_path, monkeypatch):
-    """The worker's liveness file (backend/worker_liveness.py) is a test's own: a test never writes or deletes the
-    container's real /tmp/benchq-worker-alive."""
-    monkeypatch.setenv("WORKER_ALIVE_FILE", str(tmp_path / "benchq-worker-alive"))
+def _worker_state_file(tmp_path, monkeypatch):
+    """The worker's heartbeat file (backend/deployment.py WORKER_STATE, read by backend/worker_liveness.py) is a
+    test's own: a test never writes or deletes the container's real /tmp/benchq-worker-state.json."""
+    from backend import deployment, worker_liveness
+    path = tmp_path / "benchq-worker-state.json"
+    monkeypatch.setattr(deployment, "WORKER_STATE", path)
+    monkeypatch.setattr(worker_liveness, "DEFAULT_FILE", str(path))
     yield
 
 
@@ -164,7 +168,7 @@ def _refuse_unless_test_database():
                     "imported the app before conftest.py; run the tests with `python -m pytest`.", returncode=1)
 
 
-@pytest.fixture(scope="session", autouse=True)
+@pytest.fixture(scope="session")
 def _schema():
     """Build the schema once per run, the way production does: `alembic upgrade head` on an empty database."""
     from sqlalchemy import create_engine, text
@@ -182,9 +186,26 @@ def _schema():
 
 
 @pytest.fixture(autouse=True)
-def _clean_db(_schema):
+def _clean_db(request, monkeypatch):
     """Every test starts from empty tables. Runs for all tests, so one that touches SessionLocal
     without asking for test_db still cannot see another test's rows."""
+    if request.node.get_closest_marker("no_db"):
+        import psycopg2
+        from sqlalchemy import event
+        from sqlalchemy.pool import Pool
+
+        def reject_database(*args, **kwargs):
+            pytest.fail("A no_db test attempted to connect to PostgreSQL")
+
+        monkeypatch.setattr(psycopg2, "connect", reject_database)
+        event.listen(Pool, "checkout", reject_database)
+        try:
+            yield
+        finally:
+            event.remove(Pool, "checkout", reject_database)
+        return
+
+    request.getfixturevalue("_schema")
     from sqlalchemy import text
     from sqlalchemy.orm import close_all_sessions
     import backend.models.db as db_mod

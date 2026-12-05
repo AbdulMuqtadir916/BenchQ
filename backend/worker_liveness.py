@@ -1,26 +1,30 @@
-"""The worker's liveness (production layer step 5, docs/team/uzair.md): a file its event loop keeps fresh, and a
-watchdog that restarts a frozen worker.
+"""The worker's liveness (production layer step 5, docs/team/uzair.md): a watchdog that restarts a frozen worker, and
+a database-free read of the worker's one heartbeat file.
 
-- **The file.** The scheduler's `worker_alive` job (backend/scheduler.py, every 30 s) calls `tick()`, which writes the
-  time to `WORKER_ALIVE_FILE` (default /tmp/benchq-worker-alive) atomically: a temporary file, then `os.replace`, so
-  a reader never sees half a number. The job runs on the event loop, so a fresh file proves the loop turns, not only
-  that the process exists. Docker's health check reads it with `python -m backend.scripts.worker_alive`.
-- **A stale file can't fake health.** `backend/worker.py` deletes it before anything else at its start (a restart keeps
-  the container's /tmp), and writes it once the scheduler runs.
+- **One heartbeat.** `backend/worker.py` `run()` beats every `TICK_SECONDS` on the event loop the scheduler's jobs
+  share: it writes the process state (backend/deployment.py `write_worker_state`, JSON with `updated_at`, atomically)
+  and calls `tick()`. So a fresh file proves the loop turns, not only that the process exists. The container's
+  readiness check (`python -m backend.scripts.check_ready --role worker`, Docker's health check) reads the same file
+  with the deployment's identity; `python -m backend.scripts.worker_alive` reads only its age, with no database.
+- **A stale file can't fake health.** start_worker.sh deletes it before the config check and the migration (a restart
+  keeps the container's /tmp), and `run()` deletes it again before it starts and when it stops.
 - **The watchdog.** A thread of its own: no tick for `WATCHDOG_SECONDS` and it logs an error and ends the process
-  (`os._exit(1)`), so Docker's `restart: unless-stopped` starts a new one (start_worker.sh `exec`s, so the worker is the
-  container's PID 1). A health check alone only marks the container unhealthy; nothing restarts it.
+  (`os._exit(1)`), so Docker's `restart: unless-stopped` starts a new one (start_worker.sh `exec`s, and so does
+  start_runtime.py, so the worker is the container's PID 1). A health check alone only marks the container unhealthy;
+  nothing restarts it.
 
-Standard library only: the health check imports this, and must open no database and load no app.
+Standard library only: the database-free check imports this, and must open no database and load no app.
 """
+import json
 import logging
 import os
 import threading
 import time
 
-ENV_FILE = "WORKER_ALIVE_FILE"
-DEFAULT_FILE = "/tmp/benchq-worker-alive"
-TICK_SECONDS = 30
+# The one heartbeat file (backend/deployment.py WORKER_STATE is this path).
+DEFAULT_FILE = "/tmp/benchq-worker-state.json"
+# The worker's beat (backend/worker.py `run`).
+TICK_SECONDS = 5
 # Ten minutes without a tick: well past any job that could hold the loop by mistake (the backup's pg_dump runs on a
 # thread and is cut at 5 minutes, backend/scheduler.py BACKUP_TIMEOUT_SECONDS), and still short enough that a stuck
 # worker doesn't sit out a whole evening's inbox sync.
@@ -33,46 +37,24 @@ logger = logging.getLogger("jobnavigator.worker")
 _last_tick: float | None = None
 
 
-def alive_file() -> str:
-    return os.environ.get(ENV_FILE) or DEFAULT_FILE
-
-
-def write_alive(path: str | None = None, now: float | None = None) -> None:
-    """Write the time (seconds since the epoch) to the file, atomically."""
-    path = path or alive_file()
-    stamp = time.time() if now is None else now
-    temporary = f"{path}.{os.getpid()}.tmp"
-    with open(temporary, "w", encoding="ascii") as handle:
-        handle.write(f"{stamp:.3f}\n")
-    os.replace(temporary, path)
-
-
-def remove_alive(path: str | None = None) -> None:
-    try:
-        os.remove(path or alive_file())
-    except FileNotFoundError:
-        pass
-
-
 def state(max_age: float, path: str | None = None, now: float | None = None) -> str:
-    """"fresh", "stale" or "missing". A file that can't be read as a time is stale."""
-    path = path or alive_file()
+    """"fresh", "stale" or "missing". A file whose `updated_at` can't be read as a time is stale."""
+    path = path or DEFAULT_FILE
     try:
-        with open(path, encoding="ascii") as handle:
-            stamp = float(handle.read().strip())
+        with open(path, encoding="utf-8") as handle:
+            stamp = float(json.load(handle)["updated_at"])
     except FileNotFoundError:
         return "missing"
-    except (OSError, ValueError):
+    except (OSError, ValueError, KeyError, TypeError):
         return "stale"
     current = time.time() if now is None else now
-    return "fresh" if current - stamp <= max_age else "stale"
+    return "fresh" if 0 <= current - stamp <= max_age else "stale"
 
 
 def tick(clock=time.monotonic) -> None:
-    """The loop turned: tell the watchdog and refresh the file."""
+    """The loop turned: tell the watchdog. (`run()` writes the file beside it.)"""
     global _last_tick
     _last_tick = clock()
-    write_alive()
 
 
 def last_tick() -> float | None:

@@ -550,7 +550,11 @@ small fix of its own.
    protection is placement. PUBLIC in `backend/auth/access.py`, **not proxied** by the website (not under `/api`, not
    in `next.config.ts`). A deliberate addition to Q38's public list: "health" covers liveness and readiness.
 2. **`/health` says only `{"status":"ok"}`:** no service name, no version. Async, no database. Still proxied by Next
-   (the outside uptime monitor polls it through `https://app.benchq.io/health`).
+   (the outside uptime monitor polls it through `https://app.benchq.io/health`). **Open after the merge of main
+   (#178/#181, 2026-12-05):** the deployer and the release's compatibility test check `/health`'s `commit` and `mode`
+   (validation or serving), through the website's port and the public URL, so the merge keeps
+   `{"status":"ok","commit":…,"mode":…}` (service name and version stay gone). Uzair decides whether the public
+   answer may name the commit, or the identity moves off the public path (a deployer change, Samad's).
 3. **`/ready`'s body never says why** it isn't ready: 503 `NOT_READY`, "BenchQ isn't ready yet. Try again shortly.",
    `Retry-After: 5`. The reason goes to the log.
 4. **Ready means:** the database answers `SELECT version_num FROM alembic_version`, and it is this code's head
@@ -579,24 +583,30 @@ small fix of its own.
   seconds on an unreachable or silent database. **The migration** (`upgrade_database`, run first by both start
   scripts) gets a 5 s connect timeout only: its statements and the advisory lock (another process migrating) may wait
   as long as they need.
-- **The worker's liveness** (`backend/worker_liveness.py`): the scheduler's `worker_alive` job (async, every 30 s,
-  one instance, coalesced, 5 min misfire grace) is added inside `configure_scheduler()`, so a reload's
-  `remove_all_jobs()` never drops it. It writes the time to `WORKER_ALIVE_FILE` (default `/tmp/benchq-worker-alive`)
-  atomically (a temporary file, then `os.replace`). A stale file must not fake health (the container keeps /tmp
-  across a restart): `start_worker.sh` deletes it before anything else (the config check and the migration run before
-  the worker), and `worker.start()` deletes it again at its own start (a direct run); it is written once the scheduler
-  runs, and `stop()` deletes it. In the tests every test has its own file (`conftest.py`), never the container's.
-- **`python -m backend.scripts.worker_alive --max-age 120`:** exit 0 and `fresh`, or 1 and `stale` / `missing`. No
-  database, no app: it imports the standard library and `worker_liveness.py` only (`backend/__init__.py` and
-  `backend/scripts/__init__.py` stay empty; a test checks both).
+- **The worker's liveness, one heartbeat** (reconciled with #178 at the merge of main, 2026-12-05): `worker.run()`'s
+  loop writes the worker's state file (`backend/deployment.py` `write_worker_state`: pid, time, commit, mode, atomic;
+  `/tmp/benchq-worker-state.json`) every 5 s, in validation mode too, and the same beat calls
+  `worker_liveness.tick()` for the watchdog. The scheduler's own `worker_alive` job and `WORKER_ALIVE_FILE` are gone
+  (two files would have been two health systems, and the scheduler doesn't run in validation mode). A stale file must
+  not fake health (the container keeps /tmp across a restart): `start_worker.sh` deletes it before anything else (the
+  config check and the migration run before the worker), and `run()` deletes it again at its start and its end. In the
+  tests every test has its own file (`conftest.py`), never the container's.
+- **Docker's checks are #178's `python -m backend.scripts.check_ready`:** `--role api` reads the API's own `GET /ready`
+  (so one readiness rule for the API, bounded as below; `/ready` also accepts the one revision a deployer's
+  compatibility record allows, the same rule as the start-up check), then `/health`'s commit and mode; `--role worker`
+  checks a read-only database round trip, the schema and the state file (30 s fresh, this commit and mode, the pid
+  alive). The validation gate (`deployment.DeploymentGate`) lets `GET /ready` through beside `GET /health`.
+- **`python -m backend.scripts.worker_alive --max-age 120`** stays as the database-free read of the same file (exit 0
+  and `fresh`, or 1 and `stale` / `missing`; the standard library and `worker_liveness.py` only). It is no longer
+  Docker's check: see the open choice under "Known gaps".
 - **The watchdog:** a thread in the worker; no tick for `WATCHDOG_SECONDS` (10 minutes) and it logs an ERROR and calls
   `os._exit(1)`, so `restart: unless-stopped` restarts it (`start_worker.sh` `exec`s, so the worker is PID 1).
 - **Blocking work off the loops:** `pg_dump` runs on a thread in both backups (`asyncio.to_thread`, the same limit,
   now `scheduler.BACKUP_TIMEOUT_SECONDS`); the auto-reject's and the job clean-up's database work moved into helpers
   run on a thread. A test pins `WATCHDOG_SECONDS > BACKUP_TIMEOUT_SECONDS`.
-- **`docker-compose.yml` (dev):** `backend` checks `curl -fsS -m 4 http://127.0.0.1:8000/ready` (10 s, 5 s timeout, 3
-  retries, 120 s start period); `worker` checks `python -m backend.scripts.worker_alive --max-age 120` (30 s, 5 s, 3,
-  120 s). No `HEALTHCHECK` in the shared Dockerfile.
+- **`docker-compose.yml` (dev) and `operations/compose.production.yml`:** `backend` checks `check_ready --role api`,
+  `worker` `check_ready --role worker` (15 s, 10 s timeout, 5 retries, 60 s start period, #178's values). No
+  `HEALTHCHECK` in the shared Dockerfile.
 - **Tests:** `backend/tests/test_health.py` (the bodies, the 503 shape for a refused database and a schema behind,
   ahead or missing, bounded when the probe hangs, working with the default executor full, never the app's pool, 20
   polls one probe, the 2 s reuse, a planted DSN and password in neither the body nor the log, one WARNING and one INFO
@@ -606,29 +616,43 @@ small fix of its own.
   loop). `test_access`, `isolation_cases`, `test_logging`, `test_security_headers` and `problem_support` cover
   `/ready`; the route sweep runs it like every route.
 
-**What's Abdul's** (the production deployment, `deploy/aws-ec2`):
-- The production compose gets the same two health checks, plus the frontend's:
-  `node -e "fetch('http://127.0.0.1:3000/alive.txt').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"`. Next's
-  standalone server needs `HOSTNAME=0.0.0.0`, or it listens on the container's hostname only.
-- `depends_on: condition: service_healthy` in a chain: db, then backend, then frontend, then Caddy.
-- The backend's port never published to the internet (`127.0.0.1:` or not at all; `/ready` is public by design), and
-  the EC2 security group open on 80/443 and SSH only. Caddy proxies only to Next.
-- Deploy with `docker compose up -d --wait`, so a deploy fails when a copy never gets healthy.
-- `stop_grace_period` about 30 s for the backend (longer for the worker if a backup may be running), and optionally
-  uvicorn `--timeout-graceful-shutdown` just below it.
-- Caddy `lb_try_duration 30s` to ride out a restart; no active health checks with one upstream.
-- **The worker is never rolled out as two copies:** stop the old one, then start the new one.
-- An outside uptime monitor on `https://app.benchq.io/health` (GET; HEAD isn't served), alerting a person.
-- `BACKEND_URL` set at the frontend's build time (the rewrites are built in).
+**What's Abdul's** (the production deployment). After the merge of main (#178, #181; 2026-12-05) much of it is in the
+repo, built by Samad:
+
+*Now in the repo* (`operations/compose.production.yml`, checked by `operations/validate_compose.py`; the deployer in
+`operations/deployer/`):
+- The production compose has the health checks: `check_ready --role api` (which reads `/ready`) and
+  `check_ready --role worker`; `db` uses `pg_isready`; the frontend checks `GET /sign-in` (#178's choice, kept;
+  `src/proxy.ts` calls no backend, so it doesn't depend on the backend; `public/alive.txt` stays for an outside
+  check).
+- `depends_on: condition: service_healthy`: db, then backend (and worker), then frontend. The proxy is on the host
+  (nginx with `operations/nginx/maintenance.conf`), not in the compose.
+- The backend's port is not published (the validator refuses any port but the frontend's `127.0.0.1:3000`).
+- Deploys use `docker compose up -d --wait --wait-timeout 300`, and then check the frontend, `/health`'s commit and
+  mode, and a business route's status (503 while validating, 401 serving).
+- `stop_grace_period: 120s` for the backend, worker and migration services.
+- **The worker is never two copies:** the deployer stops the services before starting the new release and fails
+  unless exactly one worker runs.
+- `restart: unless-stopped` on every long-running service (so the watchdog's exit restarts the worker).
+- The frontend image carries `public/` (`Dockerfile.frontend`), runs Next's standalone server with
+  `HOSTNAME=0.0.0.0`, and gets `BACKEND_URL` at build time.
+
+*Still on the server or outside the repo:*
+- The EC2 security group open on 80/443 only (#181 deploys over AWS SSM, so SSH needn't be open for deploys).
+- The proxy itself: which one runs (the code names Caddy, the live audit nginx; `operations/README.md`), that it
+  proxies only to Next, and riding out a restart (Caddy `lb_try_duration 30s`, or nginx's equivalent).
+- An outside uptime monitor on `https://app.benchq.io/health` (GET; HEAD isn't served), alerting a person. The
+  deployer's `status`/`check` command alerts Slack on deploys and on boot, not continuously.
+- Optionally uvicorn `--timeout-graceful-shutdown` just below the 120 s grace period.
 - If API copies are ever scaled: Postgres `max_connections` against the pools (30 per copy, plus the worker's and the
   probes' short connections).
 - Sign-off on `NOT_READY` and its text (`docs/02` §12.1).
-- **The frontend image must carry `public/`.** Next's standalone output doesn't copy it (`COPY public ./public` next
-  to the standalone server); without it `/alive.txt` is a 404, the frontend never turns healthy, and Caddy, last in
-  the `service_healthy` chain, never starts. Confirm the output mode first: `next.config.ts` has no
-  `output: "standalone"` today.
 
 **Known gaps:**
+- **Open choice (Uzair), from the merge with #178:** the worker's Docker check reads the database (#178's
+  `check_ready --role worker`, which the deployer, the compatibility test and the image smoke test use), where step 5
+  decided the worker's check opens no database. The merge keeps #178's, because the deployer's `--wait` needs this
+  exact release's identity and schema. `worker_alive` still gives the database-free answer.
 - **No watchdog for the API's event loop.** A frozen API keeps its process; `/ready` times out and Docker marks it
   unhealthy, but nothing restarts it. The outside `/health` monitor alerts a person.
 - **A crash-looping worker alerts nobody:** Docker restarts it each time. Later: the worker's freshness on the Super

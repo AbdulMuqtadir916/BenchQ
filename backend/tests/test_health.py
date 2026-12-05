@@ -45,11 +45,37 @@ def _not_ready(r, where="GET /ready") -> dict:
 
 # ── /health ──────────────────────────────────────────────────────────────────
 
-def test_health_says_only_ok_and_runs_on_the_loop(anonymous_client):
+def test_health_says_ok_with_the_deployments_identity_and_runs_on_the_loop(anonymous_client):
+    """`commit` and `mode` are the deployer's identity check (backend/deployment.py); no service name, no version."""
     r = anonymous_client.get("/health")
     assert r.status_code == 200
-    assert r.json() == {"status": "ok"}
+    from backend.build_info import build_commit
+    assert r.json() == {"status": "ok", "commit": build_commit(), "mode": "serving"}
     assert inspect.iscoroutinefunction(health.health), "a sync route waits for a thread; liveness must not"
+
+
+def test_health_and_ready_answer_in_validation_mode(anonymous_client, monkeypatch):
+    """The deployment gate refuses every other route while validating; the readiness check needs /ready too."""
+    monkeypatch.setenv("BENCHQ_VALIDATION_MODE", "true")
+    assert anonymous_client.get("/health").json()["mode"] == "validation"
+    r = anonymous_client.get("/ready")
+    assert r.status_code == 200, r.text
+    assert anonymous_client.get("/api/auth/me").status_code == 503
+
+
+def test_ready_accepts_the_one_revision_a_compatibility_record_allows(anonymous_client, monkeypatch):
+    """A tested rollback: the start-up check lets this image run on the newer revision (backend/schema_compatibility.py)
+    and /ready says so too, or the rolled-back copy never turns healthy."""
+    from backend import schema_compatibility
+    monkeypatch.setattr(health, "_versions", lambda: ["f" * 12])
+    allowed = []
+    monkeypatch.setattr(schema_compatibility, "permits_schema",
+                        lambda head, current: allowed.append((head, current)) or True)
+    assert anonymous_client.get("/ready").status_code == 200
+    assert allowed == [(_head(), "f" * 12)]
+    health.reset()
+    monkeypatch.setattr(schema_compatibility, "permits_schema", lambda head, current: False)
+    _not_ready(anonymous_client.get("/ready"))
 
 
 # ── /ready ───────────────────────────────────────────────────────────────────
@@ -288,13 +314,11 @@ def _service(text: str, name: str) -> str:
 
 @pytest.mark.skipif(not COMPOSE.exists(), reason="docker-compose.yml is not mounted in the backend container (only "
                                                     "./backend is); CI has the whole checkout")
-def test_compose_checks_the_backends_readiness_and_the_workers_liveness():
+def test_compose_checks_each_service_once_with_the_readiness_check():
+    """One check per service (backend/scripts/check_ready.py: the API's reads /ready; the worker's reads its heartbeat
+    file), the same as operations/compose.production.yml."""
     text = COMPOSE.read_text(encoding="utf-8")
-    backend, worker = _service(text, "backend"), _service(text, "worker")
-    assert 'test: ["CMD", "curl", "-fsS", "-m", "4", "http://127.0.0.1:8000/ready"]' in backend
-    assert 'test: ["CMD", "python", "-m", "backend.scripts.worker_alive", "--max-age", "120"]' in worker
-    for block, interval in ((backend, "10s"), (worker, "30s")):
-        assert "healthcheck:" in block
-        assert f"interval: {interval}" in block
-        for setting in ("timeout: 5s", "retries: 3", "start_period: 120s"):
-            assert setting in block, setting
+    for name in ("backend", "worker"):
+        block = _service(text, name)
+        assert block.count("healthcheck:") == 1, f"{name}: one healthcheck"
+        assert f'test: ["CMD", "python", "-m", "backend.scripts.check_ready", "--role", "{"api" if name == "backend" else "worker"}"]' in block

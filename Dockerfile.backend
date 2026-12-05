@@ -51,9 +51,16 @@ COPY backend/ ./backend/
 ENV PYTHONPATH=/app
 ENV PYTHONUNBUFFERED=1
 
+# Set to the exact merged commit in release CI; local builds remain explicitly unidentified.
+ARG BUILD_SHA=unknown
+RUN mkdir -p /opt/benchq && printf '%s\n' "$BUILD_SHA" > /opt/benchq/build-sha \
+    && chmod 0444 /opt/benchq/build-sha
+LABEL org.opencontainers.image.revision=${BUILD_SHA}
+
 EXPOSE 8000
 
-# Migrate first, then serve (backend/scripts/start.sh). The same image runs the scheduler's worker
-# (backend/scripts/start_worker.sh, exactly one copy). No HEALTHCHECK here: the API and the worker check
-# different things, so each service sets its own (docker-compose.yml: /ready, backend.scripts.worker_alive).
+# Startup migrations remain the local default; production's installed deployer explicitly owns them.
+# The same image runs the scheduler's worker (backend/scripts/start_worker.sh), in exactly one container.
+# No HEALTHCHECK here: the API and the worker check different things, so each service sets its own
+# (docker-compose.yml, operations/compose.production.yml: backend.scripts.check_ready --role api / --role worker).
 CMD ["sh", "backend/scripts/start.sh"]

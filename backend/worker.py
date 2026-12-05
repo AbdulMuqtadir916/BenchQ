@@ -10,30 +10,32 @@ What crosses the process line: a schedule setting saved through the API reaches 
 (`job_monitor.SHARED_JOB_TYPES`) is claimed in `job_runs`, so a manual trigger and a scheduled run never overlap; and
 each process stamps the runs it holds (`job_monitor.start_heartbeat`), so a restart fails only a stopped process's runs.
 
-Liveness (production layer step 5, backend/worker_liveness.py): the scheduler's `worker_alive` job keeps a file fresh
-for Docker's health check, and a watchdog thread ends the process when the event loop stops ticking, so Docker restarts
-it. Never run two copies, not even during a deploy: stop the old worker first, then start the new one.
+Liveness and readiness, one beat: `run()`'s loop writes this process's state (backend/deployment.py
+`write_worker_state`: pid, time, commit, mode) every 5 s, in validation mode too, and the same beat feeds the watchdog
+(backend/worker_liveness.py, production layer step 5), a thread that ends the process when the event loop stops
+beating, so `restart: unless-stopped` starts a new one. The container's readiness check
+(`python -m backend.scripts.check_ready --role worker`, Docker's health check) reads the state. A state file from before
+a restart (the container keeps /tmp) is deleted by start_worker.sh and again here. Never run two copies, not even during
+a deploy: stop the old worker first, then start the new one.
 """
 import asyncio
 import logging
 import signal
 
 from backend.logging_setup import configure_logging
+from backend import deployment
 
 logger = logging.getLogger("jobnavigator.worker")
 
-# Stops this process's heartbeat (job_monitor.start_heartbeat) and its watchdog; set by start().
+# Stops this process's heartbeat (job_monitor.start_heartbeat); set by start().
 _stop_heartbeat = None
-_stop_watchdog = None
+_scheduler_started = False
 
 
 def start() -> None:
     """Startup checks, then the scheduler. Mirrors the API's start (main.py `lifespan`) for what the jobs need."""
-    from backend import startup_checks, statement_timeout, worker_liveness
+    from backend import startup_checks, statement_timeout
 
-    # A liveness file left from before a crash or a restart (the container keeps /tmp) must not read as healthy while
-    # this start runs: gone first, written again once the scheduler runs.
-    worker_liveness.remove_alive()
     # The settings first (backend/startup_checks.py). The inbox jobs decrypt mailbox tokens, so a missing or bad Gmail
     # key stops this process here, not mid-sync; in production the AI key's secret too.
     startup_checks.require_config("worker")
@@ -44,31 +46,44 @@ def start() -> None:
 
     statement_timeout.install(engine)
     check_schema_at_head()
-    global _stop_heartbeat, _stop_watchdog
+    global _stop_heartbeat, _scheduler_started
+    if deployment.validation_mode():
+        logger.info("Worker validated; business processing remains paused.")
+        return
     _stop_heartbeat = start_heartbeat()
     configure_scheduler()
     scheduler.start()
-    # Alive from now on: the file once here, then every 30 s from the `worker_alive` job; the watchdog ends the process
-    # if the ticks stop.
-    worker_liveness.tick()
-    _stop_watchdog = worker_liveness.Watchdog().start()
+    _scheduler_started = True
     logger.info("Worker started: scheduler running.")
 
 
 def stop() -> None:
-    from backend import worker_liveness
-    from backend.scheduler import scheduler
-    if _stop_watchdog is not None:
-        _stop_watchdog()
-    scheduler.shutdown()
-    if _stop_heartbeat is not None:
-        _stop_heartbeat()
-    worker_liveness.remove_alive()
+    global _stop_heartbeat, _scheduler_started
+    started, stop_heartbeat = _scheduler_started, _stop_heartbeat
+    _stop_heartbeat = None
+    _scheduler_started = False
+    try:
+        if started:
+            from backend.scheduler import scheduler
+            scheduler.shutdown()
+    finally:
+        if stop_heartbeat is not None:
+            stop_heartbeat()
     logger.info("Worker stopped.")
+
+
+async def _warm_prices() -> None:
+    """Prices for the AI cost the classifier logs (non-fatal), as the API does at its start."""
+    try:
+        from backend.analyzer.llm_cost import refresh_openrouter_prices
+        await refresh_openrouter_prices(force=True)
+    except Exception as e:
+        logger.warning(f"OpenRouter price warmup failed: {e}")
 
 
 async def run(stop_event: asyncio.Event | None = None) -> None:
     """Run until SIGTERM/SIGINT (or until `stop_event` is set, for tests)."""
+    from backend import worker_liveness
     stop_event = stop_event or asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
@@ -76,17 +91,35 @@ async def run(stop_event: asyncio.Event | None = None) -> None:
             loop.add_signal_handler(sig, stop_event.set)
         except (NotImplementedError, RuntimeError):  # Windows, or not the main thread
             pass
-    start()
-    # Prices for the AI cost the classifier logs (non-fatal), as the API does at its start.
+    deployment.WORKER_STATE.unlink(missing_ok=True)
+    warmup = None
+    stop_watchdog = None
     try:
-        from backend.analyzer.llm_cost import refresh_openrouter_prices
-        await refresh_openrouter_prices(force=True)
-    except Exception as e:
-        logger.warning(f"OpenRouter price warmup failed: {e}")
-    try:
-        await stop_event.wait()
+        start()
+        # Beside the wait, not before it: a stop signal must reach the running scheduler while the fetch is slow.
+        # No provider calls while validating an image.
+        if not deployment.validation_mode():
+            warmup = asyncio.create_task(_warm_prices())
+        # The beat below runs on the event loop the scheduler's jobs share: a job that blocks the loop stops it, the
+        # state goes stale (the readiness check fails) and, after WATCHDOG_SECONDS, the watchdog ends the process.
+        worker_liveness.tick()
+        stop_watchdog = worker_liveness.Watchdog().start()
+        while True:
+            deployment.write_worker_state()
+            worker_liveness.tick()
+            try:
+                await asyncio.wait_for(stop_event.wait(), timeout=5)
+                break
+            except asyncio.TimeoutError:
+                pass
     finally:
+        if stop_watchdog is not None:
+            stop_watchdog()
         stop()
+        deployment.WORKER_STATE.unlink(missing_ok=True)
+        if warmup is not None:
+            warmup.cancel()
+            await asyncio.gather(warmup, return_exceptions=True)
 
 
 def main() -> None:

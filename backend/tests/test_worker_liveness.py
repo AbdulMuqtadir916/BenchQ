@@ -1,12 +1,13 @@
 """The worker's liveness (backend/worker_liveness.py; production layer step 5, docs/team/uzair.md).
 
-The scheduler's `worker_alive` job keeps a file fresh from the event loop; `python -m backend.scripts.worker_alive` is
-Docker's check of it; a watchdog ends a worker whose loop stopped. And the jobs that used to block the loop (the
-backup's pg_dump, the two legacy clean-ups' ORM work) run on a thread.
+One heartbeat: backend/worker.py `run()` writes the worker's state file (backend/deployment.py) from the event loop
+and tells the watchdog; `python -m backend.scripts.worker_alive` reads the file's age with no database (Docker's check
+is the fuller `check_ready --role worker`, test_deployment_controls.py); a watchdog ends a worker whose loop stopped.
+And the jobs that used to block the loop (the backup's pg_dump, the two legacy clean-ups' ORM work) run on a thread.
 """
 import ast
 import asyncio
-import inspect
+import json
 import os
 import pathlib
 import subprocess
@@ -15,73 +16,41 @@ import threading
 import time
 
 import pytest
-from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
+from backend import deployment
 from backend import worker_liveness as liveness
-from backend.models.db import Setting
 from backend.scripts import worker_alive
 
 BACKEND = pathlib.Path(__file__).resolve().parents[1]
 
 
 @pytest.fixture
-def alive_file(tmp_path, monkeypatch):
-    path = tmp_path / "benchq-worker-alive"
-    monkeypatch.setenv(liveness.ENV_FILE, str(path))
+def alive_file(monkeypatch):
+    """The test's own heartbeat file (conftest.py points both modules at it)."""
     monkeypatch.setattr(liveness, "_last_tick", None)
-    return path
+    return deployment.WORKER_STATE
 
 
-@pytest.fixture
-def fresh_scheduler(monkeypatch):
+def _write(path, updated_at):
+    path.write_text(json.dumps({"pid": os.getpid(), "updated_at": updated_at, "commit": "unknown",
+                                "mode": "serving"}))
+
+
+# ── One heartbeat ────────────────────────────────────────────────────────────
+
+def test_the_scheduler_has_no_second_liveness_job():
+    """The worker's beat is run()'s loop (it runs in validation mode too, with no scheduler); the scheduler adds no
+    liveness job of its own, so there is one heartbeat."""
     import backend.scheduler as sched
-    fresh = AsyncIOScheduler()
-    monkeypatch.setattr(sched, "scheduler", fresh)
-    monkeypatch.setattr(sched, "_applied_schedule", None)
-    return fresh
+    assert not hasattr(sched, "worker_alive") and not hasattr(sched, "WORKER_ALIVE_JOB_ID")
 
 
-# ── The tick is always scheduled ────────────────────────────────────────────
-
-def _alive_job(scheduler):
-    import backend.scheduler as sched
-    job = scheduler.get_job(sched.WORKER_ALIVE_JOB_ID)
-    assert job is not None, "the worker_alive job is not scheduled"
-    return job
+def test_both_readers_read_the_same_file():
+    assert str(deployment.WORKER_STATE) == liveness.DEFAULT_FILE
 
 
-def test_the_schedule_always_has_the_tick(test_db, fresh_scheduler):
-    import backend.scheduler as sched
-    sched.configure_scheduler()
-    job = _alive_job(fresh_scheduler)
-    assert inspect.iscoroutinefunction(job.func), "the tick must run on the event loop to prove it turns"
-    assert job.trigger.interval.total_seconds() == liveness.TICK_SECONDS
-    assert (job.max_instances, job.coalesce) == (1, True)
-    assert job.misfire_grace_time >= 60
-
-
-def test_a_reload_keeps_the_tick(test_db, fresh_scheduler):
-    """reload_schedule_if_changed reconfigures with remove_all_jobs(): the tick is re-added with the rest."""
-    import backend.scheduler as sched
-    sched.configure_scheduler()
-    test_db.add(Setting(key="backup_cron", value="0 4 * * *"))
-    test_db.commit()
-    assert sched.reload_schedule_if_changed() is True
-    _alive_job(fresh_scheduler)
-
-
-@pytest.mark.asyncio
-async def test_the_tick_writes_the_file_and_tells_the_watchdog(alive_file):
-    import backend.scheduler as sched
-    await sched.worker_alive()
-    assert liveness.state(60) == "fresh"
-    assert liveness.last_tick() is not None
-
-
-# ── The file ─────────────────────────────────────────────────────────────────
-
-def test_the_file_is_written_atomically(alive_file, monkeypatch):
-    alive_file.write_text("1.0\n")
+def test_the_heartbeat_is_written_atomically(alive_file, monkeypatch):
+    _write(alive_file, 1.0)
     replaced = []
     real_replace = os.replace
 
@@ -89,9 +58,9 @@ def test_the_file_is_written_atomically(alive_file, monkeypatch):
         replaced.append((str(src), str(dst)))
         real_replace(src, dst)
 
-    monkeypatch.setattr(liveness.os, "replace", record)
-    liveness.write_alive(now=1234.5)
-    assert alive_file.read_text() == "1234.500\n"
+    monkeypatch.setattr(deployment.os, "replace", record)
+    deployment.write_worker_state()
+    assert liveness.state(60) == "fresh"
     [(temporary, final)] = replaced
     assert final == str(alive_file) and temporary != final
     assert sorted(p.name for p in alive_file.parent.iterdir()) == [alive_file.name], "a temporary file was left"
@@ -101,11 +70,12 @@ def test_the_file_is_written_atomically(alive_file, monkeypatch):
     ("fresh", 1000.0 - 119, "fresh"),
     ("stale", 1000.0 - 121, "stale"),
     ("missing", None, "missing"),
-    ("garbage", "not a time", "stale"),
+    ("garbage", "not json", "stale"),
+    ("no time", "{}", "stale"),
 ])
 def test_the_check_reads_fresh_stale_and_missing(alive_file, case, written, expected):
     if isinstance(written, float):
-        liveness.write_alive(now=written)
+        _write(alive_file, written)
     elif written is not None:
         alive_file.write_text(written)
     assert liveness.state(120, now=1000.0) == expected
@@ -113,20 +83,21 @@ def test_the_check_reads_fresh_stale_and_missing(alive_file, case, written, expe
 
 @pytest.mark.parametrize("case, age, code, word", [("fresh", 5, 0, "fresh"), ("stale", 500, 1, "stale"),
                                                     ("missing", None, 1, "missing")])
-def test_the_health_check_exits_0_only_when_fresh(alive_file, capsys, case, age, code, word):
+def test_the_database_free_check_exits_0_only_when_fresh(alive_file, capsys, case, age, code, word):
     if age is not None:
-        liveness.write_alive(now=time.time() - age)
+        _write(alive_file, time.time() - age)
     assert worker_alive.main(["--max-age", "120"]) == code
     assert capsys.readouterr().out == f"{word}\n"
 
 
-def test_the_health_check_runs_as_docker_runs_it(alive_file):
-    """`python -m backend.scripts.worker_alive --max-age 120`, in its own process: the exit code Docker reads."""
-    env = {**os.environ, liveness.ENV_FILE: str(alive_file), "PYTHONPATH": str(BACKEND.parent)}
-    command = [sys.executable, "-m", "backend.scripts.worker_alive", "--max-age", "120"]
+def test_the_database_free_check_runs_in_its_own_process(alive_file):
+    """`python -m backend.scripts.worker_alive --max-age 120 --file ...`, in its own process: the exit code a caller
+    reads."""
+    env = {**os.environ, "PYTHONPATH": str(BACKEND.parent)}
+    command = [sys.executable, "-m", "backend.scripts.worker_alive", "--max-age", "120", "--file", str(alive_file)]
     missing = subprocess.run(command, env=env, cwd=BACKEND.parent, capture_output=True, text=True, timeout=30)
     assert (missing.returncode, missing.stdout) == (1, "missing\n")
-    liveness.write_alive()
+    _write(alive_file, time.time())
     fresh = subprocess.run(command, env=env, cwd=BACKEND.parent, capture_output=True, text=True, timeout=30)
     assert (fresh.returncode, fresh.stdout) == (0, "fresh\n")
 
@@ -142,8 +113,8 @@ def _imports(path: pathlib.Path) -> set[str]:
     return found
 
 
-def test_the_health_check_loads_no_app_and_no_database():
-    """It runs every 30 s and must work with the database down: the standard library and the liveness module only.
+def test_the_database_free_check_loads_no_app_and_no_database():
+    """It must work with the database down: the standard library and the liveness module only.
     `backend/__init__.py` and `backend/scripts/__init__.py` stay empty, so importing the package loads nothing."""
     allowed = {"backend.worker_liveness"}
     for path in (BACKEND / "scripts" / "worker_alive.py", BACKEND / "worker_liveness.py"):
@@ -158,7 +129,7 @@ def test_the_worker_deletes_a_stale_file_before_anything_else(alive_file, monkey
     """A file from before a crash would read as healthy while the new start hangs on the database."""
     from backend import startup_checks, worker
 
-    liveness.write_alive()
+    _write(alive_file, time.time())
     seen = []
 
     def config_check(_role):
@@ -167,8 +138,15 @@ def test_the_worker_deletes_a_stale_file_before_anything_else(alive_file, monkey
 
     monkeypatch.setattr(startup_checks, "require_config", config_check)
     with pytest.raises(RuntimeError, match="stop the start here"):
-        worker.start()
+        asyncio.run(worker.run(asyncio.Event()))
     assert seen == [False]
+
+
+def test_the_start_script_deletes_the_heartbeat_file_first():
+    """Before the config check and the migration, which run before the worker process (start_worker.sh)."""
+    lines = [line for line in (BACKEND / "scripts" / "start_worker.sh").read_text(encoding="utf-8").splitlines()
+             if line.strip() and not line.startswith("#")]
+    assert lines[0] == "rm -f /tmp/benchq-worker-state.json"   # worker_liveness.DEFAULT_FILE (conftest redirects it)
 
 
 # ── The watchdog ─────────────────────────────────────────────────────────────
@@ -223,10 +201,11 @@ def test_the_default_stall_exits_the_process_with_1(monkeypatch, caplog):
 
 def test_the_numbers_fit_together():
     """The watchdog outlasts the backup's own limit (pg_dump is on a thread now, but a regression would still be
-    caught by its timeout before the watchdog kills a healthy backup), and Docker's max age outlasts a tick."""
+    caught by its timeout before the watchdog kills a healthy backup), and the readiness check's 30 s freshness
+    (backend/deployment.py `check_worker_state`) outlasts several beats."""
     from backend import scheduler
     assert liveness.WATCHDOG_SECONDS > scheduler.BACKUP_TIMEOUT_SECONDS
-    assert 120 > 2 * liveness.TICK_SECONDS                       # docker-compose.yml --max-age 120
+    assert 30 > 2 * liveness.TICK_SECONDS
 
 
 # ── Blocking work is off the loop ────────────────────────────────────────────

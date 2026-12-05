@@ -220,6 +220,13 @@ breaks joins, unless both use the seeded ids (F5 derives backend UUIDs from the 
 
 ## Running locally
 
+For all four app services together, use `docker compose up -d` from the repository root; the frontend
+opens at `http://localhost:3000`. For frontend hot reload with the commands below, first stop the
+container frontend with `docker compose stop frontend` so port 3000 is available to `pnpm dev`.
+The test DB and Adminer remain opt-in. After frontend source or build-setting changes, run
+`docker compose up -d --build frontend`: it rebuilds the image and replaces the container (a restart keeps the old
+image). See the root README for Compose build-variable handling.
+
 **Requirements:** Node 22+, pnpm 12.5.1 (`corepack enable`), Docker; the Quick start in the root `README.md` sets them up. Python
 3.12 only if you run the backend outside Docker.
 
@@ -293,17 +300,34 @@ docker compose up -d db-test backend      # db-test is a throwaway Postgres on p
 docker compose exec -T backend python -m pytest backend/tests -q -o asyncio_mode=auto -m "not live" -p no:cacheprovider
 ```
 
-The schema is built once per run by `alembic upgrade head`, and every table is emptied before each test.
+The schema is built once per run by `alembic upgrade head`, and every table is emptied before each test that uses the
+database. Tests marked `no_db` skip both and fail if they try to connect, so they need no `db-test`:
+`docker compose exec -T backend python -m pytest backend/tests -q -o asyncio_mode=auto -m no_db -p no:cacheprovider`
+runs only them. Any other test needs the database even if it never touches it, because its tables are emptied first.
+GitHub Actions runs the `no_db` tests in one job without PostgreSQL and the rest across 12 shards, each with its own
+database. The required `backend` check makes sure every test ran exactly once, and the run's Summary page shows the
+totals, each job's time, and every failed or skipped test by name. To retry a failed run, use **Re-run all jobs**:
+the check reads only the current attempt's shard reports.
 Tests refuse to run against a database whose name does not end in `_test`. To run pytest on your machine
 instead of in the container, set `TEST_DATABASE_URL=postgresql://jobnavigator:password@localhost:5433/jobnavigator_test`.
-Every test needs that database, even one that never touches it (`test_resume_tailor_competency_gate.py`,
-`test_phone_numbers.py`): `backend/tests/conftest.py` empties the tables before each test. To run such a file without
-a database, add `--noconftest`.
 A test that needs a row another table points to (a `Job` for `job_runs.target_job_id`, a `Search` for
 `scrape_log.search_id`) must create it first: the foreign keys are real now (`tests/r4_support.make_job`).
 CI (`.github/workflows/ci.yml`) starts on every PR into `main` and runs the suites affected by its changed files.
 The backend suite runs for backend changes and shared fixtures such as the permission table and demo IDs.
 Run the applicable checks locally before opening a PR.
+
+**Adding a backend test.** CI picks up a new test by itself: nothing lists the tests. Two rules keep the 12-job split
+working:
+
+- **Test IDs stay the same from run to run.** Every job collects the whole suite and runs its share by test ID, and
+  the `backend` check compares what each job collected. A parametrized case whose ID comes from `uuid4()`, a random
+  value or the clock gets a different ID in each job, so the check fails with "Backend execution does not exactly
+  match the eligible collection", and the Summary page names the test. Give such a case a fixed name:
+  `pytest.param(f"job-postings/{uuid.uuid4()}", id="unknown-job-posting")`.
+- **`no_db` is for tests that never reach the database**, through any code they call. Code can read it without the
+  test knowing: `make_external_id` reads a setting the first time it runs (`backend/scraper/_shared/dedup.py`). A
+  marked test fails the moment anything connects. Before you mark a file, run it with `-m no_db` on its own and
+  together with the other marked tests, and mark it only if both pass.
 
 ---
 

@@ -113,7 +113,6 @@ async def test_the_worker_starts_the_scheduler_and_its_heartbeat(monkeypatch, tm
     configure = MagicMock()
     monkeypatch.setattr(sched, "configure_scheduler", configure)
 
-    monkeypatch.setenv("WORKER_ALIVE_FILE", str(tmp_path / "alive"))   # its liveness file (worker_liveness.py)
 
     stop = asyncio.Event()
     stop.set()
@@ -125,13 +124,16 @@ async def test_the_worker_starts_the_scheduler_and_its_heartbeat(monkeypatch, tm
     fake.shutdown.assert_called_once_with()
 
 
-def test_the_worker_starts_its_watchdog_and_liveness_file_and_stop_ends_both(monkeypatch, tmp_path):
-    """Production layer step 5 (backend/worker_liveness.py): start() writes the file once the scheduler runs and starts
-    the watchdog; stop() stops the watchdog and deletes the file."""
+@pytest.mark.asyncio
+async def test_the_worker_beats_feeds_its_watchdog_and_stops_both(monkeypatch):
+    """Production layer step 5 (backend/worker_liveness.py): run() starts the watchdog once start() returned, each beat
+    writes the one heartbeat file (backend/deployment.py) and tells the watchdog, and the end stops the watchdog and
+    deletes the file."""
     import backend.db_schema as db_schema
     import backend.scheduler as sched
     import backend.statement_timeout as statement_timeout
-    from backend import worker, worker_liveness
+    from backend import deployment, worker, worker_liveness
+    from backend.analyzer import llm_cost
 
     events = []
 
@@ -143,23 +145,29 @@ def test_the_worker_starts_its_watchdog_and_liveness_file_and_stop_ends_both(mon
             events.append("watchdog started")
             return lambda: events.append("watchdog stopped")
 
-    alive = tmp_path / "alive"
-    monkeypatch.setenv("WORKER_ALIVE_FILE", str(alive))
     monkeypatch.setattr(worker_liveness, "Watchdog", RecordingWatchdog)
+    monkeypatch.setattr(worker_liveness, "_last_tick", None)
     monkeypatch.setattr(db_schema, "check_schema_at_head", lambda: None)
     monkeypatch.setattr(statement_timeout, "install", lambda _engine: None)
     monkeypatch.setattr(jm, "start_heartbeat", _fake_heartbeat([]))
+    monkeypatch.setattr(llm_cost, "refresh_openrouter_prices", _noop)
     fake = MagicMock()
     fake.start.side_effect = lambda: events.append("scheduler started")
     monkeypatch.setattr(sched, "scheduler", fake)
     monkeypatch.setattr(sched, "configure_scheduler", MagicMock())
+    write = deployment.write_worker_state
 
-    worker.start()
-    assert events == ["scheduler started", "watchdog made", "watchdog started"]
-    assert worker_liveness.state(60) == "fresh"
-    worker.stop()
-    assert events[-1] == "watchdog stopped"
-    assert not alive.exists()
+    def beat():
+        write()
+        events.append(worker_liveness.state(30))
+
+    monkeypatch.setattr(deployment, "write_worker_state", beat)
+    stop = asyncio.Event()
+    stop.set()
+    await worker.run(stop)
+    assert events == ["scheduler started", "watchdog made", "watchdog started", "fresh", "watchdog stopped"]
+    assert worker_liveness.last_tick() is not None
+    assert not deployment.WORKER_STATE.exists()
 
 
 def test_the_schedule_includes_the_settings_reload_and_the_inbox_jobs(test_db, fresh_scheduler):
