@@ -234,7 +234,7 @@ image). See the root README for Compose build-variable handling.
 |---|---|
 | Env files (once) | `cp .env.example .env.local` and `cp backend/.env.example backend/.env` |
 | Start backend + database | `docker compose up -d db backend worker` (add `--build` after backend code changes). `worker` runs the scheduler: inbox sync, email classification and the timed jobs; without it the app works but nothing runs on a timer |
-| Backend health | `curl http://localhost:8000/health` (`{"status":"ok"}`: the process answers) and `curl http://localhost:8000/ready` (`{"status":"ready"}`, or 503 `NOT_READY`: the database or its schema isn't right; docs/troubleshooting.md) |
+| Backend health | `curl http://localhost:8000/health` (`{"status":"ok","commit":…,"mode":…}`: the process answers, and which build and mode) and `curl http://localhost:8000/ready` (`{"status":"ready"}`, or 503 `NOT_READY`: the database or its schema isn't right; docs/troubleshooting.md) |
 | Backend logs | `docker compose logs -f backend` (the scheduler's: `docker compose logs -f worker`) |
 | Demo accounts (local only) | `docker compose exec backend python -m backend.scripts.seed_demo`: the mocks' firms, users and invites; every account in docs/03 §3.2 signs in with `benchq-demo-2026`. `--reset` starts over. Refused when `BENCHQ_ENV` is production |
 | First Super Admin (any environment) | `docker compose exec backend python -m backend.scripts.create_platform_admin --email you@example.com --name "Your Name"` (asks for the password twice); everyone else joins by invite |

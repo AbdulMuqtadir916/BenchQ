@@ -608,8 +608,9 @@ obvious reading and marked **(approved 2026-10-16)** where it appears. Tell me i
 > (07 Q29, docs/04 §14.9).
 >
 > **Grounded in the backend** (JobNavigator, `backend/`), so the mapper has something to map:
-> `GET /health` (status only, no DB; it carried the version until production layer step 5 dropped it from the
-> public answer, 2026-11-27, so the API row's `version` below needs a Super Admin-only source when this is built),
+> `GET /health` (no DB; `{"status":"ok","commit":…,"mode":…}`, the baked build commit and the deployment mode the
+> deployer reads, 2026-12-05; production layer step 5 dropped the app version from it, so the API row's `version`
+> below needs a Super Admin-only source when this is built),
 > `GET /ready` (the database answers at this code's schema), `scrape_log` (one row per search/company scrape:
 > `jobs_found`, `new_jobs`, `error`, `is_warning`, `source_breakdown`, `duration_seconds`, `ran_at`),
 > `job_runs` (scheduled jobs: `job_type`, `trigger`, `status`, times, `error`) and `llm_call_log`

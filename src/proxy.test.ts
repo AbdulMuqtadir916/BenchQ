@@ -80,7 +80,7 @@ describe("proxy matcher", () => {
   });
 
   it("skips the backend's paths, Next's files and files with an extension", () => {
-    for (const path of ["/health", "/api", "/api/", "/api/x", "/api/auth/me", "/_next/static/chunks/a.js", "/icon.png", "/resume-highlight.css", "/alive.txt"]) {
+    for (const path of ["/health", "/api", "/api/", "/api/x", "/api/auth/me", "/_next/static/chunks/a.js", "/icon.png", "/resume-highlight.css"]) {
       expect(runsOn(path), path).toBe(false);
     }
   });

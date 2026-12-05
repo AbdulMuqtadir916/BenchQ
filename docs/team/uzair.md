@@ -545,16 +545,16 @@ small fix of its own.
   migration (`:52`), which the start scripts run first: an unreachable database hung the start for as long as the
   operating system waited (about 2 minutes per connection attempt).
 
-**Decisions (Uzair 2026-11-27; doubter reviewed):**
+**Decisions (Uzair 2026-11-27; doubter reviewed; 2, 6, 8 and 9 decided again on 2026-12-05 after the merge of
+#178/#181):**
 1. **`/ready` is unauthenticated,** as every probe is (Docker, Kubernetes, a load balancer don't sign in); its
    protection is placement. PUBLIC in `backend/auth/access.py`, **not proxied** by the website (not under `/api`, not
    in `next.config.ts`). A deliberate addition to Q38's public list: "health" covers liveness and readiness.
-2. **`/health` says only `{"status":"ok"}`:** no service name, no version. Async, no database. Still proxied by Next
-   (the outside uptime monitor polls it through `https://app.benchq.io/health`). **Open after the merge of main
-   (#178/#181, 2026-12-05):** the deployer and the release's compatibility test check `/health`'s `commit` and `mode`
-   (validation or serving), through the website's port and the public URL, so the merge keeps
-   `{"status":"ok","commit":…,"mode":…}` (service name and version stay gone). Uzair decides whether the public
-   answer may name the commit, or the identity moves off the public path (a deployer change, Samad's).
+2. **`/health` is #178's `{"status":"ok","commit":…,"mode":…}`** (Uzair 2026-12-05, replacing the 2026-11-27 rule
+   "only `{"status":"ok"}`, no version on the public body"): the deployer and the release's compatibility test read
+   its `commit` and `mode` (`validation` or `serving`) through the website's port and the public URL, so the public
+   answer names the baked commit. The service name and `APP_VERSION` stay gone. Async, no database. Still proxied by
+   Next (the outside uptime monitor polls it through `https://app.benchq.io/health`).
 3. **`/ready`'s body never says why** it isn't ready: 503 `NOT_READY`, "BenchQ isn't ready yet. Try again shortly.",
    `Retry-After: 5`. The reason goes to the log.
 4. **Ready means:** the database answers `SELECT version_num FROM alembic_version`, and it is this code's head
@@ -565,10 +565,19 @@ small fix of its own.
    (the default executor is shared with job search's scrapers and fills under load); 3 s at most; one probe at a time,
    and its answer reused for 2 s. No shutdown flag: uvicorn stops accepting before the lifespan's shutdown runs, so a
    flag could never be seen.
-6. **Website liveness:** a neutral `public/alive.txt` (frontend), so a check on the website doesn't depend on the
-   backend.
+6. **Website liveness is #178's `GET /sign-in`** (Uzair 2026-12-05; supersedes the 2026-11-27 `public/alive.txt`,
+   which is removed): `src/proxy.ts` calls no backend and `/sign-in` renders without one, so the website's Docker
+   check doesn't depend on the backend.
 7. **A frozen worker restarts itself:** a watchdog, not only a health check (Docker marks a container unhealthy but
    restarts nothing).
+8. **The worker's Docker check is #178's `check_ready --role worker`** (Uzair 2026-12-05; settles the choice left open
+   at the merge of main): a read-only database round trip, the schema and the worker's state file (fresh, this
+   commit and mode), because the deployer's `--wait` needs this exact release's identity and schema. This replaces
+   step 5's "the worker's check opens no database". `worker_alive` stays as a spare, database-free read of the same
+   file; the watchdog (7) still restarts a frozen worker.
+9. **The validation gate lets `GET /ready` through** beside `GET /health` (Uzair 2026-12-05; widens Samad's rule in
+   `backend/deployment.py` `OPEN_IN_VALIDATION`): `check_ready --role api` reads `/ready` on the container's
+   loopback, in validation mode too. **Samad must agree** (`cross-area-changes.md`, Pending).
 
 **What was built** (`feat/health-readiness`):
 - **`backend/health.py`,** an `APIRouter` included in `main.py` (the old `/health` is gone from `main.py`): `GET
@@ -595,10 +604,12 @@ small fix of its own.
   (so one readiness rule for the API, bounded as below; `/ready` also accepts the one revision a deployer's
   compatibility record allows, the same rule as the start-up check), then `/health`'s commit and mode; `--role worker`
   checks a read-only database round trip, the schema and the state file (30 s fresh, this commit and mode, the pid
-  alive). The validation gate (`deployment.DeploymentGate`) lets `GET /ready` through beside `GET /health`.
-- **`python -m backend.scripts.worker_alive --max-age 120`** stays as the database-free read of the same file (exit 0
-  and `fresh`, or 1 and `stale` / `missing`; the standard library and `worker_liveness.py` only). It is no longer
-  Docker's check: see the open choice under "Known gaps".
+  alive). The validation gate (`deployment.DeploymentGate`) lets `GET /ready` through beside `GET /health`
+  (decision 9).
+- **`python -m backend.scripts.worker_alive --max-age 120`** stays as a spare, database-free read of the same file
+  (exit 0 and `fresh`, or 1 and `stale` / `missing`; the standard library and `worker_liveness.py` only). It is not
+  Docker's check (decision 8); use it by hand when the database is down and you want to know whether the loop turns.
+- **The website's Docker check** is #178's `GET /sign-in` (decision 6); there is no `public/alive.txt`.
 - **The watchdog:** a thread in the worker; no tick for `WATCHDOG_SECONDS` (10 minutes) and it logs an ERROR and calls
   `os._exit(1)`, so `restart: unless-stopped` restarts it (`start_worker.sh` `exec`s, so the worker is PID 1).
 - **Blocking work off the loops:** `pg_dump` runs on a thread in both backups (`asyncio.to_thread`, the same limit,
@@ -622,11 +633,10 @@ repo, built by Samad:
 *Now in the repo* (`operations/compose.production.yml`, checked by `operations/validate_compose.py`; the deployer in
 `operations/deployer/`):
 - The production compose has the health checks: `check_ready --role api` (which reads `/ready`) and
-  `check_ready --role worker`; `db` uses `pg_isready`; the frontend checks `GET /sign-in` (#178's choice, kept;
-  `src/proxy.ts` calls no backend, so it doesn't depend on the backend; `public/alive.txt` stays for an outside
-  check).
+  `check_ready --role worker`; `db` uses `pg_isready`; the frontend checks `GET /sign-in` (decision 6; `src/proxy.ts`
+  calls no backend, so it doesn't depend on the backend).
 - `depends_on: condition: service_healthy`: db, then backend (and worker), then frontend. The proxy is on the host
-  (nginx with `operations/nginx/maintenance.conf`), not in the compose.
+  (nginx, with #178's `operations/nginx/maintenance.conf` include), not in the compose.
 - The backend's port is not published (the validator refuses any port but the frontend's `127.0.0.1:3000`).
 - Deploys use `docker compose up -d --wait --wait-timeout 300`, and then check the frontend, `/health`'s commit and
   mode, and a business route's status (503 while validating, 401 serving).
@@ -638,9 +648,12 @@ repo, built by Samad:
   `HOSTNAME=0.0.0.0`, and gets `BACKEND_URL` at build time.
 
 *Still on the server or outside the repo:*
-- The EC2 security group open on 80/443 only (#181 deploys over AWS SSM, so SSH needn't be open for deploys).
-- The proxy itself: which one runs (the code names Caddy, the live audit nginx; `operations/README.md`), that it
-  proxies only to Next, and riding out a restart (Caddy `lb_try_duration 30s`, or nginx's equivalent).
+- The EC2 security group: 80/443 open, and SSH closed or limited to known addresses (#181 deploys over AWS SSM, so
+  SSH needn't be open for deploys). Never the backend's port.
+- The host proxy is nginx (#178): installing `operations/nginx/maintenance.conf` in the existing HTTPS server block
+  (`nginx -t` before a reload; `operations/README.md`), making sure it proxies only to Next (`127.0.0.1:3000`, never
+  to the backend's 8000), and riding out a frontend restart (nginx's `proxy_next_upstream` / retry settings). Old
+  comments that name Caddy are stale.
 - An outside uptime monitor on `https://app.benchq.io/health` (GET; HEAD isn't served), alerting a person. The
   deployer's `status`/`check` command alerts Slack on deploys and on boot, not continuously.
 - Optionally uvicorn `--timeout-graceful-shutdown` just below the 120 s grace period.
@@ -649,10 +662,13 @@ repo, built by Samad:
 - Sign-off on `NOT_READY` and its text (`docs/02` §12.1).
 
 **Known gaps:**
-- **Open choice (Uzair), from the merge with #178:** the worker's Docker check reads the database (#178's
-  `check_ready --role worker`, which the deployer, the compatibility test and the image smoke test use), where step 5
-  decided the worker's check opens no database. The merge keeps #178's, because the deployer's `--wait` needs this
-  exact release's identity and schema. `worker_alive` still gives the database-free answer.
+- **The worker's Docker check needs the database** (decision 8): while the database is down the worker shows
+  `unhealthy` even if its loop turns. Docker restarts nothing for that (only the watchdog ends the process), so the
+  cost is a misleading status; `worker_alive` gives the database-free answer.
+- **The public `/health` names the commit** (decision 2): anyone can see which build runs. Accepted for the deployer;
+  moving the identity off the public path would be a deployer change (Samad's).
+- **`GET /ready` open in validation mode is pending Samad's agreement** (decision 9). Until then the gate change sits
+  in this PR as a cross-area row.
 - **No watchdog for the API's event loop.** A frozen API keeps its process; `/ready` times out and Docker marks it
   unhealthy, but nothing restarts it. The outside `/health` monitor alerts a person.
 - **A crash-looping worker alerts nobody:** Docker restarts it each time. Later: the worker's freshness on the Super
