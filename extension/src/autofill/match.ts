@@ -140,7 +140,7 @@ const TURNED_AROUND = /\b(without|not|dont|doesnt|wont|cant|cannot|never|unless|
 /** The place a question names after "in": capitals are what mark one, so this reads the original label. */
 const PLACE_AFTER_IN = /\b[Ii]n (?:[Tt]he )?([A-Z][\w.'-]*(?: [A-Z][\w.'-]*)*)/g;
 const LIVES_IN_US = /^(do you|are you)( currently)? (live|reside|located|based)( and work)? in (the )?(north )?us\b/;
-const MINIMUM_YEARS = /^do you have (?:at least |over |more than |a minimum of |minimum )?(\d+) years? of (?:work |professional )?experience$/;
+const MINIMUM_YEARS = /^do you have (?:(at least|over|more than|a minimum of|minimum) )?(\d+) years? of (?:work |professional )?experience$/;
 const FORMER_EMPLOYEE = /\b[Hh]ave you\b[^?]*\b(?:worked|employed|engaged)\b[^?]*\b(?:by|for|at)\s+(?:[A-Z]|this company|our company|the company\b|us\b)|\b[Ff]ormer employee\b|\b[Dd]o you currently work (?:for|at)\s+[A-Z]/;
 /** Questions forms word many ways, so any saved wording answers all the others. Only the bank answers them: nothing here
  * is ever worked out. From the EEOC's and OFCCP's self-ID forms, and 32 employers' application forms. */
@@ -177,10 +177,10 @@ type Asked = Pick<ScannedField, "label" | "kind" | "autocomplete">;
 
 export const asksForSelfRating = (label: string) => SELF_RATING.test(normalize(label));
 
-/** The years a screening question asks for: "Do you have at least 5 years of experience as a Salesforce Engineer?" */
-export function minimumYears(label: string): number | null {
-  const years = MINIMUM_YEARS.exec(canonical(label))?.[1];
-  return years ? Number(years) : null;
+/** Only total experience qualifies. Keep the boundary in the employer's question. */
+export function minimumYears(label: string) {
+  const match = MINIMUM_YEARS.exec(canonical(label));
+  return match ? { years: Number(match[2]), strict: match[1] === "over" || match[1] === "more than" } : null;
 }
 
 /** The US, a US state, or North America. */

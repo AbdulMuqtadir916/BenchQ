@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildReview, withHistory } from "./review";
+import { answersFromResume } from "./resume-answers";
 import type { BankEntry, ReviewRow, TabField } from "./types";
 
 const field = (label: string, overrides: Partial<TabField> = {}): TabField => ({
@@ -563,10 +564,29 @@ describe("a minimum of experience", () => {
     expect(review(question(8), [years])).toMatchObject({ status: "ready", proposed: "No", source: years });
   });
 
+  it.each([
+    ["over", "No"], ["more than", "No"], ["at least", "Yes"],
+  ])("compares total experience below, at and above the %s boundary", (qualifier, atBoundary) => {
+    const asked = field(`Do you have ${qualifier} 5 years of professional experience?`, { kind: "combobox" });
+    for (const [total, expected] of [["4.5", "No"], ["5", atBoundary], ["5.5", "Yes"]] as const) {
+      const source = entry("How many years of experience do you have?", total);
+      expect(review(asked, [source])).toMatchObject({ status: "ready", proposed: expected, source });
+    }
+  });
+
   it.each(["Do you have at least 5 years of experience as a Salesforce Engineer?", "Do you have 3+ years of experience in Kubernetes?", "How many years of relevant experience do you have?"])(
     "leaves %s to the BDE", (label) => {
       expect(review(field(label, { kind: "combobox" }), [years, entry("Current job title", "Salesforce Developer")]).status).toBe("manual");
     });
+
+  it("leaves a strict boundary open for a rounded résumé total and honors an exact edit", () => {
+    const total = { key: "years-experience", question: years.question, answer: 5 };
+    const asked = field("Do you have more than 5 years of experience?", { kind: "combobox" });
+    const built = answersFromResume([{ ...total, kind: "FIXED" }]);
+    expect(review(asked, built).status).toBe("manual");
+    expect(review(question(5), built).proposed).toBe("Yes");
+    expect(review(asked, answersFromResume([{ ...total, kind: "EDITED" }])).proposed).toBe("No");
+  });
 
   it("can't answer without a number of years", () => {
     expect(review(question(3), [entry("How many years of experience do you have?", "Plenty")]).status).toBe("manual");

@@ -5,7 +5,7 @@ import type { SaveOffer } from "./save-answer";
 
 /** `key`: what a résumé's fixed question asks (docs/02 §8.1), so it finds a form's field by that, not by its wording
  * (`answer-keys.ts`). A saved question has none. */
-export type BankEntry = { id: string; question: string; answer: string; category: string; key?: string };
+export type BankEntry = { id: string; question: string; answer: string; category: string; key?: string; mayBeRoundedDown?: boolean };
 
 export type FieldKind =
   | "text" | "email" | "tel" | "url" | "number" | "date" | "textarea" | "select" | "radio" | "checkbox"
