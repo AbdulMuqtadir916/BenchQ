@@ -94,8 +94,12 @@ def test_the_old_api_key_opens_nothing(anonymous_client):
 
 @pytest.mark.parametrize("path", ["/health", "/ready", "/cv/zzzzzzzz"])
 def test_public_routes_need_no_session(anonymous_client, path):
-    assert anonymous_client.get(path).status_code in (200, 404)
-    assert anonymous_client.get(path).status_code != 401
+    status = anonymous_client.get(path).status_code
+    assert status not in (401, 403)
+    if path == "/ready":
+        # Access passed; whether it answers 200 or 503 is the database's and the schema's (test_health.py).
+        return
+    assert status in (200, 404)
 
 
 # ── Each class ───────────────────────────────────────────────────────────────

@@ -675,14 +675,13 @@ repo, built by Samad:
   Admin's system-health page (`/admin/system`).
 - **The API's manual auto-reject and clean-up** (`main.py` `trigger_auto_reject`, `trigger_job_cleanup`) still do
   their ORM work on the API's loop: JobNavigator leftovers on legacy rows, for Abdul's clean-up track.
-- **The scheduled backup logs `pg_dump`'s stderr whole** on a failure (`scheduler.py` `run_db_backup`, listed in
-  `test_log_lint.py`'s `NOT_PERSONAL`): it can name the database host and user. Not personal data; a one-line change
-  later (log the exit code).
 - **A database outage alerts nobody.** The outside monitor polls `/health`, which doesn't touch the database, so it
   stays green while `/ready` is 503. Suggested (Abdul): the uptime monitor or a host check on the server reads
   `/ready` locally (`curl -fsS -m 4 http://127.0.0.1:8000/ready`) and alerts a person.
-- **Not for this PR (predates it):** a `pg_dump` cut at its timeout raises `TimeoutExpired`, and the manual backup's
-  run stores `str(e)` in `job_runs.error`.
+- **Fixed in this PR (CodeAnt on #179):** both backups go through `backend/db_backup.py`: pg_dump writes a `.partial`
+  file renamed to the final name only on exit 0, so a dump cut at its timeout or failed leaves nothing for retention
+  to keep; a failure records a fixed reason (`pg_dump timed out`, `pg_dump failed (exit N)`), never pg_dump's output
+  or `TimeoutExpired`'s text, which named the host and user.
 - **The HealthCheck contract's API `version`** (`docs/02` §3.2, approved, not built) was grounded in `/health`'s
   version; when `/admin/system` is built it needs a Super Admin-only source.
 

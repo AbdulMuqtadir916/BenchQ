@@ -706,41 +706,13 @@ async def trigger_backfill_descriptions():
 async def trigger_db_backup():
     """Run a database backup immediately. Returns immediately with a run_id."""
     async def _do():
-        import subprocess, glob, os
-        from datetime import datetime
+        from backend import db_backup
         from backend.config import DATABASE_URL
         from backend.scheduler import BACKUP_TIMEOUT_SECONDS
-        from urllib.parse import urlparse
 
-        backup_dir = "/app/backups"
-        os.makedirs(backup_dir, exist_ok=True)
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        backup_file = f"{backup_dir}/jobnavigator_{timestamp}.sql"
-
-        parsed = urlparse(DATABASE_URL)
-        env = os.environ.copy()
-        env["PGPASSWORD"] = parsed.password or ""
-
-        # On a thread: pg_dump runs for minutes, and the API's event loop must keep answering meanwhile.
-        result = await asyncio.to_thread(
-            subprocess.run,
-            ["pg_dump", "-h", parsed.hostname, "-p", str(parsed.port or 5432),
-             "-U", parsed.username, "-d", parsed.path.lstrip("/"),
-             "-f", backup_file],
-            env=env, capture_output=True, text=True, timeout=BACKUP_TIMEOUT_SECONDS
-        )
-        if result.returncode != 0:
-            raise RuntimeError(f"pg_dump failed: {result.stderr}")
-
-        # Keep only last 5 backups
-        backups = sorted(glob.glob(f"{backup_dir}/jobnavigator_*.sql"))
-        pruned = 0
-        while len(backups) > 5:
-            os.remove(backups.pop(0))
-            pruned += 1
-
-        size_mb = os.path.getsize(backup_file) / (1024 * 1024)
-        return f"Snapshot {size_mb:.0f} MB -> {os.path.basename(backup_file)}" + (f" - {pruned} old pruned" if pruned else "")
+        # On a thread: pg_dump runs for minutes, and the API's event loop must keep answering meanwhile. A failure
+        # raises db_backup.BackupFailed, whose fixed reason is what the run stores (no pg_dump output, host or user).
+        return await asyncio.to_thread(db_backup.create_backup, DATABASE_URL, BACKUP_TIMEOUT_SECONDS)
 
     try:
         run_id = launch_background("db_backup", _do, trigger="manual")

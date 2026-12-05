@@ -143,10 +143,13 @@ def test_the_worker_deletes_a_stale_file_before_anything_else(alive_file, monkey
 
 
 def test_the_start_script_deletes_the_heartbeat_file_first():
-    """Before the config check and the migration, which run before the worker process (start_worker.sh)."""
+    """Under `set -e`, and before the config check and the migration, which run before the worker process
+    (start_worker.sh)."""
     lines = [line for line in (BACKEND / "scripts" / "start_worker.sh").read_text(encoding="utf-8").splitlines()
              if line.strip() and not line.startswith("#")]
-    assert lines[0] == "rm -f /tmp/benchq-worker-state.json"   # worker_liveness.DEFAULT_FILE (conftest redirects it)
+    # worker_liveness.DEFAULT_FILE (conftest redirects it)
+    assert lines[:2] == ["set -e", "rm -f /tmp/benchq-worker-state.json"]
+    assert lines[2].startswith("python -m backend.scripts.check_config")
 
 
 # ── The watchdog ─────────────────────────────────────────────────────────────
@@ -229,8 +232,9 @@ async def _ticks_while(coro, every=0.02) -> int:
 
 
 @pytest.mark.asyncio
-async def test_the_backup_does_not_block_the_loop(test_db, monkeypatch):
+async def test_the_backup_does_not_block_the_loop(test_db, monkeypatch, tmp_path):
     import backend.scheduler as sched
+    from backend import db_backup
 
     def slow_pg_dump(*_args, **kwargs):
         assert kwargs["timeout"] == sched.BACKUP_TIMEOUT_SECONDS
@@ -238,17 +242,18 @@ async def test_the_backup_does_not_block_the_loop(test_db, monkeypatch):
         return subprocess.CompletedProcess([], 1, "", "failed on purpose")
 
     monkeypatch.setattr(subprocess, "run", slow_pg_dump)
-    monkeypatch.setattr(os, "makedirs", lambda *_a, **_k: None)
+    monkeypatch.setattr(db_backup, "BACKUP_DIR", str(tmp_path))
     ticks = await _ticks_while(sched.run_db_backup())
     assert ticks >= 10, f"the loop ticked {ticks} times in 0.5 s of pg_dump"
 
 
 @pytest.mark.asyncio
-async def test_the_apis_manual_backup_does_not_block_the_loop(monkeypatch):
+async def test_the_apis_manual_backup_does_not_block_the_loop(monkeypatch, tmp_path):
     """POST /api/db/backup runs pg_dump in the API process: on the loop it froze every request for the backup's
     minutes (main.py `trigger_db_backup`)."""
     import backend.main as main_mod
     import backend.scheduler as sched
+    from backend import db_backup
 
     def slow_pg_dump(*_args, **kwargs):
         assert kwargs["timeout"] == sched.BACKUP_TIMEOUT_SECONDS
@@ -258,7 +263,7 @@ async def test_the_apis_manual_backup_does_not_block_the_loop(monkeypatch):
     captured = []
     monkeypatch.setattr(main_mod, "launch_background", lambda _kind, work, **_kw: captured.append(work) or "run-1")
     monkeypatch.setattr(subprocess, "run", slow_pg_dump)
-    monkeypatch.setattr(os, "makedirs", lambda *_a, **_k: None)
+    monkeypatch.setattr(db_backup, "BACKUP_DIR", str(tmp_path))
     await main_mod.trigger_db_backup()
 
     async def backup():

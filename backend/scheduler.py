@@ -433,54 +433,18 @@ async def check_scrape_health(since=None):
 
 
 async def run_db_backup():
-    """Run pg_dump and keep max 5 backup files."""
-    from backend.job_monitor import tracked_run, JobAlreadyRunningError
+    """Run pg_dump and keep max 5 backup files (backend/db_backup.py, shared with the API's manual backup)."""
+    from backend.job_monitor import tracked_run, JobAlreadyRunningError, mark_run_failed
+    from backend import db_backup
     try:
         async with tracked_run("db_backup", "scheduler") as run:
-            import subprocess
-            import glob
-            import os
             from backend.config import DATABASE_URL
-            from urllib.parse import urlparse
-
-            backup_dir = "/app/backups"
-            os.makedirs(backup_dir, exist_ok=True)
-
-            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-            backup_file = f"{backup_dir}/jobnavigator_{timestamp}.sql"
-
-            parsed = urlparse(DATABASE_URL)
-
-            env = os.environ.copy()
-            env["PGPASSWORD"] = parsed.password or ""
-
-            # On a thread: pg_dump runs for minutes, and the worker's loop must keep ticking (worker_liveness.py).
-            result = await asyncio.to_thread(
-                subprocess.run,
-                ["pg_dump", "-h", parsed.hostname, "-p", str(parsed.port or 5432),
-                 "-U", parsed.username, "-d", parsed.path.lstrip("/"),
-                 "-f", backup_file],
-                env=env, capture_output=True, text=True, timeout=BACKUP_TIMEOUT_SECONDS
-            )
-
-            if result.returncode != 0:
-                logger.error(f"pg_dump failed: {result.stderr}")
-                return
-
-            logger.info(f"Database backup created: {backup_file}")
-
-            backups = sorted(glob.glob(f"{backup_dir}/jobnavigator_*.sql"))
-            pruned = 0
-            while len(backups) > 5:
-                oldest = backups.pop(0)
-                os.remove(oldest)
-                pruned += 1
-                logger.info(f"Removed old backup: {oldest}")
-
-            size_mb = os.path.getsize(backup_file) / (1024 * 1024)
-            run.summary = f"Snapshot {size_mb:.0f} MB -> {os.path.basename(backup_file)}"
-            if pruned:
-                run.summary += f" - {pruned} old pruned"
+            try:
+                # On a thread: pg_dump runs for minutes, and the worker's loop must keep ticking (worker_liveness.py).
+                run.summary = await asyncio.to_thread(db_backup.create_backup, DATABASE_URL, BACKUP_TIMEOUT_SECONDS)
+            except db_backup.BackupFailed as failure:   # a fixed reason: no pg_dump output, no host or user
+                logger.error("Database backup failed: %s", failure)
+                mark_run_failed(str(failure))
     except JobAlreadyRunningError as e:
         logger.warning(f"Scheduler skipped: {e}")
 
