@@ -22,6 +22,29 @@ export const useUnsavedAnswers = create<UnsavedAnswers>((set) => ({
   }),
 }));
 
+/** What the footer's Save changes and Cancel tell an open editor (2026-12-08). */
+export type EditorActions = { save: () => Promise<unknown> | void; cancel: () => void };
+
+/** Each open editor's actions, by editor. Kept out of the store: they change on every render of their editor, and
+ * nothing renders from them. */
+const editorActions = new Map<string, EditorActions>();
+
+/** Sets an editor's actions, or with null drops them. */
+export function setEditorActions(editor: string, actions: EditorActions | null) {
+  if (actions) editorActions.set(editor, actions);
+  else editorActions.delete(editor);
+}
+
+/** Saves the answer each open editor holds, one after another, so no two saves of the version cross. */
+export async function saveUnsavedAnswers(): Promise<void> {
+  for (const editor of [...useUnsavedAnswers.getState().editors.keys()]) await editorActions.get(editor)?.save();
+}
+
+/** Drops the answer each open editor holds, closing it. */
+export function discardUnsavedAnswers() {
+  for (const editor of [...useUnsavedAnswers.getState().editors.keys()]) editorActions.get(editor)?.cancel();
+}
+
 /** Whether leaving the Autofill tab now would drop an answer someone is writing. */
 export const hasUnsavedAnswers = () => useUnsavedAnswers.getState().editors.size > 0;
 
@@ -33,10 +56,17 @@ export function useDraftRows(): ReadonlySet<string> {
 
 /** Tells the studio whether this editor, on `row`, holds an unsaved answer; a closed editor (saved, cancelled, gone)
  * holds none. */
-export function useUnsavedAnswer(isUnsaved: boolean, row: string) {
+export function useUnsavedAnswer(isUnsaved: boolean, row: string, actions?: EditorActions) {
   const editor = useId();
   useEffect(() => {
     useUnsavedAnswers.getState().mark(editor, isUnsaved, row);
   }, [editor, isUnsaved, row]);
-  useEffect(() => () => useUnsavedAnswers.getState().mark(editor, false), [editor]);
+  // The latest save and cancel, after each render: the footer reaches the editor as it is now.
+  useEffect(() => {
+    setEditorActions(editor, actions ?? null);
+  });
+  useEffect(() => () => {
+    setEditorActions(editor, null);
+    useUnsavedAnswers.getState().mark(editor, false);
+  }, [editor]);
 }

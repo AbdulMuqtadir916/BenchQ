@@ -276,6 +276,11 @@ function profileHandle(url: string): string {
 export function shaped(type: EngineFieldType | null, answer: string, asked: Asked): string {
   const { label, kind } = asked;
   const asks = normalize(label);
+  if (kind === "url" && /^(?:www\.)?(?:linkedin\.com\/in\/|github\.com\/)[\w%-]/i.test(answer.trim())) return "https://" + answer.trim();
+  if (type === "notice-period" && kind === "number" && !/\b(weeks?|months?)\b/.test(asks)) {
+    const days = noticeDays(answer);
+    if (days !== null) return String(days);
+  }
   if (type === "phone") return phoneFor(answer, asked);
   if (type === "middle-name" && /\bmiddle initial\b/.test(asks)) return Array.from(answer.trim())[0] ?? "";
   if (type === "city-state") return placeWithoutPostal(answer);
@@ -358,9 +363,13 @@ function phoneCountry(saved: Saved): Derived | null {
 /** "Do you have at least 5 years of experience?" Experience in a line of work is the BDE's to judge, so it never gets here. */
 function minimumExperience(label: string, saved: Saved): Derived | null {
   const years = saved("years-experience");
-  const held = Number.parseFloat(years?.answer ?? "");
-  if (!years || !Number.isFinite(held)) return null;
-  return { answer: held >= minimumYears(label)! ? "Yes" : "No", source: years };
+  const total = years?.answer.trim() ?? "";
+  const held = /^\d+(?:\.\d+)?(?:\s+years?)?$/i.test(total) ? Number.parseFloat(total) : NaN;
+  const threshold = minimumYears(label);
+  if (!years || !Number.isFinite(held) || !threshold) return null;
+  if (threshold.strict && held === threshold.years && years.mayBeRoundedDown) return null;
+  const meetsThreshold = threshold.strict ? held > threshold.years : held >= threshold.years;
+  return { answer: meetsThreshold ? "Yes" : "No", source: years };
 }
 
 /** A name's suffix, which goes with the last name: "King Jr.". Not "V": a name can end with an initial ("Ravi Kumar V"). */

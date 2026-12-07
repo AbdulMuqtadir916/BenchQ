@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { addJob, getCandidateJob, getSavedApplications, getSession } from "./api";
+import { addJob, getCandidateJob, getSavedApplications, getSession, markApplied } from "./api";
 
 /** The backend's RFC 9457 error bodies (step 4b): `failureOf` shows `detail` for a refused request and its own words
  * for a 5xx. */
@@ -13,6 +13,27 @@ async function failure(status: number, body: object): Promise<Error & { status?:
 }
 
 afterEach(() => { vi.unstubAllGlobals(); });
+
+const job = { id: "app", candidate_id: "candidate", status: "saved", title: "Engineer", company: "Example",
+  location: null, url: null, status_revision: 7 };
+const appliedField = { label: "Title", value: "Engineer", required: true, source: "autofill" as const };
+
+it("retries the specific legacy validation refusal with the same application command", async () => {
+  const send = vi.fn().mockResolvedValueOnce(Response.json({ detail: "Invalid form data." }, { status: 400 }))
+    .mockResolvedValueOnce(Response.json(job));
+  vi.stubGlobal("fetch", send);
+  await markApplied(job, { fields: [{ ...appliedField, origin: "saved" }] }, "resume");
+  const [[url, first], [retryUrl, retry]] = send.mock.calls;
+  expect(retryUrl).toBe(url);
+  expect(JSON.parse(retry.body)).toEqual({ ...JSON.parse(first.body), form_data: { fields: [appliedField] } });
+});
+
+it.each([403, 409])("never retries a refused or stale command (%s)", async status => {
+  const send = problem(status, { detail: "Invalid form data." });
+  vi.stubGlobal("fetch", send);
+  await expect(markApplied(job, { fields: [{ ...appliedField, origin: "saved" }] })).rejects.toMatchObject({ status });
+  expect(send).toHaveBeenCalledTimes(1);
+});
 
 it("says on every request to BenchQ that it comes from the extension", async () => {
   const send = vi.fn(async () => Response.json({ principal: null }));

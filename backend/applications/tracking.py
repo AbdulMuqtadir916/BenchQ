@@ -13,6 +13,7 @@ STATUSES = frozenset({
     'offer', 'shortlisted', 'move_on', 'incomplete_application', 'assessment',
 })
 FORM_FIELD_KEYS = {'label', 'value', 'required', 'source'}
+FORM_METADATA = {'origin', 'changed', 'key', 'reason'}
 MAX_FORM_FIELDS = 200
 MAX_FORM_LABEL = 500
 MAX_FORM_VALUE = 4000
@@ -23,7 +24,11 @@ def _is_form_text(value, limit):
 
 
 def _is_form_field(field):
-    return (isinstance(field, dict) and set(field) == FORM_FIELD_KEYS
+    return (isinstance(field, dict) and FORM_FIELD_KEYS <= field.keys() <= FORM_FIELD_KEYS | FORM_METADATA
+            and ('origin' not in field or field['origin'] in ('saved', 'resume', 'ai', 'draft'))
+            and ('changed' not in field or type(field['changed']) is bool)
+            and ('key' not in field or (_is_form_text(field['key'], 80) and bool(field['key'])))
+            and ('reason' not in field or field['reason'] in ('no-answer', 'no-option', 'dropdown', 'page-reset', 'never-fill'))
             and _is_form_text(field['label'], MAX_FORM_LABEL) and _is_form_text(field['value'], MAX_FORM_VALUE)
             and type(field['required']) is bool and field['source'] in ('autofill', 'bde'))
 

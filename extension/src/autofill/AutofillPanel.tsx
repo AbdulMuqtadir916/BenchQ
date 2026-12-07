@@ -92,6 +92,8 @@ type AutofillPanelProps = {
   /** Marks the job applied with the form as it stands and the résumé the answers came from, the one sent. */
   onApply?: (form: AppliedForm, resumeId: string | null) => void;
   onDisconnect: () => void;
+  /** Closes the job's tab, which ends the connection: the job card's Disconnect, and an expired job after its notice. */
+  onCloseTab: () => void;
   onSessionExpired: () => void;
   onAccessLost: () => void;
 };
@@ -188,6 +190,9 @@ const SPIN = "[&_svg]:animate-spin motion-reduce:[&_svg]:animate-none";
 /** The filled form's heading, Simplify's "Autofill complete!", kept at the top of the fields as they scroll. */
 const FIELDS_HEAD =
   "grid flex-none gap-1.5 border-b border-[var(--color-border)] bg-[var(--color-surface-2)] px-3 py-2.5";
+/** How long an expired job's notice shows before its tab closes (2026-12-08). */
+const EXPIRED_NOTICE_MS = 2000;
+
 /** The accordion's arrow: down while the fields are open, sideways while closed. */
 const ACCORDION_MARK =
   "mt-0.5 flex-none text-[var(--color-text-3)] [&_svg]:size-[var(--icon-md)] [&_svg]:transition-transform motion-reduce:[&_svg]:transition-none";
@@ -230,6 +235,7 @@ export default function AutofillPanel({
   shortcutsBlocked = false,
   onApply,
   onDisconnect,
+  onCloseTab,
   onSessionExpired,
   onAccessLost,
 }: AutofillPanelProps) {
@@ -342,6 +348,15 @@ export default function AutofillPanel({
     onAccessLost,
     isHeld: movedAway || isReadingOwnFile || isReadingLetter,
   });
+  // The job's page says it's over and holds no form: the notice shows, and two seconds later the tab closes and the
+  // candidate's jobs show again (`onCloseTab`).
+  const isExpired = !movedAway && Boolean(state.isExpired);
+  const closeExpired = useEffectEvent(() => onCloseTab());
+  useEffect(() => {
+    if (!isExpired) return;
+    const timer = window.setTimeout(() => closeExpired(), EXPIRED_NOTICE_MS);
+    return () => window.clearTimeout(timer);
+  }, [isExpired]);
   const {
     rows,
     scanning,
@@ -649,6 +664,7 @@ export default function AutofillPanel({
   // A required field counts once the form holds it, or says it's done (a password, a box the site ticks): a value
   // BenchQ only proposed doesn't.
   const emptyRequired = (currentRows ?? []).filter(needsRequiredAnswer);
+  const toCheck = (currentRows ?? []).filter(row => row.needsOwnershipCheck);
   const unreadableForm = currentRows !== null && cannotVerifyForm(state, currentRows.some(({ field }) => !field.isGone));
   // Mark applied waits for the form on show to have every required field; once it has gone, or there's none, it doesn't.
   const requiredLeft =
@@ -915,7 +931,7 @@ export default function AutofillPanel({
           job={job}
           details={details}
           candidateName={candidateName}
-          onDisconnect={onDisconnect}
+          onDisconnect={onCloseTab}
           onDetails={() => setIsDetailsShown(true)}
         />
         {/* The expanded fields replace the pickers visually, keeping their choices mounted. */}
@@ -1038,6 +1054,28 @@ export default function AutofillPanel({
                     Keep it connected
                   </button>
                 </div>
+              </div>
+            )}
+            {/* The job's page says it's over: its tab closes two seconds after this shows. */}
+            {isExpired && (
+              <div
+                data-slot="job-expired"
+                className={NOTICE.danger}
+                role="alert"
+              >
+                <span
+                  className={`${MARK} ${MARK_TINT.danger}`}
+                  aria-hidden="true"
+                >
+                  {ALERT_ICON}
+                </span>
+                <strong className="text-body-strong text-[var(--color-text)]">
+                  This job has expired.
+                </strong>
+                <p className={`wrap-anywhere ${SOFT_TEXT}`}>
+                  It no longer takes applications. Going back to{" "}
+                  {candidateName}&apos;s jobs…
+                </p>
               </div>
             )}
             {/* A site BenchQ may not read yet: its permission first, alone; the rest shows once it's given. */}
@@ -1276,12 +1314,15 @@ export default function AutofillPanel({
 
               {isOpen && !isResumeTransition && stage === "after" && rest.length > 0 && (
                 <ReviewList
+                  key={JSON.stringify([connection.candidateId, resumeId, connection.tabId, connection.applicationId])}
+                  onDraft={state.draft}
                   rows={rest}
                   isFilling={filling}
                   onGoTo={goTo}
                   onReplace={(chosen) => void state.replace(chosen)}
                   onListOptions={state.listOptions}
                   onChoose={(row, label) => void state.choose(row, label)}
+                  onRetry={(row) => void state.retry(row)}
                   onSuggest={(row, entry) => void state.fillWith(row, entry)}
                   onSave={state.saveAnswer}
                 />
@@ -1354,6 +1395,15 @@ export default function AutofillPanel({
               and try again.
             </p>
           )}
+        {!movedAway && toCheck.length > 0 && (
+          <section aria-label="Check existing answers">
+            <p>Check these existing answers for {candidateName} before submitting the form.</p>
+            {toCheck.map(row => <div key={row.key} className="flex items-center justify-between gap-2">
+              <button type="button" onClick={() => goTo(row)}>{row.field.label || "Application field"}</button>
+              <button type="button" className={button("secondary", "small")} onClick={() => state.confirmOwnership(row)}>Checked</button>
+            </div>)}
+          </section>
+        )}
         {!movedAway && onApply && canApply && (!filling || isResumeTransition) && (
           <MarkApplied
             shortcutRef={markAppliedShortcut}
@@ -1365,6 +1415,7 @@ export default function AutofillPanel({
               !reviewMatches ||
               needsConfirmation ||
               unreadableForm ||
+              toCheck.length > 0 ||
               Boolean(state.needsAccess)
             }
             jobLine={jobLine}

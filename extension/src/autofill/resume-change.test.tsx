@@ -98,7 +98,7 @@ describe("changing the résumé on a filled form (07 Q24)", () => {
     root = createRoot(host);
     await act(async () => {
       root.render(<AutofillPanel connection={connection} firmId="firm-1" firmSlug="acme" candidateName="Priya" applying={false}
-        isApplied={false} onDisconnect={vi.fn()} onSessionExpired={vi.fn()} onAccessLost={vi.fn()} />);
+        isApplied={false} onDisconnect={vi.fn()} onCloseTab={vi.fn()} onSessionExpired={vi.fn()} onAccessLost={vi.fn()} />);
     });
     await wait(50);
     await act(async () => { slot("autofill-run")!.click(); });
@@ -137,7 +137,7 @@ describe("changing the résumé where the page shows the file it took", () => {
     root = createRoot(host);
     await act(async () => {
       root.render(<AutofillPanel connection={connection} firmId="firm-1" firmSlug="acme" candidateName="Priya" applying={false}
-        isApplied={false} onDisconnect={vi.fn()} onSessionExpired={vi.fn()} onAccessLost={vi.fn()} />);
+        isApplied={false} onDisconnect={vi.fn()} onCloseTab={vi.fn()} onSessionExpired={vi.fn()} onAccessLost={vi.fn()} />);
     });
     await advance(50);
     await act(async () => { slot("autofill-run")!.click(); });

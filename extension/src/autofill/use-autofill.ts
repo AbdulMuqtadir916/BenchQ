@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { getResumeAnswers, getResumeFile, isSessionExpired, saveResumeAnswers } from "../api";
+import { draftQuestion, routeQuestions, type AutofillFeatures, getResumeAnswers, getResumeFile, isSessionExpired, saveResumeAnswers } from "../api";
+import { aiFill, routedQuestions, routeFieldOf } from "./ai-step";
 import { accepts, documentOf, DOCX_MIME, fileKey, fitsUpload, formatFor, PDF_MIME, resumeUploadOf, uploadOf, withCoverLetterFile, withResumeFile, type DocumentKind } from "./documents";
 import { locationSearch } from "./options";
 import { appliedForm, cannotVerifyForm, fieldLabel, forgetForms, formOf, needsRequiredAnswer, rememberRows } from "./form-memory";
@@ -9,6 +10,7 @@ import { ownOptions, writeFor } from "./choices";
 import { checkJob, confirmationKey, hostOf } from "./job-check";
 import { withJobSite } from "./job-site";
 import { answersFromResume, historyOf, type HistoryRecords } from "./resume-answers";
+import { afterSwitch } from "./candidate-switch";
 import { buildReview, isLocationChoice, suggestedRow, typeOf, withHistory } from "./review";
 import { builtAnswers, saveOffer, shownAnswers } from "./save-answer";
 import { missingAccess, requestAccess, type SiteAccess } from "./site-access";
@@ -34,7 +36,7 @@ const ENTRY_MS = 700;
 
 /** A résumé's answers with what came with them, kept together: its built answers by key (a save says which one the BDE
  * was shown, docs/02 §8.4) and its school and job records (`withHistory`). */
-type Answers = { entries: BankEntry[]; built: Map<string, unknown>; answered: Map<string, unknown>; history: HistoryRecords };
+type Answers = { features?: AutofillFeatures; skills?: import("./skills").SkillFact[]; entries: BankEntry[]; built: Map<string, unknown>; answered: Map<string, unknown>; history: HistoryRecords };
 const NO_HISTORY: HistoryRecords = { education: [], work: [] };
 const noAnswers = (): Answers => ({ entries: [], built: new Map(), answered: new Map(), history: NO_HISTORY });
 /** Once the résumé is attached, the form is read every 400 ms until it has been still for three looks, after five at
@@ -50,6 +52,7 @@ const STEP_REMOVING = "Taking the old resume's file off…";
 const STEP_CLEARING = "Clearing what the old resume filled…";
 const STEP_READING = "Letting the page read the file…";
 const STEP_NEW_PAGE = "New page: letting it finish loading…";
+const STEP_AI = "Asking AI about the questions left…";
 const STALE: FillResult = { status: "stale", current: "" };
 const PAGE_UNREADABLE = "BenchQ can't read this page. You can still fill the form yourself.";
 const REVIEW_FAILED = "BenchQ couldn't work out this form.";
@@ -111,6 +114,9 @@ type TabMemory = {
   settled: Map<string, string>;
   // What BenchQ couldn't fill, and why. Those are the BDE's until the page loads again.
   handedBack: Map<string, string>;
+  // The options each handed-back field listed then: a list that changes since (a State list that loads once the country
+  // is picked) makes the field fillable again (plan v4, PR 1).
+  handedOptions: Map<string, string>;
   // What each field held when last read, and the fields that changed since without BenchQ: Autofill leaves those alone.
   seen: Map<string, string>;
   edited: Set<string>;
@@ -140,7 +146,7 @@ type TabMemory = {
 
 /** What a page load wipes. */
 const pageMemory = () => ({
-  settled: new Map<string, string>(), handedBack: new Map<string, string>(), seen: new Map<string, string>(), edited: new Set<string>(),
+  settled: new Map<string, string>(), handedBack: new Map<string, string>(), handedOptions: new Map<string, string>(), seen: new Map<string, string>(), edited: new Set<string>(),
   found: new Set<string>(), unmatched: new Set<string>(), filledFrom: new Map<string, string | null>(), wrote: new Map<string, string>(), attachedId: new Map<string, string>(),
   attached: new Map<string, string>(), uploads: new Map<string, { field: TabField; index: number }>(),
   saved: new Map<string, { resumeId: string; value: string }>(),
@@ -149,8 +155,8 @@ const pageMemory = () => ({
 
 const tabMemory = new Map<string, TabMemory>();
 
-function memoryOf({ tabId, applicationId }: Connection): TabMemory {
-  const key = `${tabId}:${applicationId}`;
+function memoryOf({ tabId, applicationId, userId, generation }: Connection): TabMemory {
+  const key = JSON.stringify([tabId, userId, applicationId, generation]);
   const found = tabMemory.get(key);
   if (found) return found;
   const fresh: TabMemory = { lastScan: 0, autoSteps: false, ...pageMemory() };
@@ -165,9 +171,9 @@ function memoryOf({ tabId, applicationId }: Connection): TabMemory {
  * Chrome storage (docs/team/arbaz.md, `form_data`; PR #169's review). */
 type Stored<T> = T extends Map<infer K, infer V> ? [K, V][] : T extends Set<infer V> ? V[] : T;
 type StoredMemory = { [K in keyof TabMemory]: Stored<TabMemory[K]> } & { loadId: string };
-type MemoryOwner = Pick<Connection, "tabId" | "applicationId" | "userId">;
+type MemoryOwner = Pick<Connection, "tabId" | "applicationId" | "userId" | "generation">;
 /** By the BDE and the application: another BDE signed in on this browser never takes it up. */
-const memoryKey = ({ applicationId, userId }: MemoryOwner) => `${userId}:${applicationId}`;
+const memoryKey = ({ applicationId, userId, generation }: MemoryOwner) => generation ? JSON.stringify([userId, applicationId, generation]) : `${userId}:${applicationId}`;
 
 function saveMemory(owner: MemoryOwner, memory: TabMemory, loadId: string | null | undefined) {
   if (!loadId) return;
@@ -184,6 +190,7 @@ async function restoreMemory(owner: MemoryOwner, memory: TabMemory, loadId: stri
   if (!stored || stored.loadId !== loadId) return false;
   Object.assign(memory, {
     lastScan: stored.lastScan, autoSteps: stored.autoSteps, settled: new Map(stored.settled), handedBack: new Map(stored.handedBack),
+    handedOptions: new Map(stored.handedOptions ?? []),
     seen: new Map(stored.seen), edited: new Set(stored.edited), found: new Set(stored.found), unmatched: new Set(stored.unmatched),
     filledFrom: new Map(stored.filledFrom), wrote: new Map(stored.wrote), attachedId: new Map(stored.attachedId),
     attached: new Map(stored.attached), uploads: new Map(stored.uploads ?? []), saved: new Map(stored.saved), resumeRun: Boolean(stored.resumeRun),
@@ -206,6 +213,18 @@ export function forgetTabs() {
 /** What a tab remembers a field by: the control itself, which keeps its id while the page lasts, else its label and
  * place. A block of fields added above it then can't move what's remembered onto another field. */
 const memoKeyOf = ({ key, field }: Pick<ReviewRow, "key" | "field">) => (field.stableId ? `${field.frameId}:${field.stableId}` : key);
+
+/** A choice's options, in any order: the same options reordered, or given new ids, are no change (the review of v4,
+ * issue 6), so a field handed back stays handed back. */
+const optionsOf = ({ options }: TabField) => options.map(({ label }) => label.trim()).sort().join("\u0000");
+
+/** BenchQ couldn't fill the field: it's the BDE's for this page load, until its value or its options change, or the BDE
+ * clicks Retry (plan v4, PR 1). */
+function handBack(memory: TabMemory, row: Pick<ReviewRow, "key" | "field">, reason: string) {
+  const key = memoKeyOf(row);
+  memory.handedBack.set(key, reason);
+  memory.handedOptions.set(key, optionsOf(row.field));
+}
 
 /** The upload BenchQ attached `name` to, for a look that finds the upload gone while the page names the file: the field
  * as the form had it, holding the file and marked gone, and where it was. It reads as BenchQ's fill, which it is, not as
@@ -266,7 +285,7 @@ function rememberedRow(row: ReviewRow, memory: TabMemory, resume: string | null,
   if (row.status === "blocked") return isStale && row.field.kind === "file" ? { ...row, isStale: true } : row;
   if (justFilled?.has(key)) {
     if (current) settled.set(key, current);
-    else handedBack.set(key, row.field.kind === "file" ? FILE_NOT_SHOWN : PAGE_RESET);
+    else handBack(memory, row, row.field.kind === "file" ? FILE_NOT_SHOWN : PAGE_RESET);
   }
   const last = seen.get(key);
   seen.set(key, current);
@@ -274,6 +293,7 @@ function rememberedRow(row: ReviewRow, memory: TabMemory, resume: string | null,
   if (!justFilled && last !== undefined && last !== current) {
     edited.add(key);
     handedBack.delete(key);
+    memory.handedOptions.delete(key);
   }
   const isOtherResumes = filledFrom.has(key) && filledFrom.get(key) !== resume;
   // The new context proposes the exact value already on the page. Keep it and update its source instead of taking it
@@ -282,8 +302,15 @@ function rememberedRow(row: ReviewRow, memory: TabMemory, resume: string | null,
     filledFrom.set(key, resume);
     return row;
   }
-  if (row.status === "same" && handedBack.has(key)) {
-    return { ...row, status: "manual", reason: handedBack.get(key), write: undefined };
+  // New options on the form ("State" once the country is picked): BenchQ tries the field again.
+  if (handedBack.has(key) && memory.handedOptions.has(key) && memory.handedOptions.get(key) !== optionsOf(row.field)) {
+    handedBack.delete(key);
+    memory.handedOptions.delete(key);
+    unmatched.delete(key);
+  }
+  const reason = handedBack.get(key);
+  if (reason && (row.status === "same" || row.status === "ready")) {
+    return { ...row, status: "manual", reason, write: undefined, canRetry: true, ...(unmatched.has(key) ? { canChoose: true } : {}) };
   }
   if (row.status !== "ready") return isStale ? { ...row, isStale: true } : row;
   // The saved answer changed since BenchQ filled this field, which still holds what BenchQ wrote: ready again (Q7). For
@@ -297,10 +324,7 @@ function rememberedRow(row: ReviewRow, memory: TabMemory, resume: string | null,
   if (current && found.has(key) && !settled.has(key) && !(typeOf(row.field) === "phone" && /^\+\d{1,4}$/.test(current.trim()))) {
     return { ...row, status: "kept" as const };
   }
-  const reason = handedBack.get(key);
-  if (!reason) return row;
-  const handed = { ...row, status: "manual" as const, reason, write: undefined };
-  return unmatched.has(key) ? { ...handed, canChoose: true } : handed;
+  return row;
 }
 
 /** A field the BDE typed while BenchQ watched can be kept for next time (07 Q18, Q58): never one the form held before
@@ -328,7 +352,11 @@ export function useAutofill({ connection, firmId, resumeId, fileName = null, pic
   useEffect(() => { held.current = isHeld; });
   // Whether the rows on show came from a look begun or ended while held, which may have read another job's page.
   const heldLook = useRef(false);
-  const { tabId, applicationId, candidateId, job, confirmedHosts, userId } = connection;
+  const { tabId, applicationId, candidateId, job, confirmedHosts, userId, generation } = connection;
+  // The application this tab served before, when another one: only then may a value on the form be that candidate's.
+  const switchedFrom = connection.previous?.applicationId ?? null;
+  // The panel's own connection: every page write is checked against it right before the page changes (plan v4, PR 1).
+  const writeContext = useMemo(() => (generation ? { generation, applicationId, userId } : undefined), [generation, applicationId, userId]);
   // The résumé and application context the review in hand answers from; selection changes wait for this exact scan.
   const [answeredFrom, setAnsweredFrom] = useState<string | null | undefined>(undefined);
   const [reviewedFor, setReviewedFor] = useState<{ applicationId: string; candidateId: string; resumeId: string | null; fileId: string | null; letterFileId: string | null } | null>(null);
@@ -347,13 +375,18 @@ export function useAutofill({ connection, firmId, resumeId, fileName = null, pic
   const accessKey = useRef("");
   const asking = useRef(false);
   const [bankEmpty, setBankEmpty] = useState(false);
+  const [draftsEnabled, setDraftsEnabled] = useState(false);
   const [unreadableFrames, setUnreadableFrames] = useState(0);
   const [unreadableApplicationFrames, setUnreadableApplicationFrames] = useState(0);
   const [signals, setSignals] = useState<PageSignals | null>(null);
   const memory = useRef(memoryOf(connection));
+  const checkedValues = useRef(new Map<string, string>());
   // Whether this panel took up the memory the session kept for the page (`restoreMemory`), and the page load the
   // current look is of, for keeping the memory with it.
-  const restoreTried = useRef(false);
+  // The first look starts taking it up, and every look waits for that same restore: none reads the page as new while
+  // it's still coming back, so a field BenchQ couldn't fill stays the BDE's (plan v4, PR 1). `applied`: the panel took
+  // it up, once.
+  const restore = useRef<{ done: Promise<boolean>; applied: boolean } | null>(null);
   const loadOf = useRef<string | null>(null);
   // What the run is doing before it fills (taking the old file off, attaching, waiting for the page), for the panel.
   const [step, setStep] = useState<string | null>(null);
@@ -406,9 +439,11 @@ export function useAutofill({ connection, firmId, resumeId, fileName = null, pic
       return null;
     }
     try {
-      const entries = await getResumeAnswers(firmId, candidateId, resumeId);
+      let skills: Answers["skills"];
+      let features: AutofillFeatures | undefined;
+      const entries = await getResumeAnswers(firmId, candidateId, resumeId, (facts, flags) => { skills = facts; features = flags; });
       if (entries) {
-        return { entries: withJobSite(answersFromResume(entries), job), built: builtAnswers(entries), answered: shownAnswers(entries), history: historyOf(entries) };
+        return { skills, features, entries: withJobSite(answersFromResume(entries), job), built: builtAnswers(entries), answered: shownAnswers(entries), history: historyOf(entries) };
       }
       setError(ANSWERS_UNAVAILABLE);
       return null;
@@ -482,9 +517,21 @@ export function useAutofill({ connection, firmId, resumeId, fileName = null, pic
   const review = useCallback((fields: TabField[], answers: BankEntry[], justFilled?: ReadonlySet<string>) => {
     const withSaveOffer = withSaveOfferIn(memory.current, bank.current?.built ?? new Map(), bank.current?.answered ?? new Map(),
       bank.current?.resumeId ?? null);
-    const reviewed = withCoverLetterFile(withResumeFile(withHistory(buildReview(fields, answers, job), bank.current?.history ?? NO_HISTORY),
+    const reviewed = withCoverLetterFile(withResumeFile(withHistory(buildReview(fields, answers, job, bank.current?.skills, bank.current?.history), bank.current?.history ?? NO_HISTORY),
       bank.current?.file ?? null), bank.current?.letter ?? null);
-    const next = withMemory(reviewed, memory.current, resume.current, justFilled).map((row) => goneRow(withSaveOffer(row, answers)));
+    const next = withMemory(reviewed, memory.current, resume.current, justFilled).map((row) => {
+      const shown = goneRow(withSaveOffer(row, answers));
+      // A value BenchQ didn't write for this candidate is checked only on a tab that served another application: on any
+      // other form it's the site's or the BDE's, and it stays kept as before (plan v4, PR 1).
+      if (!generation || !switchedFrom || !row.field.current.trim() || row.status === "blocked" || row.isUnsaved) return shown;
+      const key = memoKeyOf(row);
+      const owned = memory.current.filledFrom.get(key) === resume.current && memory.current.settled.get(key) === row.field.current;
+      const verified = reviewed.find(item => item.key === row.key)?.status === "same" && row.field.kind !== "file";
+      const checkKey = JSON.stringify([generation, loadOf.current, resume.current, key, row.field.label]);
+      if (owned || verified || checkedValues.current.get(checkKey) === row.field.current) return shown;
+      // That application's value goes: this candidate's answer replaces it, or it's cleared (decided 2026-12-07).
+      return afterSwitch(shown);
+    });
     showRows(next);
     // While the panel asks whether the tab moved on to another job, the look goes on (it's how the job is checked), but
     // that page's fields aren't this application's: none go into its form for Mark applied (PR #140's review).
@@ -495,8 +542,8 @@ export function useAutofill({ connection, firmId, resumeId, fileName = null, pic
       return value === undefined ? [] : [[row.key, value] as const];
     }));
     rememberRows(formOf(applicationId), next, autofilled);
-    saveMemory({ tabId, applicationId, userId }, memory.current, loadOf.current);
-  }, [applicationId, job, showRows, tabId, userId]);
+    saveMemory({ tabId, applicationId, userId, generation }, memory.current, loadOf.current);
+  }, [applicationId, job, showRows, tabId, userId, generation, switchedFrom]);
 
   const scan = useCallback(async (justFilled?: ReadonlySet<string>, reuseBank = false) => {
     // The résumés are still loading: there's nothing to answer from yet.
@@ -519,12 +566,16 @@ export function useAutofill({ connection, firmId, resumeId, fileName = null, pic
     const page = answers ? await readPage(isCurrent) : null;
     // A panel opened again on a page it filled takes up what it knew there, once: its own fills stay its own, the
     // résumé's file among them, and nothing reads as another résumé's (`restoreMemory`).
-    if (page && !restoreTried.current && memory.current.lastScan === 0) {
-      restoreTried.current = true;
-      if (await restoreMemory({ tabId, applicationId, userId }, memory.current, page.loadId) && isCurrent()) {
-        setAttachedFile(uploadedResume(memory.current));
-        setIsFollowingSteps(memory.current.autoSteps);
-        setResumeQueued(memory.current.resumeRun);
+    if (page && (restore.current ? !restore.current.applied : memory.current.lastScan === 0)) {
+      restore.current ??= { done: restoreMemory({ tabId, applicationId, userId, generation }, memory.current, page.loadId), applied: false };
+      const restored = await restore.current.done;
+      if (isCurrent() && !restore.current.applied) {
+        restore.current.applied = true;
+        if (restored) {
+          setAttachedFile(uploadedResume(memory.current));
+          setIsFollowingSteps(memory.current.autoSteps);
+          setResumeQueued(memory.current.resumeRun);
+        }
       }
     }
     // The site swapped the upload out: does it still show the file BenchQ attached (07 Q53)? Without a chip naming it,
@@ -576,6 +627,7 @@ export function useAutofill({ connection, firmId, resumeId, fileName = null, pic
         memory.current.lastScan = topScan;
         loadOf.current = page.loadId ?? null;
         bank.current = { ...answers, resumeId, file, isRefused: refused !== null, letter };
+        setDraftsEnabled(Boolean(answers.features?.drafts));
         heldLook.current = isHeldAtStart || held.current;
         review(page.fields, answers.entries, justFilled);
         setAttachment(file?.name ?? null);
@@ -601,7 +653,7 @@ export function useAutofill({ connection, firmId, resumeId, fileName = null, pic
       isScanRunning.current = false;
       setScanning(false);
     }
-  }, [applicationId, candidateId, resumeId, pickedFile, tabId, userId, loadAnswers, loadFile, loadCoverLetter, readPage, review]);
+  }, [applicationId, candidateId, resumeId, pickedFile, tabId, userId, generation, loadAnswers, loadFile, loadCoverLetter, readPage, review]);
   // The scan for the current résumé, for a click that started before the résumé changed (Allow, while Chrome asks).
   const currentScan = useRef(scan);
   useEffect(() => { currentScan.current = scan; }, [scan]);
@@ -685,6 +737,12 @@ export function useAutofill({ connection, firmId, resumeId, fileName = null, pic
       await followPageRef.current(true);
       return false;
     }
+    // A notice drawn after the scan (an app that loads its page): the panel says the job is over (AutofillPanel).
+    if (look.hasExpiredNotice && latestSignals.current && !latestSignals.current.hasExpiredNotice) {
+      const next = { ...latestSignals.current, hasExpiredNotice: true };
+      latestSignals.current = next;
+      setSignals(next);
+    }
     const shown = shownRows.current!;
     const chips = new Map(await Promise.all(DOCUMENT_KINDS.map(async (kind) => {
       const name = uploadedFile(memory.current, kind);
@@ -766,7 +824,7 @@ export function useAutofill({ connection, firmId, resumeId, fileName = null, pic
         const reason = rejected?.includes(id) ? (row.field.kind === "file" ? FILE_NOT_SHOWN : PAGE_RESET) : flagged?.includes(id) ? FORM_FLAGGED
           : rejected === null || flagged === null ? UNVERIFIED : null;
         if (!reason) continue;
-        memory.current.handedBack.set(memoKeyOf(row), reason);
+        handBack(memory.current, row, reason);
         late += 1;
       }
     }
@@ -804,13 +862,14 @@ export function useAutofill({ connection, firmId, resumeId, fileName = null, pic
       const isLocation = write.type === "choice" && isLocationChoice(field);
       const fill = write.type === "choice"
         ? fillChoice(tabId, field.frameId, { ...request, search: isLocation ? locationSearch(write.value) : write.value.split(",")[0]!.trim(),
-            ...(isLocation ? { location: true } : {}),
+            ...(isLocation ? { location: true } : {}), ...(write.items ? { items: write.items } : {}),
+            ...(connection.generation ? { context: { generation: connection.generation, applicationId, userId: connection.userId } } : {}),
             ...(/^(?:school|discipline)(?:\s*[*✱])?$/i.test(field.label.trim()) ? {
               searchHint: write.value.split(/[^\p{L}\p{N}]+/u).filter(word => word.length > 2 && !/^(?:university|college|the|and|institute)$/i.test(word))
                 .sort((a, b) => b.length - a.length)[0],
             } : {}) }, write.value, write.also, shouldStop)
         : fillField(tabId, field.frameId, { ...request, write, runId: String(runCount.current),
-            ...(/(?:^|\.)adp\.com$/i.test(hostOf(field.pageUrl)) ? { context: { applicationId, userId: connection.userId } } : {}) });
+            ...(connection.generation || /(?:^|\.)adp\.com$/i.test(hostOf(field.pageUrl)) ? { context: { applicationId, userId: connection.userId, generation: connection.generation } } : {}) });
       const result = scanId === undefined ? STALE : await fill.catch(() => STALE);
       if (result.status === "stale") {
         stopped = true;
@@ -832,7 +891,7 @@ export function useAutofill({ connection, firmId, resumeId, fileName = null, pic
         showResult(key, (item) => ({ ...item, status: "same", field: { ...item.field, current: result.current } }));
       } else {
         const reason = result.reason ?? FAILURE_REASONS[result.status] ?? FAILURE_REASONS.failed!;
-        memory.current.handedBack.set(memoKeyOf(row), reason);
+        handBack(memory.current, row, reason);
         if (result.status === "no-match" && write.type === "choice") memory.current.unmatched.add(memoKeyOf(row));
         track({ key, label, status: "failed", reason });
         showResult(key, (item) => ({ ...item, status: "manual", reason, write: undefined }));
@@ -855,7 +914,7 @@ export function useAutofill({ connection, firmId, resumeId, fileName = null, pic
     }
     if (isFileCleared) setAttachedFile(uploadedResume(memory.current));
     return { filled, failed, late, stopped };
-  }, [applicationId, connection.userId, lateFailures, resumeSource, shouldStop, showResult, tabId, track]);
+  }, [applicationId, connection.userId, connection.generation, lateFailures, resumeSource, shouldStop, showResult, tabId, track]);
 
   /** Waits for the form to go still once the résumé is on it: a site that reads the file fills fields of its own, and
    * the answers go on after that, never under it (07 Q50). */
@@ -880,7 +939,7 @@ export function useAutofill({ connection, firmId, resumeId, fileName = null, pic
     busy.current = true;
     // Until the run ends here: a panel that leaves the page meanwhile goes on with it once it's back (`resumeRun`).
     memory.current.resumeRun = true;
-    saveMemory({ tabId, applicationId, userId }, memory.current, loadOf.current);
+    saveMemory({ tabId, applicationId, userId, generation }, memory.current, loadOf.current);
     setOutcome(null);
     setUndoNote("");
     setRun({ total: first.length, items: [] });
@@ -912,7 +971,7 @@ export function useAutofill({ connection, firmId, resumeId, fileName = null, pic
       // An upload the page swapped out is the BDE's to change; it doesn't stop the answers (07 Q24, Q50).
       if (stopped) {
         for (const row of files.filter((file) => !filled.includes(file))) {
-          memory.current.handedBack.set(memoKeyOf(row), UPLOAD_GONE);
+          handBack(memory.current, row, UPLOAD_GONE);
           track({ key: row.key, label: fieldLabel(row.field), status: "failed", reason: UPLOAD_GONE });
           total.handedBack += 1;
         }
@@ -955,11 +1014,11 @@ export function useAutofill({ connection, firmId, resumeId, fileName = null, pic
       memory.current.resumeRun = false;
       setResumeQueued(false);
     }
-    saveMemory({ tabId, applicationId, userId }, memory.current, loadOf.current);
+    saveMemory({ tabId, applicationId, userId, generation }, memory.current, loadOf.current);
     setFilling(false);
     setRun(null);
     setOutcome(total);
-  }, [applicationId, fillPass, needsConfirmation, scan, settle, shouldStop, tabId, track, userId]);
+  }, [applicationId, fillPass, needsConfirmation, scan, settle, shouldStop, tabId, track, userId, generation]);
 
   /** Takes back BenchQ's fills from another résumé that the picked one doesn't answer, as Undo would, so the form holds
    * nothing of the old résumé; a field the BDE has changed since stays as it is. */
@@ -970,7 +1029,7 @@ export function useAutofill({ connection, firmId, resumeId, fileName = null, pic
       if (shouldStop()) break;
       const scanId = frames.current.scanIds.get(row.field.frameId);
       const target = { scanId: scanId ?? 0, fieldId: row.field.id };
-      const isBack = scanId !== undefined && await takeBackField(tabId, row.field.frameId, target).catch(() => false);
+      const isBack = scanId !== undefined && await takeBackField(tabId, row.field.frameId, target, writeContext).catch(() => false);
       if (!isBack) continue;
       const key = memoKeyOf(row);
       memory.current.filledFrom.delete(key);
@@ -984,7 +1043,7 @@ export function useAutofill({ connection, firmId, resumeId, fileName = null, pic
     busy.current = false;
     // What changed is BenchQ's doing, so none of it counts as the BDE's edit.
     await scan(new Set());
-  }, [scan, shouldStop, tabId]);
+  }, [scan, shouldStop, tabId, writeContext]);
 
   /** Takes the files BenchQ attached for another résumé off the page, through the page's own remove control, so the
    * picked résumé's file replaces them instead of being ignored beside them (Greenhouse shows a taken file as a chip and
@@ -1084,7 +1143,7 @@ export function useAutofill({ connection, firmId, resumeId, fileName = null, pic
     for (const [kind, type] of [["education", "education-school"], ["work", "current-company"]] as const) {
       const wanted = Math.min((bank.current?.history ?? NO_HISTORY)[kind].length, MAX_ENTRIES);
       let blocks = blocksOf(type);
-      while (blocks > 0 && blocks < wanted && !shouldStop() && await addEntryIn(tabId, kind, shouldStop).catch(() => false)) {
+      while (blocks > 0 && blocks < wanted && !shouldStop() && await addEntryIn(tabId, kind, shouldStop, writeContext).catch(() => false)) {
         await new Promise((resolve) => setTimeout(resolve, ENTRY_MS));
         if (resume.current !== picked) return;
         await scan(undefined, true);
@@ -1095,7 +1154,7 @@ export function useAutofill({ connection, firmId, resumeId, fileName = null, pic
       }
     }
     if (added && resume.current === picked) await fillRows((shownRows.current ?? []).filter(isFillable), PASSES);
-  }, [fillRows, scan, shouldStop, tabId]);
+  }, [fillRows, scan, shouldStop, tabId, writeContext]);
 
   const replaceExisting = useCallback(async (kind: DocumentKind, file: ResumeFile | null | undefined): Promise<FillableRow | null | undefined> => {
     if (!file || shouldStop()) return;
@@ -1134,6 +1193,45 @@ export function useAutofill({ connection, firmId, resumeId, fileName = null, pic
     return null;
   }, [removeCurrentAttachment, scan, shouldStop]);
 
+  const routeRuns = useRef(new Set<string>());
+  /** The AI step of an Autofill run (plan v4), for what the rules left empty: a question that asks for a saved answer in
+   * other words gets it, filled as BenchQ's other answers are, and Undo takes it back. Nothing is asked while the
+   * backend's switch is off, and the same questions on the same page are asked once. */
+  const assist = useCallback(async () => {
+    if (!bank.current?.features?.routing || !firmId || !resumeId || shouldStop()) return;
+    const routed = routedQuestions(shownRows.current ?? []);
+    const fields = routed.map(routeFieldOf);
+    const signature = JSON.stringify([firmId, candidateId, resumeId, tabId, loadOf.current, fields]);
+    if (fields.length === 0 || routeRuns.current.has(signature)) return;
+    routeRuns.current.add(signature);
+    setStep(STEP_AI);
+    let response: Awaited<ReturnType<typeof routeQuestions>>;
+    try {
+      response = await routeQuestions(firmId, candidateId, resumeId, fields);
+    } catch {
+      // Asked again on the next Autofill press.
+      routeRuns.current.delete(signature);
+      return;
+    } finally {
+      setStep(null);
+    }
+    if (shouldStop() || resume.current !== resumeSource || response.mode !== "on") return;
+    const ready = response.matches.flatMap(({ index, key }) => {
+      const entry = bank.current?.entries.find((item) => item.key === key);
+      const asked = routed[index];
+      const fill = asked && entry ? aiFill(shownRows.current ?? [], asked, entry) : null;
+      return fill && isFillable(fill) ? [fill] : [];
+    });
+    await fillRows(ready, 1);
+  }, [candidateId, fillRows, firmId, resumeId, resumeSource, shouldStop, tabId]);
+
+  const draft = async (question: string) => {
+    if (!firmId || !resumeId || shouldStop() || !bank.current?.features?.drafts) return null;
+    const page = loadOf.current;
+    const response = await draftQuestion(firmId, candidateId, resumeId, question, job?.title ?? "", job?.company ?? "");
+    return !shouldStop() && resume.current === resumeSource && page === loadOf.current ? response.draft : null;
+  };
+
   const autofill = useCallback(async (only?: "cover-letter", replace?: DocumentKind) => {
     if (busy.current || needsConfirmation || shouldStop()) return;
     try {
@@ -1166,11 +1264,12 @@ export function useAutofill({ connection, firmId, resumeId, fileName = null, pic
       const ready = (shownRows.current ?? []).filter(isFillable);
       await fillRows(replacement ? [replacement, ...ready.filter(({ key }) => key !== replacement.key)] : ready, PASSES);
       await addEntries();
+      await assist();
     } finally {
       setStep(null);
       drainMissedLook();
     }
-  }, [addEntries, drainMissedLook, fillRows, needsConfirmation, removeOldFiles, replaceExisting, shouldStop, takeBackStale]);
+  }, [addEntries, assist, drainMissedLook, fillRows, needsConfirmation, removeOldFiles, replaceExisting, shouldStop, takeBackStale]);
 
   /** The page moved on: a new page or step of the form, or fields that came or went. A fresh look first. When most of
    * the fields are new, it's the form's next step rather than a question an answer brought out; once the BDE has run
@@ -1215,6 +1314,15 @@ export function useAutofill({ connection, firmId, resumeId, fileName = null, pic
   }, [followPage]);
 
   /** Writes the saved answers over values the form held before BenchQ looked, for the rows the BDE chose. */
+  /** Retry (plan v4, PR 1): a field BenchQ couldn't fill is fillable again, and the next Autofill tries it. */
+  const retry = useCallback(async (row: ReviewRow) => {
+    const key = memoKeyOf(row);
+    memory.current.handedBack.delete(key);
+    memory.current.handedOptions.delete(key);
+    memory.current.unmatched.delete(key);
+    await scan();
+  }, [scan]);
+
   const replace = useCallback(async (chosen: ReviewRow[]) => {
     await fillRows(chosen.filter((row): row is FillableRow => row.status === "kept" && Boolean(row.write)), 1);
     drainMissedLook();
@@ -1279,7 +1387,7 @@ export function useAutofill({ connection, firmId, resumeId, fileName = null, pic
     setStep("Restoring form values…");
     setOutcome(null);
     try {
-      const { restored, kept, skipped } = await undoFills(tabId);
+      const { restored, kept, skipped } = await undoFills(tabId, writeContext);
       const notes = [`Restored ${plural(restored, "field")}.`];
       if (kept > 0) notes.push(`Kept ${plural(kept, "field")} you changed.`);
       if (skipped > 0) notes.push(`${plural(skipped, "field")} couldn't be restored. Check the form on the page.`);
@@ -1301,7 +1409,7 @@ export function useAutofill({ connection, firmId, resumeId, fileName = null, pic
     setStep(null);
     await scan(new Set());
     drainMissedLook();
-  }, [drainMissedLook, scan, shouldStop, tabId]);
+  }, [drainMissedLook, scan, shouldStop, tabId, writeContext]);
 
   /** Keeps an answer the BDE typed on the picked résumé, for next time (07 Q58): for all of the candidate's jobs, or the
    * picked résumé only. The answers load again, so the next form that asks it is filled. A résumé picked while it saved
@@ -1343,7 +1451,7 @@ export function useAutofill({ connection, firmId, resumeId, fileName = null, pic
       const read = await Promise.race([watchForm(), new Promise<false>(resolve => { timer = window.setTimeout(() => resolve(false), LAST_LOOK_MS); })]);
       const complete = read && frames.current.scanIds.has(TOP_FRAME) && !heldLook.current && !shouldStop()
         && !cannotVerifyForm(frames.current, (shownRows.current ?? []).some(({ field }) => !field.isGone))
-        && !(shownRows.current ?? []).some(needsRequiredAnswer);
+        && !(shownRows.current ?? []).some(row => row.needsOwnershipCheck || (row.isCleared && row.status === "ready") || needsRequiredAnswer(row));
       return { form: appliedForm(formOf(applicationId)), complete };
     } finally {
       window.clearTimeout(timer);
@@ -1356,8 +1464,18 @@ export function useAutofill({ connection, firmId, resumeId, fileName = null, pic
 
 
   return {
+    confirmOwnership(row: ReviewRow) {
+      if (!row.needsOwnershipCheck || !shownRows.current?.includes(row) || shouldStop()) return;
+      const key = JSON.stringify([generation, loadOf.current, resume.current, memoKeyOf(row), row.field.label]);
+      checkedValues.current.set(key, row.field.current);
+      showRows(shownRows.current.map(item => item === row ? { ...item, needsOwnershipCheck: false } : item));
+    },
+    draft: draftsEnabled ? draft : undefined,
     rows, scanning, error, needsAccess: access, isAccessDenied, isAsking, allowAccess, bankEmpty, unreadableFrames, filling, run, outcome, undoable, undoNote, check, host, answeredFrom, reviewedFor, attachment, attachmentSource, attachedFile, attachedShown, fileProblem, refusedAccept, step, isFollowingSteps,
-    needsConfirmation, confirmKey, fillCount: targets.length, staleCount: (rows ?? []).filter((row) => row.isStale).length, rescan: scan, autofill, replace, fillWith, listOptions, choose, undo, goToField, finalForm,
+    needsConfirmation, confirmKey, fillCount: targets.length, staleCount: (rows ?? []).filter((row) => row.isStale).length, rescan: scan, autofill, retry, replace, fillWith, listOptions, choose, undo, goToField, finalForm,
     saveAnswer, holdsFile, resumeQueued, removeCoverLetter, unreadableApplicationFrames, isReplacingResume: step === STEP_REMOVING,
+    // The job's board sent it back closed, or the page says it's over and holds no form: the panel says so, then closes
+    // the tab (AutofillPanel).
+    isExpired: Boolean(signals?.isClosedRedirect) || (Boolean(signals?.hasExpiredNotice) && rows?.length === 0),
   };
 }

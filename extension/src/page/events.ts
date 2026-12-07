@@ -66,6 +66,11 @@ export function focusArrives(doc: Document, ms: number, run?: string): Promise<b
 }
 
 export function setText(control: HTMLInputElement | HTMLTextAreaElement, value: string) {
+  if (control.matches('[contenteditable="true"], [contenteditable="plaintext-only"]')) {
+    control.textContent = value;
+    fireEvents(control);
+    return;
+  }
   if (value && typesOnlyWithFocus(control) && control.ownerDocument.hasFocus() && typeOnAdp(control, value)) return;
   setNativeValue(control, value);
   fireEvents(control);

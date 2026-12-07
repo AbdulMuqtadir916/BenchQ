@@ -20,7 +20,7 @@ export function AnswerView({ answerKey, answer }: { answerKey: string | null; an
     const records = answer.filter((item): item is Record<string, unknown> => typeof item === "object" && item !== null);
     const shown = isAll ? records : records.slice(0, SHOWN_RECORDS);
     return (
-      <div className="mt-1 space-y-1.5">
+      <div className="space-y-1.5">
         <ul className="space-y-1.5">
           {shown.map((record, index) => {
             const [first, second] = recordLines(answerKey, record);
@@ -42,14 +42,14 @@ export function AnswerView({ answerKey, answer }: { answerKey: string | null; an
     if (items.length === 0) return <p className="text-body text-[var(--color-text-3)]">Not answered</p>;
     const shown = isAll ? items : items.slice(0, SHOWN_ITEMS);
     return (
-      <div className="mt-1 flex flex-wrap items-center gap-1.5">
+      <div className="flex flex-wrap items-center gap-1.5">
         {shown.map((item, index) => <Tag key={`${item}-${index}`}>{item}</Tag>)}
         <More count={items.length} limit={SHOWN_ITEMS} isAll={isAll} onToggle={() => setIsAll(!isAll)} />
       </div>
     );
   }
 
-  return <p className="text-body-strong text-[var(--color-text)] break-words whitespace-pre-line">{displayAnswer(answerKey, answer)}</p>;
+  return <p className="text-body text-[var(--color-text)] break-words whitespace-pre-line">{displayAnswer(answerKey, answer)}</p>;
 }
 
 function More({ count, limit, isAll, onToggle }: { count: number; limit: number; isAll: boolean; onToggle: () => void }) {

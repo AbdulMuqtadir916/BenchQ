@@ -1,5 +1,7 @@
 import { useState, type KeyboardEvent, type ReactNode } from "react";
 import { MOTION } from "../ui";
+import { DraftAnswer } from "./DraftAnswer";
+import { canDraft } from "./ai-step";
 import ChoicePicker from "./ChoicePicker";
 import { isChoosable, ownOptions } from "./choices";
 import { fieldLabel, filledValue } from "./form-memory";
@@ -8,6 +10,7 @@ import { Tick } from "./marks";
 import type { BankEntry, ReviewRow } from "./types";
 
 type ReviewListProps = {
+  onDraft?: (kind: string) => Promise<string | null>;
   rows: ReviewRow[];
   isFilling: boolean;
   onGoTo: (row: ReviewRow) => void;
@@ -16,18 +19,22 @@ type ReviewListProps = {
   /** A dropdown's options, for a row Autofill found no clear option in, and the one the BDE picks from them. */
   onListOptions?: (row: ReviewRow) => Promise<string[] | null>;
   onChoose?: (row: ReviewRow, label: string) => void;
+  /** A field BenchQ couldn't fill becomes fillable again (plan v4, PR 1). */
+  onRetry?: (row: ReviewRow) => void;
   /** Fills a field with one of the saved answers suggested for it. */
   onSuggest?: (row: ReviewRow, entry: BankEntry) => void;
   /** Keeps an answer the BDE typed for next time, for every job of the candidate or this one only (07 Q58). */
   onSave?: (row: ReviewRow, isOnlyThisResume: boolean) => Promise<boolean>;
 };
 
-type RowActions = Pick<ReviewListProps, "isFilling" | "onGoTo" | "onListOptions" | "onChoose" | "onSuggest" | "onSave">;
+type RowActions = Pick<ReviewListProps, "onDraft" | "isFilling" | "onGoTo" | "onListOptions" | "onChoose" | "onSuggest" | "onSave" | "onRetry">;
 
 /** One line per field: its tick, its label, and what it holds. The row hangs into the margin, so ticks line up with the
  * heading above. */
 const ROW = `-mx-1.5 flex cursor-pointer items-start gap-2 rounded-[var(--radius-sm)] px-1.5 py-1 transition-[background] ${MOTION} aria-disabled:cursor-default aria-[disabled=false]:hover:bg-[var(--color-surface-2)]`;
 const NOTE = "text-caption text-[var(--color-text-3)] wrap-anywhere";
+/** Says a row holds a form default (plan v4, PR 10), not a saved answer. */
+const DEFAULT_TAG = "shrink-0 font-mono text-caption text-[var(--color-text-3)]";
 /** The saved answers that might fit a question nothing matched: a box of their own, set apart from the field's row. */
 const SUGGESTIONS = "ml-[calc(var(--icon-md)+var(--spacing)*2)] mt-1 grid gap-2 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface-2)] p-2.5";
 const SUGGESTIONS_TITLE = "flex items-center gap-1.5 text-sm font-[550] text-[var(--color-text)] [&_svg]:size-[var(--icon-sm)] [&_svg]:flex-none [&_svg]:text-[var(--color-text-3)]";
@@ -117,6 +124,8 @@ function Row({ row, ...actions }: RowActions & { row: ReviewRow }) {
       <span className="grid min-w-0 flex-1">
         <span className="flex min-w-0 items-start justify-between gap-2">
           <span data-slot="review-label" className="min-w-0 text-sm leading-snug text-[var(--color-text)] wrap-anywhere">{fieldLabel(row.field)}</span>
+          {row.isDefault && <span data-slot="review-default" className={DEFAULT_TAG} title="A form default: a consent, a signature or the date">Default</span>}
+          {row.isCleared && <span data-slot="review-cleared" className={DEFAULT_TAG} title="Another candidate's answer, cleared from this form">Cleared</span>}
         </span>
         {value && <span data-slot="review-value" className="sr-only">{value}</span>}
         {!filled && note && <span data-slot="review-reason" className="sr-only">{note}</span>}
@@ -129,7 +138,13 @@ function Row({ row, ...actions }: RowActions & { row: ReviewRow }) {
     {/* A question with its own answers (Yes or No, a list) is answered from them: saved answers to other questions
         would only crowd them out. */}
     {row.suggestions && !filled && actions.onSuggest && !(isChoosable(row) && ownOptions(row.field)) && <Suggestions row={row} suggestions={row.suggestions} isFilling={actions.isFilling} onSuggest={actions.onSuggest} />}
+    {actions.onDraft && canDraft(row) &&
+      <DraftAnswer row={row} generate={actions.onDraft} isFilling={Boolean(actions.isFilling)} actionClassName={TEXT_ACTION} noteClassName={NOTE} />}
     {row.saveOffer && actions.onSave && <SaveAnswer row={row} isFilling={actions.isFilling} onSave={actions.onSave} />}
+    {row.canRetry && !filled && actions.onRetry && <div className="pl-[calc(var(--icon-md)+var(--spacing)*2)]">
+      <button type="button" data-slot="review-retry" className={TEXT_ACTION} disabled={actions.isFilling}
+        aria-label={`Try ${fieldLabel(row.field)} again`} onClick={() => actions.onRetry?.(row)}>Retry</button>
+    </div>}
   </li>;
 }
 
@@ -214,8 +229,8 @@ function KeptGroup({ rows, isFilling, onGoTo, onReplace }: RowActions & { rows: 
 /** The form's fields and what each holds, as Simplify lists them once it has filled a form: what the form already held
  * that differs from the saved answers and answers to keep first, then the required fields and the optional ones, each in
  * the form's order, ticked once filled, then any upload the Resume and Cover letter sections don't stand for. Labels and values come from the employer's page and render as plain text. */
-export default function ReviewList({ rows, isFilling, onGoTo, onReplace, onListOptions, onChoose, onSuggest, onSave }: ReviewListProps) {
-  const actions = { isFilling, onGoTo, onListOptions, onChoose, onSuggest, onSave };
+export default function ReviewList({ rows, isFilling, onGoTo, onReplace, onListOptions, onChoose, onSuggest, onSave, onDraft, onRetry }: ReviewListProps) {
+  const actions = { onDraft, isFilling, onGoTo, onListOptions, onChoose, onSuggest, onSave, onRetry };
   // Answers the BDE typed and can keep come first, in sight, until they're saved (07 Q58).
   // A saved one stays there, saying so, rather than folding away the moment it's kept.
   const isOffered = isOfferedIn(Boolean(onSave));

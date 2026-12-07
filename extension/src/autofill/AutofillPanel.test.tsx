@@ -148,6 +148,7 @@ let fake: FakeChrome;
 let element: ReactElement<{ connection: Connection }>;
 
 type State = {
+  isExpired?: boolean;
   fillCount?: number;
   filling?: boolean;
   undoable?: number;
@@ -234,6 +235,7 @@ function show(
       isApplied={false}
       applicationStatus="ready"
       onDisconnect={vi.fn()}
+      onCloseTab={vi.fn()}
       onSessionExpired={vi.fn()}
       onAccessLost={vi.fn()}
       {...panel}
@@ -2870,6 +2872,7 @@ describe("confirming Mark applied", () => {
             isApplied={false}
             onApply={onApply}
             onDisconnect={vi.fn()}
+            onCloseTab={vi.fn()}
             onSessionExpired={vi.fn()}
             onAccessLost={vi.fn()}
           />,
@@ -3277,6 +3280,48 @@ describe("what the panel shows first", () => {
     ).not.toBeNull();
   });
 
+  it("closes the job's tab from the job card's Disconnect (2026-12-08)", () => {
+    const onCloseTab = vi.fn();
+    const onDisconnect = vi.fn();
+    show({ fillCount: 2, rows: [row("Email", true)] }, { onApply: vi.fn() });
+    element = cloneElement(element, { onCloseTab, onDisconnect } as never);
+    act(() => {
+      root!.render(element);
+    });
+    act(() => {
+      host
+        .querySelector<HTMLButtonElement>("[aria-label='Disconnect this tab from the job']")!
+        .click();
+    });
+    expect(onCloseTab).toHaveBeenCalledTimes(1);
+    expect(onDisconnect).not.toHaveBeenCalled();
+  });
+
+  it("says an expired job is over, then closes its tab two seconds later (2026-12-08)", () => {
+    vi.useFakeTimers();
+    try {
+      const onCloseTab = vi.fn();
+      show({ isExpired: true, rows: [] }, { onApply: vi.fn() });
+      element = cloneElement(element, { onCloseTab } as never);
+      act(() => {
+        root!.render(element);
+      });
+      expect(
+        body().querySelector("[data-slot='job-expired']")!.textContent,
+      ).toContain("This job has expired.");
+      act(() => {
+        vi.advanceTimersByTime(1999);
+      });
+      expect(onCloseTab).not.toHaveBeenCalled();
+      act(() => {
+        vi.advanceTimersByTime(1);
+      });
+      expect(onCloseTab).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("asks to disconnect when the tab moved on to another job on the job's site, and shows nothing else until answered", async () => {
     const onDisconnect = vi.fn();
     show(
@@ -3296,7 +3341,10 @@ describe("what the panel shows first", () => {
       ),
     ).toBeNull();
     expect(named("Mark applied")).toBeUndefined();
-    await click("Disconnect");
+    // The notice's own Disconnect: the job card's closes the tab instead (2026-12-08).
+    act(() => {
+      body().querySelector<HTMLButtonElement>("[data-slot='moved-away'] button")!.click();
+    });
     expect(onDisconnect).toHaveBeenCalled();
     await click("Keep it connected");
     expect(body().querySelector("[data-slot='moved-away']")).toBeNull();

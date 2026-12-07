@@ -1,3 +1,4 @@
+import type { SkillFact } from "./autofill/skills";
 import { sameCompany } from "./autofill/job-check";
 import type { AppliedForm, PageJob, ResumeFileSource } from "./autofill/types";
 
@@ -124,10 +125,21 @@ const candidatePath = (firmId: string, candidateId: string) =>
 export const getResumeListing = (firmId: string, candidateId: string) =>
   request<ResumeListing>(`${candidatePath(firmId, candidateId)}/resumes`);
 
+export type AutofillFeatures = { routing: boolean; drafts: boolean };
+export type RouteField = { label: string; kind: string; section: "general" | "employment" | "education"; options: string[] };
+export const routeQuestions = (firm: string, candidate: string, resume: string, fields: RouteField[]) =>
+  request<{ mode: string; matches: { index: number; key: string }[] }>(
+    `${candidatePath(firm, candidate)}/resumes/${encodeURIComponent(resume)}/autofill/route`,
+    { method: "POST", body: JSON.stringify({ fields }) });
+export const draftQuestion = (firm: string, candidate: string, resume: string, question: string, title: string, company: string) =>
+  request<{ draft: string | null }>(`${candidatePath(firm, candidate)}/resumes/${encodeURIComponent(resume)}/autofill/draft`,
+    { method: "POST", body: JSON.stringify({ question, title, company }) });
+
 /** A version's autofill, held in memory while a tab is reviewed and never stored. Null from a backend that doesn't send
  * one yet: it ignores `?autofill=true` and answers with the content alone. */
-export async function getResumeAnswers(firmId: string, candidateId: string, resumeId: string): Promise<unknown[] | null> {
-  const version = await request<{ autofill?: unknown }>(`${candidatePath(firmId, candidateId)}/resumes/${encodeURIComponent(resumeId)}?autofill=true`);
+export async function getResumeAnswers(firmId: string, candidateId: string, resumeId: string, onSkills?: (facts: SkillFact[], features?: AutofillFeatures) => void): Promise<unknown[] | null> {
+  const version = await request<{ autofill?: unknown; skill_index?: SkillFact[]; autofill_features?: AutofillFeatures }>(`${candidatePath(firmId, candidateId)}/resumes/${encodeURIComponent(resumeId)}?autofill=true`);
+  if (Array.isArray(version?.skill_index)) onSkills?.(version.skill_index, version.autofill_features);
   return Array.isArray(version?.autofill) ? version.autofill : null;
 }
 
@@ -312,10 +324,19 @@ const saveApplication = async (candidateId: string, job: PageJob, known?: Benchq
   return { ...logoFrom(added), job_created: added.job_created, application_created: added.application_created };
 };
 
-export const markApplied = (application: Application, form: AppliedForm, resumeId: string | null = null) => request<Application>(`/api/applications/${encodeURIComponent(application.id)}/candidate-status`, {
-  method: "PATCH",
-  body: JSON.stringify({
-    status: "applied", expected_revision: application.status_revision ?? 0, command_id: crypto.randomUUID(), form_data: form,
+export async function markApplied(application: Application, form: AppliedForm, resumeId: string | null = null) {
+  const command = {
+    status: "applied", expected_revision: application.status_revision ?? 0, command_id: crypto.randomUUID(),
     ...(resumeId ? { resume_id: resumeId } : {}),
-  }),
-});
+  };
+  const move = (fields: AppliedForm) => request<Application>(`/api/applications/${encodeURIComponent(application.id)}/candidate-status`, {
+    method: "PATCH", body: JSON.stringify({ ...command, form_data: fields }),
+  });
+  try {
+    return await move(form);
+  } catch (error) {
+    if (!(error instanceof Error) || (error as Error & { status?: number }).status !== 400
+      || error.message !== "Invalid form data." || !form.fields.some(field => Object.keys(field).length > 4)) throw error;
+    return move({ fields: form.fields.map(({ label, value, required, source }) => ({ label, value, required, source })) });
+  }
+}

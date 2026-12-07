@@ -5,10 +5,10 @@ import type { SaveOffer } from "./save-answer";
 
 /** `key`: what a résumé's fixed question asks (docs/02 §8.1), so it finds a form's field by that, not by its wording
  * (`answer-keys.ts`). A saved question has none. */
-export type BankEntry = { id: string; question: string; answer: string; category: string; key?: string };
+export type BankEntry = { id: string; question: string; answer: string; category: string; items?: string[]; key?: string; mayBeRoundedDown?: boolean };
 
 export type FieldKind =
-  | "text" | "email" | "tel" | "url" | "number" | "date" | "textarea" | "select" | "radio" | "checkbox"
+  | "text" | "email" | "tel" | "url" | "number" | "month" | "date" | "textarea" | "select" | "radio" | "checkbox"
   | "combobox" | "password" | "file" | "custom";
 
 export type FieldOption = { id: string; label: string };
@@ -63,13 +63,19 @@ export type PageSignals = {
   heading: string;
   siteName: string;
   posting: { title: string; company: string } | null;
+  /** The page says its job is over: expired, closed or filled (`isExpiredPosting`). */
+  hasExpiredNotice?: boolean;
+  /** The job's board sent its link back to the list with an error, as Greenhouse does for a closed job (`isClosedRedirect`). */
+  isClosedRedirect?: boolean;
 };
 
 /** `loadId`: which load of the page this is, the same for every scan until it loads again. */
 export type FrameScan = { scanId: number; url: string; fields: ScannedField[]; signals: PageSignals | null; loadId?: string };
 
 /** A frame's fields as they stand, by field id. `moved`: the form has changed shape, so a scan is due. */
-export type FrameRead = { scanId: number; values: Record<string, string>; moved: boolean; required?: Record<string, boolean> };
+export type FrameRead = { scanId: number; values: Record<string, string>; moved: boolean; required?: Record<string, boolean>;
+  /** The top frame holds no field and says its job is over (`isExpiredPosting`). */
+  hasExpiredNotice?: boolean };
 
 export type FieldWrite =
   /** `also`: other ways to write the same value, tried in turn when the form refuses `value`, like a phone number's
@@ -79,7 +85,7 @@ export type FieldWrite =
   | { type: "check"; checked: boolean; optionIds?: string[] }
   /** `also`: other wordings of the answer, tried in turn when the dropdown has no option for `value`, like the status a
    * candidate's authorization answers come to. */
-  | { type: "choice"; value: string; also?: string[] }
+  | { type: "choice"; value: string; items?: string[]; also?: string[] }
   /** The picked résumé's own file, for the form's résumé upload (07 Q49–Q52). `data` is the file in base64, as a
    * message to the page carries it. */
   | { type: "file" } & ResumeFile;
@@ -93,13 +99,13 @@ export type ResumeFile = { name: string; mimeType: string; data: string; source?
 export type ResumeFileSource = "uploaded" | "generated" | "picked";
 
 /** `runId`: the Autofill run the fill belongs to, which scopes a wait for ADP's form that ran out. */
-export type WriteContext = { applicationId: string; userId: string };
+export type WriteContext = { generation?: string; applicationId: string; userId: string };
 export type FillRequest = { scanId: number; fieldId: string; write: FieldWrite; current: string; runId?: string; context?: WriteContext };
 export type FillResult = { status: "filled" | "failed" | "stale" | "changed" | "no-match"; current: string; reason?: string };
 export type UndoResult = { restored: number; kept: number; skipped: number };
 
 /** A custom dropdown's options exist only once it's open, so its answer is matched at fill time. */
-export type ChoiceRequest = { scanId: number; fieldId: string; current: string; search: string; searchHint?: string; location?: boolean };
+export type ChoiceRequest = { scanId: number; fieldId: string; current: string; search: string; searchHint?: string; items?: string[]; location?: boolean; context?: WriteContext };
 export type PickRequest = ChoiceRequest & { optionId: string };
 /** `multiple`: the dropdown keeps several choices, like a "mark all that apply" list. */
 export type ChoiceList = { status: "open"; options: FieldOption[]; multiple?: boolean } | { status: "empty" | "stale" | "changed" };
@@ -129,7 +135,7 @@ export type PageApi = {
   readJob(): PageJob;
   readJobForSave(): Promise<PageJob>;
   /** Clicks the form's "Add another" for a kind of history entry (#132): whether one was found. */
-  addEntry(kind: "education" | "work"): boolean;
+  addEntry(kind: "education" | "work", context?: WriteContext): Promise<boolean>;
   scan(): Promise<FrameScan>;
   read(): FrameRead | null;
   fill(request: FillRequest): Promise<FillResult>;
@@ -140,11 +146,11 @@ export type PageApi = {
   rejected(scanId: number, fieldIds: string[]): string[];
   flagged(scanId: number, fieldIds: string[]): Promise<string[]>;
   focusField(target: FieldTarget): boolean;
-  takeBack(target: FieldTarget): Promise<boolean>;
+  takeBack(target: FieldTarget & { context?: WriteContext }): Promise<boolean>;
   showsFile(name: string): boolean;
   removeFile(name: string): Promise<boolean>;
   removeAttachment(target: FieldTarget & { name: string }): Promise<boolean>;
-  undo(): Promise<UndoResult>;
+  undo(context?: WriteContext): Promise<UndoResult>;
   undoCount(): number;
   /** What the panel knew of this page load, by connection, held by this script in memory only: a panel opened again on
    * the page takes it up, and it goes with the page. It holds the form's answers, so never Chrome storage. */
@@ -158,6 +164,7 @@ export type JobSummary = { title: string | null; company: string | null; url: st
 
 /** A tab connected to a saved application: ids and the job's summary, never the candidate's answers. */
 export type Connection = {
+  generation?: string; // Absent on connections saved before the generation check.
   tabId: number;
   applicationId: string;
   candidateId: string;
@@ -166,9 +173,12 @@ export type Connection = {
   /** The jobs the BDE confirmed with "It's the right job", each as its site and the job the page showed
    * (`confirmationKey`). */
   confirmedHosts: string[];
+  /** The application this tab served before, when it was another one: the form may still hold that candidate's
+   * answers, so values BenchQ didn't write for this one are checked by the BDE (plan v4, PR 1). Ids only. */
+  previous?: { applicationId: string; candidateId: string };
 };
 
-export type NewConnection = Omit<Connection, "tabId" | "confirmedHosts">;
+export type NewConnection = Omit<Connection, "tabId" | "confirmedHosts" | "generation" | "previous">;
 
 export type PanelMessage =
   | { type: "open-job"; connection: NewConnection }
@@ -208,6 +218,14 @@ export type ReviewRow = {
   /** BenchQ filled it from another résumé than the picked one, and it's unchanged since: Autofill replaces it or takes it
    * back. While a switch of résumé refills the form, the progress doesn't count it, so the count starts afresh. */
   isOldFill?: boolean;
+  needsOwnershipCheck?: boolean;
+  /** Another candidate's value on a switched tab, cleared since this candidate has no answer for it (2026-12-07). */
+  isCleared?: boolean;
+  /** BenchQ couldn't fill it on this page load: Retry makes it fillable again (plan v4, PR 1). */
+  canRetry?: boolean;
+  /** A form default (plan v4, PR 10): a consent ticked or an opt-in left unticked, a signature or the signing date. The
+   * row says "Default". */
+  isDefault?: boolean;
   /** An answer the BDE typed while BenchQ watched, which they can keep for next time (07 Q58): what saving it would do,
    * or "saved" once it's kept. */
   saveOffer?: SaveOffer | "saved";
@@ -221,7 +239,9 @@ export type RunItem = { key: string; label: string; status: "filling" | "filled"
 export type AutofillRun = { total: number; items: RunItem[] };
 
 /** `applications.form_data`: one field as the employer's form last held it, and who put it there. */
-export type AppliedField = { label: string; value: string; required: boolean; source: "autofill" | "bde" };
+export type AppliedField = { label: string; value: string; required: boolean; source: "autofill" | "bde";
+  origin?: "saved" | "resume" | "ai" | "draft"; changed?: boolean; key?: string;
+  reason?: "no-answer" | "no-option" | "dropdown" | "page-reset" | "never-fill" };
 export type AppliedForm = { fields: AppliedField[] };
 
 export type JobCheck = { conflict: boolean; detected: string };

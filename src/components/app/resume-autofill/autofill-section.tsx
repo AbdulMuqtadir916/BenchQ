@@ -40,26 +40,31 @@ const HINTS: Partial<Record<AutofillSection["id"], string>> = {
   custom: "Questions forms ask that BenchQ doesn't, with your answers. The extension fills them wherever a form asks the same.",
 };
 
-/** One topic of the Autofill tab, as a card: its icon, title and counts, then its questions. "Your questions" holds Add
- * a question. */
+/** One topic of the Autofill tab, as a form's section (the 2026-12-08 design): its icon, title and how many of its
+ * questions have an answer, then its fields. "Your questions" holds Add a question. */
 export function AutofillSectionCard({ section, entries, canEdit, isSaving, onSave, onEditInBuilder, openKey, onOpened, onPickQuestion, reloads = NO_RELOADS }: AutofillSectionCardProps) {
   const [isAdding, setIsAdding] = useState(false);
   const Icon = TOPIC_ICONS[section.id];
-  const missing = section.entries.filter((entry) => statusOf(entry) === "missing").length;
+  const complete = section.entries.filter((entry) => entry.answer != null).length;
   const isReview = section.id === "review";
   const isCustom = section.id === "custom";
   const titleId = `autofill-${section.id}-title`;
 
   return (
-    <section id={`autofill-${section.id}`} aria-labelledby={titleId} className={cn("scroll-mt-14 overflow-hidden rounded-[var(--radius-lg)] border bg-[var(--color-surface)] shadow-[var(--shadow-xs)]",
-      isReview ? "border-[var(--color-warning-fg)]" : "border-[var(--color-border)]")}>
-      <header className={cn("flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-[var(--color-border)] px-4 py-2.5", isReview ? "bg-[var(--color-warning-bg)]" : "bg-[var(--color-surface-2)]")}>
-        <Icon size={15} aria-hidden className={isReview ? "text-[var(--color-warning-fg)]" : "text-[var(--color-text-3)]"} />
+    <section id={`autofill-${section.id}`} data-autofill-topic={section.id} aria-labelledby={titleId}
+      className={cn("scroll-mt-4 overflow-hidden rounded-[var(--radius-lg)] border bg-[var(--color-surface)] shadow-[var(--shadow-xs)] transition-[border-color,box-shadow] duration-200 ease-out motion-reduce:transition-none",
+        isReview ? "border-[var(--color-warning-fg)]" : "border-[var(--color-border)] hover:border-[var(--color-border-strong)] hover:shadow-[var(--shadow-sm)]")}>
+      <header className={cn("flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-[var(--color-border)] px-4 py-3.5",
+        isReview ? "bg-[var(--color-warning-bg)]" : "bg-[var(--color-surface-2)]")}>
+        <Icon size={17} aria-hidden className={cn("shrink-0", isReview ? "text-[var(--color-warning-fg)]" : "text-[var(--color-primary)]")} />
         <h3 id={titleId} className="text-h3 text-[var(--color-text)]">{section.title}</h3>
-        <span className="tabular text-caption text-[var(--color-text-3)]">{section.entries.length}</span>
-        {missing > 0 ? <span className="text-caption text-[var(--color-warning-fg)]">{missing} to answer</span> : null}
+        {section.entries.length > 0 ? (
+          <p className="ml-auto whitespace-nowrap text-caption text-[var(--color-text-3)]">
+            <span className="text-mono-sm tabular">{complete}/{section.entries.length}</span> complete
+          </p>
+        ) : null}
         {isCustom && canEdit && !isAdding ? (
-          <Button size="sm" variant="secondary" className="ml-auto" onClick={() => setIsAdding(true)}>
+          <Button size="sm" variant="secondary" className={section.entries.length > 0 ? undefined : "ml-auto"} onClick={() => setIsAdding(true)}>
             <Plus size={14} aria-hidden />Add a question
           </Button>
         ) : null}
@@ -73,7 +78,7 @@ export function AutofillSectionCard({ section, entries, canEdit, isSaving, onSav
           onPickQuestion={(key) => { setIsAdding(false); onPickQuestion(key); }} />
       ) : null}
       {section.entries.length > 0 ? (
-        <ul className="divide-y divide-[var(--color-border)]">
+        <ul className="grid gap-4.5 px-4 py-5 sm:grid-cols-2">
           {section.entries.map((entry) => (
             <AutofillRow key={entry.key ?? `own:${entry.question}`} entry={entry} entries={entries} canEdit={canEdit} isSaving={isSaving} onSave={onSave} onEditInBuilder={onEditInBuilder}
               isOpened={openKey !== null && openKey === entry.key} onOpened={onOpened} reloads={reloads.get(draftRowOf(entry)) ?? 0} />

@@ -129,6 +129,15 @@ describe("reading labels", () => {
     expect(scan(consent).scan.fields).toHaveLength(2);
   });
 
+  it("keeps generated shift option names together and a nested question separate", () => {
+    const fields = scan(`<fieldset><legend>Which shifts can you work?</legend>
+      <label><input type="checkbox" name="q-01">Day</label><label><input type="checkbox" name="q-02">Night</label>
+      <fieldset><legend>Contact</legend><label><input name="q-03" type="checkbox">Send updates</label></fieldset>
+      </fieldset>`).scan.fields;
+    expect(fields).toHaveLength(2);
+    expect(fields[0]?.options.map(option => option.label)).toEqual(["Day", "Night"]);
+  });
+
   it("reads Ashby's Yes/No buttons as one question, outside any form, without the box they keep it in", () => {
     const fields = scan(`<div role="tabpanel"><div><label for="q1">Will you now or in the future require sponsorship?</label><div>
       <button aria-pressed="false" data-option="yes">Yes</button><button aria-pressed="false" data-option="no">No</button>

@@ -155,8 +155,8 @@ export const TAXONOMY = [
   },
   {
     kind: 'degree',
-    keywords: ['degree', 'qualification', 'education', 'major', 'course', 'branch', 'specialization', 'fieldofstudy'],
-    phrases: ['degree name', 'highest qualification', 'field of study', 'highest degree', 'education level'],
+    keywords: ['degree', 'qualification', 'education', 'course'],
+    phrases: ['degree name', 'highest qualification', 'highest degree', 'education level'],
     autocomplete: [],
   },
   {

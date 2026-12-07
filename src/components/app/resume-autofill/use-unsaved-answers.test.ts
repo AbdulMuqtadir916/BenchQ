@@ -1,5 +1,5 @@
-import { beforeEach, describe, expect, it } from "vitest";
-import { hasUnsavedAnswers, useUnsavedAnswers } from "./use-unsaved-answers";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { discardUnsavedAnswers, hasUnsavedAnswers, saveUnsavedAnswers, setEditorActions, useUnsavedAnswers } from "./use-unsaved-answers";
 
 /** CodeRabbit on c47b6cf: switching from the Autofill tab, or closing the studio, dropped an answer being written
  * without asking. The studio asks while any editor holds one; this pins when that is. */
@@ -24,5 +24,30 @@ describe("unsaved Autofill answers", () => {
     mark("salary", true);
     mark("location", false);
     expect(useUnsavedAnswers.getState().editors.size).toBe(1);
+  });
+});
+
+describe("the footer's Save changes and Cancel (2026-12-08)", () => {
+  beforeEach(() => useUnsavedAnswers.setState({ editors: new Map() }));
+
+  it("save each editor holding an answer one after another, and drop them all", async () => {
+    const order: string[] = [];
+    const slow = { save: vi.fn(() => new Promise<void>((resolve) => setTimeout(() => { order.push("salary"); resolve(); }, 5))), cancel: vi.fn() };
+    const quick = { save: vi.fn(async () => { order.push("city"); }), cancel: vi.fn() };
+    const idle = { save: vi.fn(), cancel: vi.fn() };
+    setEditorActions("salary", slow);
+    setEditorActions("city", quick);
+    setEditorActions("location", idle);
+    const { mark } = useUnsavedAnswers.getState();
+    mark("salary", true);
+    mark("city", true);
+    await saveUnsavedAnswers();
+    expect(order).toEqual(["salary", "city"]);
+    expect(idle.save).not.toHaveBeenCalled();
+    discardUnsavedAnswers();
+    expect(slow.cancel).toHaveBeenCalledTimes(1);
+    expect(quick.cancel).toHaveBeenCalledTimes(1);
+    expect(idle.cancel).not.toHaveBeenCalled();
+    for (const editor of ["salary", "city", "location"]) setEditorActions(editor, null);
   });
 });

@@ -38,6 +38,7 @@ declare const chrome: {
     /** The tab this extension page runs in; undefined in the side panel. */
     getCurrent(): Promise<ChromeTab | undefined>;
     update(tabId: number, options: { active: boolean }): Promise<ChromeTab>;
+    remove(tabId: number): Promise<void>;
     onActivated: ChromeEvent<(info: { tabId: number; windowId: number }) => void>;
     onUpdated: ChromeEvent<(tabId: number, change: { url?: string }) => void>;
     onRemoved: ChromeEvent<(tabId: number) => void>;

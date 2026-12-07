@@ -1,4 +1,4 @@
-import { readJob } from "./job";
+import { isClosedRedirect, isExpiredPosting, readJob } from "./job";
 import type { FieldKind, FieldOption, FrameRead, FrameScan, PageSignals, ScannedField } from "../autofill/types";
 import {
   ariaChecked, ariaLabelOf, cleanLabel, collapse, fieldClues, groupLabel, hasOptionalMark, hasRequiredMark, isAriaChoice, isChoiceVisible, isFileInput,
@@ -76,7 +76,7 @@ export type Registry = { scanId: number; entries: Map<string, Entry>; shape: Sha
 
 const IGNORED_TYPES = new Set(["hidden", "submit", "button", "reset", "image"]);
 const INPUT_KINDS: Record<string, FieldKind> = {
-  "": "text", text: "text", search: "text", email: "email", tel: "tel", url: "url", number: "number", date: "date",
+  "": "text", text: "text", search: "text", email: "email", tel: "tel", url: "url", number: "number", month: "month", date: "date",
   password: "password", file: "file", radio: "radio", checkbox: "checkbox",
 };
 const QUIET_MS = 300;
@@ -148,7 +148,7 @@ function kindOf(element: HTMLElement): FieldKind {
   const custom = element.hasAttribute("aria-autocomplete") || element.hasAttribute("aria-haspopup")
     || (element as HTMLInputElement).readOnly === true;
   if (custom) return "custom";
-  if (element.tagName === "TEXTAREA") return "textarea";
+  if (element.tagName === "TEXTAREA" || element.matches('[contenteditable="true"], [contenteditable="plaintext-only"]')) return "textarea";
   if (isSelect(element)) return element.multiple ? "custom" : "select";
   return isInput(element) ? INPUT_KINDS[element.type] ?? "custom" : "custom";
 }
@@ -357,7 +357,10 @@ function optionSet(element: HTMLInputElement): HTMLFieldSetElement | null {
   if (element.type !== "checkbox") return null;
   const set = element.closest("fieldset");
   if (!set) return null;
-  const boxes = Array.from(set.querySelectorAll<HTMLInputElement>("input[type='checkbox']"));
+  const boxes = Array.from(set.querySelectorAll<HTMLInputElement>("input[type='checkbox']")).filter(box => box.closest("fieldset") === set);
+  const legend = collapse(set.querySelector(":scope > legend")?.textContent ?? "");
+  if (boxes.length > 1 && /\b(select|check|choose) all (?:that apply|applicable)\b|\bwhich shifts\b/i.test(legend)
+    && boxes.every(box => box.form === element.form && optionLabel(box))) return set;
   const isNamedForItself = (box: HTMLInputElement) => Boolean(box.name) && collapse(box.name).toLowerCase() === optionLabel(box).toLowerCase();
   return boxes.length > 1 && boxes.every(isNamedForItself) ? set : null;
 }
@@ -406,7 +409,8 @@ function collectSlots(doc: Document): Slot[] {
     if (!sets.has(set)) sets.set(set, sets.size);
     return `set:${sets.get(set)}`;
   };
-  for (const element of queryDeep<HTMLElement>(doc, `input, textarea, select, ${ARIA_CHOICES}`)) {
+  for (const element of queryDeep<HTMLElement>(doc, `input, textarea, select, [contenteditable="true"], [contenteditable="plaintext-only"], ${ARIA_CHOICES}`)) {
+    if (element.hasAttribute("contenteditable") && (element.parentElement?.closest("[contenteditable]") || !isVisible(element))) continue;
     if (isAriaChoice(element)) {
       if (!isAriaQuestion(element)) continue;
       const grouping = ariaGroupOf(element);
@@ -466,7 +470,7 @@ function shapeOf(doc: Document): Shape {
   for (const slot of slots) {
     const group = Array.isArray(slot) ? slot : "aria" in slot ? slot.aria : [slot];
     for (const control of group) {
-      shape.push({ control, detail: `${group.length}:${control.matches("[required]") || Boolean(control.closest("[aria-required='true']"))}` });
+      shape.push({ control, detail: `${labelOf(control)}:${group.length}:${control.matches("[required]") || Boolean(control.closest("[aria-required='true']"))}` });
       if (isSelect(control)) for (const option of Array.from(control.options)) {
         shape.push({ control: option, detail: JSON.stringify([option.label, option.value, availableOption(option)]) });
       }
@@ -501,6 +505,8 @@ function pageSignals(doc: Document): PageSignals {
     heading: heading ? collapse(textOf(heading)).slice(0, 200) : "",
     siteName: meta("og:site_name"),
     posting: job.isJobPage && job.title ? { title: job.title, company: job.company } : null,
+    hasExpiredNotice: isExpiredPosting(doc),
+    isClosedRedirect: isClosedRedirect(doc.URL),
   };
 }
 

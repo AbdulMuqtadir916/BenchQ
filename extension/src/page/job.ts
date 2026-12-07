@@ -372,6 +372,38 @@ function fromPage(doc: Document, main: Element, lines: string[], ids: readonly s
   };
 }
 
+/** A notice that the posting is over: closed to applications, expired, filled or taken down. Only a short line that
+ * starts with one counts (LinkedIn's "No longer accepting applications", Greenhouse's "The job you are looking for is no
+ * longer open", Ashby's "Job not found", "Sorry, this position has been filled"), never a sentence inside a job's
+ * description. */
+const OVER_THING = String.raw`(?:job|position|posting|role|opening|vacancy|listing|requisition)`;
+const OVER = new RegExp(String.raw`^(?:(?:sorry|unfortunately|oops|we(?:'|’)re sorry|we are sorry)[,!.]?\s+)?(?:(?:the|this|that|our)\s+)?(?:`
+  + [
+    String.raw`no longer accepting applications`,
+    String.raw`applications? (?:have |has |are )?(?:now )?closed`,
+    String.raw`${OVER_THING}(?: posting| listing| ad| advert)? (?:is |has |have )?(?:expired|closed|not found)\b`,
+    String.raw`${OVER_THING}\b[^.!?]{0,40}\b(?:has been|was) (?:filled|closed|removed|taken down)\b`,
+    String.raw`${OVER_THING}\b[^.!?]{0,40}\b(?:(?:is|are|has been) )?no longer (?:available|open|active|accepting applications|posted|listed)\b`,
+    String.raw`${OVER_THING}\b[^.!?]{0,40}\b(?:was not|wasn't|is not|isn't|could not be|couldn't be|cannot be|can't be) found\b`,
+  ].join("|") + ")", "i");
+const NOTICE_LENGTH = 120;
+
+/** A job board that sent a closed job's link back to its list with an error: Greenhouse's `?error=true`
+ * (job-boards.greenhouse.io/gitlab?error=true, seen 2026-12-08). Its list has search boxes, so no notice check is needed. */
+export function isClosedRedirect(url: string): boolean {
+  try {
+    const { hostname, searchParams } = new URL(url);
+    return /(?:^|\.)greenhouse\.io$/i.test(hostname) && searchParams.get("error") === "true";
+  } catch {
+    return false;
+  }
+}
+
+/** Whether the page says its job is over (`OVER`), read with every scan of the top frame (scan.ts `pageSignals`). */
+export function isExpiredPosting(doc: Document): boolean {
+  return Boolean(doc.body) && linesOf(doc.body).some(line => line.length <= NOTICE_LENGTH && OVER.test(line.trim()));
+}
+
 /** The job on the page when the page is one job's page: it publishes one JobPosting, or it's on one job's link
  * (`isJobLink`) and has an Apply button. A careers home or a list of jobs (`isJobListLink`, or several JobPostings) is
  * no job's page, whatever one of its jobs says, and neither is any other page: their text isn't read. `url` is the

@@ -269,6 +269,12 @@ function App() {
       void sendToBackground({ type: "disconnect-tab", tabId: connectedTabId });
     if (connectedJobId !== null) forgetForm(connectedJobId);
   }, [connectedTabId, connectedJobId, connection]);
+  // The job card's Disconnect, and an expired job, close the job's tab: the page goes with it (closing it ends the
+  // connection too, background.ts), and the panel shows the candidate's jobs again (2026-12-08).
+  const closeConnectedTab = useCallback(() => {
+    disconnectTab();
+    if (connectedTabId !== null) void chrome.tabs.remove(connectedTabId).catch(() => undefined);
+  }, [connectedTabId, disconnectTab]);
   const candidateAccessLost = useCallback(() => {
     disconnectTab();
     setError(
@@ -941,7 +947,7 @@ function App() {
               <AutofillPanel
                 // One panel per tab and job: a tab connected to another job starts afresh (its own form memory, next pages
                 // off until the BDE runs Autofill for that job).
-                key={`${connection.tabId}:${connection.applicationId}`}
+                key={`${connection.tabId}:${connection.applicationId}:${connection.generation ?? ""}`}
                 connection={connection}
                 tabUrl={
                   activeBrowserTab?.id === connection.tabId
@@ -975,6 +981,7 @@ function App() {
                     : undefined
                 }
                 onDisconnect={disconnectTab}
+                onCloseTab={closeConnectedTab}
                 onSessionExpired={expireSession}
                 onAccessLost={candidateAccessLost}
               />

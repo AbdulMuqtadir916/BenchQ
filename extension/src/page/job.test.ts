@@ -1,8 +1,41 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
-import { isJobLink, isJobListLink, readJob } from "./job";
+import { isClosedRedirect, isExpiredPosting, isJobLink, isJobListLink, readJob } from "./job";
 
 const pageOf = (body: string) => new DOMParser().parseFromString(`<html><body>${body}</body></html>`, "text/html");
+
+describe("a job that's over (isExpiredPosting, 2026-12-08)", () => {
+  it.each([
+    "<main><h1>QA Engineer</h1><p>No longer accepting applications</p></main>",
+    "<div class='flash'>The job you are looking for is no longer open.</div>",
+    "<h2>This job has expired on Indeed</h2>",
+    "<p>Sorry, this position has been filled.</p>",
+    "<p>Applications have closed</p>",
+    "<main><h1>Job not found</h1><p>The job you requested was not found.</p><a href='/'>View all open positions</a></main>",
+    "<p>Job no longer available</p>",
+    "<p>This job ad has expired</p>",
+  ])("says so for %s", (html) => {
+    expect(isExpiredPosting(pageOf(html))).toBe(true);
+  });
+
+  it("takes Greenhouse's redirect of a closed job back to its board as over", () => {
+    expect(isClosedRedirect("https://job-boards.greenhouse.io/gitlab?error=true")).toBe(true);
+    expect(isClosedRedirect("https://boards.greenhouse.io/acme?error=true")).toBe(true);
+    expect(isClosedRedirect("https://job-boards.greenhouse.io/gitlab")).toBe(false);
+    expect(isClosedRedirect("https://jobs.example.test/acme?error=true")).toBe(false);
+  });
+
+  it.each([
+    "<main><h1>Recruiter</h1><ul><li>Ensure job postings are no longer active after the closing date</li></ul></main>",
+    "<p>Applications close on Friday.</p>",
+    "<p>This role is no longer remote.</p>",
+    "<p>No jobs found</p>",
+    "<p>Jobs not found? Try another search.</p>",
+    "<main><h1>QA Engineer</h1><button>Apply</button></main>",
+  ])("not for %s", (html) => {
+    expect(isExpiredPosting(pageOf(html))).toBe(false);
+  });
+});
 
 describe("telling a job's page", () => {
   it("knows a job's link from other links", () => {

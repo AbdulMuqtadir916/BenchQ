@@ -65,7 +65,6 @@ ROUTE_ACCESS: dict[str, Access] = {
     "GET /api/firms/by-slug/{slug}": S,            # a firm user's own firm only; 404 otherwise
     "GET /api/companies": S,                       # global reference data
     "GET /api/searches/countries": S,
-    "GET /api/llm/models": S,
     "GET /api/llm/efforts": S,
     "GET /api/cover-letters/templates": S,
 
@@ -92,6 +91,8 @@ ROUTE_ACCESS: dict[str, Access] = {
     "GET /api/firms/{firm_id}/candidates/{candidate_id}/resumes": F,
     "GET /api/firms/{firm_id}/candidates/{candidate_id}/resumes/{resume_id}": F,
     "GET /api/firms/{firm_id}/candidates/{candidate_id}/resumes/{resume_id}/file": F,
+    "POST /api/firms/{firm_id}/candidates/{candidate_id}/resumes/{resume_id}/autofill/route": F,
+    "POST /api/firms/{firm_id}/candidates/{candidate_id}/resumes/{resume_id}/autofill/draft": F,
     "PATCH /api/firms/{firm_id}/candidates/{candidate_id}/resumes/{resume_id}/autofill": F,
     "POST /api/firms/{firm_id}/candidates/{candidate_id}/resumes/{resume_id}/save": F,
     "POST /api/firms/{firm_id}/candidates/{candidate_id}/resumes/{resume_id}/use-as-base": F,
@@ -213,6 +214,7 @@ ROUTE_ACCESS: dict[str, Access] = {
     # The Super Admin's AI setup (docs/integration/08-ai-presets.md).
     "GET /api/admin/ai": A,
     "GET /api/admin/ai/available-models": A,
+    "GET /api/llm/models": A,                      # shows model prices: Super Admin only (2026-12-08)
     "PUT /api/admin/ai/provider": A,
     "POST /api/admin/ai/models": A,
     "DELETE /api/admin/ai/models/{model_uuid}": A,

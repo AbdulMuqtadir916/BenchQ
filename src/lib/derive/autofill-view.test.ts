@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AutofillEntry } from "@/lib/schemas/resume-autofill";
-import { autofillSections, builderSectionOf, displayAnswer, matchesSearch, recordLines, reloadRows, SELF_ID_SUGGESTIONS, sourceOf, statusOf, summarize, topicOf } from "./autofill-view";
+import { autofillSections, builderSectionOf, displayAnswer, matchesSearch, originOf, recordLines, reloadRows, SELF_ID_SUGGESTIONS, sourceOf, statusOf, summarize, topicOf } from "./autofill-view";
 
 const fixed = (key: string, answer: AutofillEntry["answer"], extra: Partial<AutofillEntry> = {}): AutofillEntry => ({
   question: `Question ${key}?`, answer, kind: "FIXED", key, type: "text", also: [], ...extra,
@@ -95,5 +95,14 @@ describe("a Reload after a refused save (Abdul's review of #140)", () => {
     expect([...twice]).toEqual([["rate", 2], ["own:Why this job?", 1]]);
     // A Reload after a refused add (no row of its own) re-bases nothing.
     expect([...reloadRows(twice, new Set())]).toEqual([...twice]);
+  });
+});
+
+describe("originOf: each field's tag (2026-12-08)", () => {
+  it("says the resume for BenchQ's answers, the BDE for theirs, and nothing while there's no answer", () => {
+    expect(originOf(fixed("address-city", "Irving"))).toBe("resume");
+    expect(originOf(fixed("pay-rate", 95, { kind: "EDITED", built: 85 }))).toBe("bde");
+    expect(originOf(custom("Why us?", "Payments."))).toBe("bde");
+    expect(originOf(fixed("github-url", null))).toBeNull();
   });
 });

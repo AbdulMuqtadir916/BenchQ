@@ -93,11 +93,17 @@ export function answersFromResume(entries: unknown): BankEntry[] {
     const text = textOf(named, answer);
     if (text === null) continue;
     asked.add(question.trim());
-    bank.push(entryOf(question.trim(), text, named));
+    const primary = entryOf(question.trim(), text, named);
+    if (Array.isArray(answer) && answer.every(item => typeof item === "string") && !PLACE_LISTS.has(named ?? "")) {
+      primary.items = answer.map(item => item.trim());
+    }
+    // The server can build this total by rounding work-history months down to whole years.
+    if (named === "years-experience" && entry.kind !== "EDITED") primary.mayBeRoundedDown = true;
+    bank.push(primary);
     for (const wording of Array.isArray(also) ? also : []) {
       if (typeof wording !== "string" || !wording.trim() || asked.has(wording.trim())) continue;
       asked.add(wording.trim());
-      bank.push(entryOf(wording.trim(), text, named, `custom:${wording.trim()}`));
+      bank.push({ ...primary, question: wording.trim(), id: `custom:${wording.trim()}` });
     }
   }
   return [...bank, ...workedOut(bank)];

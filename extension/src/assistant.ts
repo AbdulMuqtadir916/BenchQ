@@ -41,7 +41,7 @@ async function connectSource(tabId: number, source: URL, jobId: string | undefin
     // A connection made for this tab meanwhile (the BDE picked a job) wins. The check and the write are one step.
     if (connectionWrites(tabId) !== writesBefore) return;
     countConnectionWrite(tabId);
-    await chrome.storage.session.set({ [connectionKey(tabId)]: { ...connection, tabId, confirmedHosts: [] } });
+    await chrome.storage.session.set({ [connectionKey(tabId)]: { ...connection, tabId, generation: crypto.randomUUID(), confirmedHosts: [] } });
     return;
   }
 }

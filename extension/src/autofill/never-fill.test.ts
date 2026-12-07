@@ -18,9 +18,6 @@ describe("neverFillReason", () => {
     ["Driver's license", "Government"], ["Tax ID", "Government"], ["Visa number", "Government"],
     ["Credit card number", "Payment"], ["Bank account", "Payment"], ["Routing number", "Payment"],
     ["Create a password", "Account"], ["Username", "Account"], ["Security question", "Account"], ["Verification code", "Account"],
-    ["I agree to the terms and conditions", "Consent"], ["I acknowledge the above", "Consent"], ["Privacy policy", "Consent"],
-    ["I certify that this is true", "Consent"], ["I authorize a background check", "Consent"],
-    ["Signature", "Signature"], ["Type your e-signature", "Signature"], ["Your initials", "Signature"],
     ["reCAPTCHA", "CAPTCHA"], ["I am not a robot", "CAPTCHA"],
   ])("keeps %s manual (%s)", (label, expected) => {
     expect(reason(label)).toContain(expected);

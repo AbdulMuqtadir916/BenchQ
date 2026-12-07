@@ -245,8 +245,8 @@ describe("questions forms word many ways", () => {
     ["Which state or province do you currently live in?", "address-region"], ["Who is your current or previous employer?", "current-company"],
     ["What is your current or most recent job title?", "current-title"], ["Chosen Name", "preferred-name"], ["Zip / postal code", "address-postal"],
     ["What sexual orientation do you most closely identify with?", "eeo-orientation"],
-    ["I consider myself a member of the LGBTQ+ community. (optional)", "eeo-orientation"],
-    ["Do you identify as a member of the LGBT2QIA+ community?", "eeo-orientation"],
+    ["I consider myself a member of the LGBTQ+ community. (optional)", "eeo-lgbtq"],
+    ["Do you identify as a member of the LGBT2QIA+ community?", "eeo-lgbtq"],
     ["Would you like to include your LinkedIn profile, personal website or blog?", "linkedin-url"],
     ["Portfolio / Github URL", "github-url"], ["Personal Website, Github or Portfolio", "github-url"],
     ["If you have a portfolio, GitHub, or other project showcases, please share a link below.", "github-url"],
@@ -294,11 +294,11 @@ describe("where the candidate lives", () => {
 
 describe("minimumYears", () => {
   it.each([
-    ["Do you have at least 5 years of experience?", 5], ["Do you have 4+ years of experience?", 4],
-    ["Do you have a minimum of 3 years of work experience?", 3], ["Do you have over 10 years of experience?", 10],
-    ["Do you have more than 1 year of experience?", 1],
-  ])("reads %s", (label, years) => {
-    expect(minimumYears(label)).toBe(years);
+    ["Do you have at least 5 years of experience?", 5, false], ["Do you have 4+ years of experience?", 4, false],
+    ["Do you have a minimum of 3 years of work experience?", 3, false], ["Do you have over 10 years of experience?", 10, true],
+    ["Do you have more than 1 year of experience?", 1, true],
+  ] as const)("reads %s", (label, years, strict) => {
+    expect(minimumYears(label)).toEqual({ years, strict });
   });
 
   it.each(["How many years of experience do you have?", "Do you have 5 years of Java experience?", "Do you have at least 5 years of experience as a Salesforce Engineer?", "Do you have a car?"])("finds none in %s", (label) => {

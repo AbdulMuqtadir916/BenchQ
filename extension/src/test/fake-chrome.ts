@@ -42,6 +42,7 @@ export function fakeChrome() {
         if (!tabs.has(tabId)) throw new Error("No tab with that id");
         return { id: tabId, windowId: 1 };
       }),
+      remove: vi.fn(async () => undefined),
       onActivated: new FakeEvent(), onUpdated: new FakeEvent(), onRemoved: new FakeEvent(), onReplaced: new FakeEvent(),
     },
     // Every site is allowed unless a test says otherwise.

@@ -60,6 +60,14 @@ export function editChange(entry: AutofillEntry, answer: AutofillAnswer, onlyThi
   return { ...nothing(onlyThis), edit: { [key]: answer }, built: { [key]: shown }, answered: { [key]: entry.answer ?? null } };
 }
 
+/** Every given BDE answer back to BenchQ's at once (the Autofill tab footer's Reset, 2026-12-08): one change, so it saves
+ * or fails as one, each with the answer the user was shown. */
+export const resetAllChange = (entries: readonly AutofillEntry[], onlyThis: boolean): AutofillChange => ({
+  ...nothing(onlyThis),
+  reset: entries.map((entry) => entry.key ?? ""),
+  answered: Object.fromEntries(entries.map((entry) => [entry.key ?? "", entry.answer ?? null])),
+});
+
 /** Back to BenchQ's answer: the user's edit goes. Also "Use the new one" for an edit that stopped applying (07 Q15). */
 export const resetChange = (entry: AutofillEntry, onlyThis: boolean): AutofillChange =>
   ({ ...nothing(onlyThis), reset: [entry.key ?? ""], answered: { [entry.key ?? ""]: entry.answer ?? null } });

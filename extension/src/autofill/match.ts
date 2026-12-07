@@ -72,7 +72,7 @@ const LABELS: [EngineFieldType, string[]][] = [
     "country calling code", "international country code", "international dialing code", "international phone country code"]],
   // "Which city do you live in?" asks the city; "Which state do you live in?" the state, not the whole place.
   ["address-city", ["city", "city live", "city reside", "city residence", "current city", "home city", "city town"]],
-  ["address-region", ["state", "province", "state reside", "state province live", "state live", "state residence",
+  ["address-region", ["state", "province", "state reside", "state or province live", "state province live", "state live", "state residence",
     "current state", "home state", "state code", "state abbreviation", "state located", "state based"]],
   ["address-postal", ["zip", "zip code", "postal code", "zip postal code", "pin code", "pincode"]],
   ["city-state", ["city state", "location", "current location", "location city state", "located", "live", "reside", "based"]],
@@ -103,7 +103,7 @@ const LABELS: [EngineFieldType, string[]][] = [
     "lowest rate", "minimum hourly rate", "lowest hourly rate", "minimum pay rate", "walk away rate", "walkaway rate"]],
   ["start-date", ["start", "start date", "start day", "earliest start date", "available to start", "available from",
     "date available", "availability", "availability date", "joining date", "start a new role"]],
-  ["notice-period", ["notice period"]],
+  ["notice-period", ["notice period", "notice period days", "notice period in days"]],
   ["todays-date", ["todays date", "current date"]],
   ["work-authorization", ["authorized to work", "legally authorized", "eligible to work", "right to work"]],
   ["visa-sponsorship", ["sponsorship", "require sponsorship", "immigration sponsorship", "visa sponsorship",
@@ -140,7 +140,7 @@ const TURNED_AROUND = /\b(without|not|dont|doesnt|wont|cant|cannot|never|unless|
 /** The place a question names after "in": capitals are what mark one, so this reads the original label. */
 const PLACE_AFTER_IN = /\b[Ii]n (?:[Tt]he )?([A-Z][\w.'-]*(?: [A-Z][\w.'-]*)*)/g;
 const LIVES_IN_US = /^(do you|are you)( currently)? (live|reside|located|based)( and work)? in (the )?(north )?us\b/;
-const MINIMUM_YEARS = /^do you have (?:at least |over |more than |a minimum of |minimum )?(\d+) years? of (?:work |professional )?experience$/;
+const MINIMUM_YEARS = /^do you have (?:(at least|over|more than|a minimum of|minimum) )?(\d+) years? of (?:work |professional )?experience$/;
 const FORMER_EMPLOYEE = /\b[Hh]ave you\b[^?]*\b(?:worked|employed|engaged)\b[^?]*\b(?:by|for|at)\s+(?:[A-Z]|this company|our company|the company\b|us\b)|\b[Ff]ormer employee\b|\b[Dd]o you currently work (?:for|at)\s+[A-Z]/;
 /** Questions forms word many ways, so any saved wording answers all the others. Only the bank answers them: nothing here
  * is ever worked out. From the EEOC's and OFCCP's self-ID forms, and 32 employers' application forms. */
@@ -150,7 +150,9 @@ const TOPICS: [RegExp, EngineFieldType][] = [
   [/\b(race|racial|ethnicit\w+)\b/, "eeo-race"],
   [/\b(hispanic|latino|latina|latinx)\b/, "eeo-hispanic"],
   [/\bveteran\b/, "eeo-veteran"],
-  [/\b(sexual orientation|lgbt\w*)\b/, "eeo-orientation"],
+  [/\bsexual orientation\b/, "eeo-orientation"],
+  // "Do you identify as LGBTQ+?" is a Yes or No of its own, not the orientation (2026-12-07).
+  [/\blgbt\w*\b/, "eeo-lgbtq"],
   [/\btransgender\b/, "eeo-transgender"],
   [/\bessential functions?\b|\bwith or without\b/, "essential-functions"],
   [/\baccommodat\w+\b/, "accommodations"],
@@ -177,10 +179,10 @@ type Asked = Pick<ScannedField, "label" | "kind" | "autocomplete">;
 
 export const asksForSelfRating = (label: string) => SELF_RATING.test(normalize(label));
 
-/** The years a screening question asks for: "Do you have at least 5 years of experience as a Salesforce Engineer?" */
-export function minimumYears(label: string): number | null {
-  const years = MINIMUM_YEARS.exec(canonical(label))?.[1];
-  return years ? Number(years) : null;
+/** Only total experience qualifies. Keep the boundary in the employer's question. */
+export function minimumYears(label: string) {
+  const match = MINIMUM_YEARS.exec(canonical(label));
+  return match ? { years: Number(match[2]), strict: match[1] === "over" || match[1] === "more than" } : null;
 }
 
 /** The US, a US state, or North America. */
@@ -289,6 +291,17 @@ const stanceOf = (text: string) => STANCES.find(([, pattern]) => pattern.test(te
 const numbersIn = (text: string) => new Set(text.match(/\d+/g) ?? []);
 const placesIn = (label: string) => new Set([...label.matchAll(PLACE)].map(([, name]) => canonical(name!)).filter(Boolean));
 const bareCompany = (name: string) => canonical(name).replace(COMPANY_WORDS, " ").replace(/\s+/g, " ").trim();
+
+/** Whether the résumé's employers include the job's company (plan Appendix C; the review of v4, §5): the same name once
+ * case, punctuation and endings like Inc are gone is "same"; one name starting the other ("Acme" and "Acme Bank") is
+ * "near", for the BDE. */
+export function employerMatch(company: string | null, employers: readonly string[]): "same" | "near" | null {
+  const own = bareCompany(company ?? "");
+  if (!own) return null;
+  const names = employers.map(bareCompany).filter(Boolean);
+  if (names.includes(own)) return "same";
+  return names.some((name) => name.startsWith(`${own} `) || own.startsWith(`${name} `)) ? "near" : null;
+}
 
 function isTheCompany(name: string, company: string | null): boolean {
   const [named, own] = [bareCompany(name), bareCompany(company ?? "")];

@@ -130,6 +130,7 @@ export function OpenResume({ id, initialMode, isAutofill = false }: { id: string
         isSaving={isSaving}
         isAutofill={isAutofill}
         matchScore={matchScore}
+        versionNumber={versionNumber}
         hrefs={{ build: toHref("resumes.studio", { id }), view: toHref("resumes.studio", { id }, { mode: "view" }), autofill: toHref("resumes.autofill", { id }) }}
       />
       <UseAsBaseDialog />
