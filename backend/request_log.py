@@ -26,8 +26,9 @@ logger = logging.getLogger("benchq.request")
 HEADER = "X-Request-ID"
 _SAFE_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 NO_ROUTE = "(no route)"
-# Polled by the deployment; logged at DEBUG so it doesn't bury everything else.
-QUIET_ROUTES = frozenset({"GET /health"})
+# Polled by the deployment and the uptime monitor; logged at DEBUG so they don't bury everything else. The readiness
+# probe logs its own state changes (backend/health.py).
+QUIET_ROUTES = frozenset({"GET /health", "GET /ready"})
 # No response was started and nothing failed: the client went away first (nginx's "client closed request").
 CLIENT_CLOSED = 499
 

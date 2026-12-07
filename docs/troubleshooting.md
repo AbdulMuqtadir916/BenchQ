@@ -26,8 +26,27 @@ architecture of the Node that first downloaded it).
 `http://localhost:8000` in development).
 **Fix:** `docker compose up -d db backend worker`; `docker compose logs -f backend` shows why it stopped. Restart `pnpm dev`
 after editing `.env.local`.
-*Done when* `curl http://localhost:8000/health` returns `"status":"ok"` and `http://localhost:3000/health` shows the
-same JSON.
+*Done when* `curl http://localhost:8000/health` returns `{"status":"ok","commit":…,"mode":"serving"}` (`commit` is
+`unknown` in a local build) and `http://localhost:3000/health` shows the same JSON.
+
+## `docker compose ps` shows the backend or the worker `unhealthy`
+
+**Cause, backend:** its check (`python -m backend.scripts.check_ready --role api`) reads the API's own `GET /ready`,
+then `/health`'s commit and mode. Usually `GET /ready` answers 503 `NOT_READY`: the database doesn't answer within 3 s, or its schema isn't
+the one this code was built for (a migration not run, or a newer deploy ran one). The body never says which; the log
+does, one line each time the reason changes (never one per probe): `docker compose logs backend | grep "Not ready"` (`timeout`, an error type and SQLSTATE,
+or `schema behind` / `schema ahead` with both revisions).
+**Cause, worker:** its check (`python -m backend.scripts.check_ready --role worker`) failed: the database doesn't
+answer, its schema isn't this code's, or the worker's event loop hasn't written `/tmp/benchq-worker-state.json` in the
+last 30 s. `docker compose exec worker python -m backend.scripts.check_ready --role worker` prints the reason;
+`docker compose exec worker python -m backend.scripts.worker_alive --max-age 120` answers only whether the loop turns
+(`fresh`, `stale` or `missing`), without the database. A loop silent for 10 minutes ends the worker and Docker restarts
+it: `docker compose logs worker | grep "silent for"`.
+**Fix:** start the database (`docker compose up -d db`), or run the migration (`docker compose exec backend python -m
+backend.scripts.db_upgrade`), then `docker compose restart backend worker`. Never run two workers: stop the old one
+first, then start the new one.
+*Done when* `curl http://localhost:8000/ready` returns `{"status":"ready"}` and `docker compose ps` shows both
+`healthy`.
 
 ## Sign-in answers 403 "Cross-origin request refused"
 

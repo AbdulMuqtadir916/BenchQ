@@ -12,7 +12,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from backend.auth.platform_actions import logs_platform_action
 from backend.db_schema import check_schema_at_head
 from backend.models.db import SessionLocal, Setting, JobRun, engine
-from backend import problem, startup_checks, statement_timeout
+from backend import health, problem, startup_checks, statement_timeout
 from backend.seed import run_seeds
 from backend.auth.access import enforce as enforce_access, route_key
 from backend.auth import throttle
@@ -20,7 +20,6 @@ from backend.body_limit import BodySizeLimit
 from backend.logging_setup import configure_logging
 from backend.request_log import HEADER as REQUEST_ID_HEADER, NO_ROUTE, RequestLog
 from backend.security_headers import SecurityHeaders
-from backend.build_info import build_commit
 from backend.deployment import DeploymentGate, validation_mode
 from backend.auth.scoping import reader_firm_id, scoped, scoped_jobs
 from backend.config import ALLOWED_ORIGINS, TELEGRAM_BOT_TOKEN
@@ -80,6 +79,9 @@ async def lifespan(app: FastAPI):
     # then the schema.
     startup_checks.require_config("api")
     check_schema_at_head()
+    # The head revision the readiness probe compares with, read from the migration files once (backend/health.py).
+    # Before the validation branch: the deployer's readiness check reads /ready in validation mode too.
+    health.init()
     if validation_mode():
         # Read/decrypt validation only: no seeds, scoring, heartbeat, or provider/network warmups.
         _require_ai_secret()
@@ -130,7 +132,7 @@ OPENAPI_TAGS = [
     {"name": "system", "description": "Health check and system info"},
 ]
 
-APP_VERSION = "2.2.0"  # released version; shown in Settings and on /health
+APP_VERSION = "2.2.0"  # released version; shown in the API docs (development only)
 
 app = FastAPI(
     title="JobNavigator API",
@@ -235,6 +237,8 @@ app.add_middleware(SecurityHeaders)
 
 
 # ── Routes ───────────────────────────────────────────────────────────────────
+# Liveness and readiness, outside /api (docs/team/uzair.md, step 5): public, and /ready is not proxied by the website.
+app.include_router(health.router)
 app.include_router(auth_router, prefix="/api")
 app.include_router(routes_inbox.router, prefix="/api")
 app.include_router(notifications_router, prefix="/api")
@@ -330,18 +334,6 @@ async def _unexpected_error(request: Request, exc: Exception):
     response = problem.problem_response(500, problem.INTERNAL_DETAIL, request=request)
     response.headers[REQUEST_ID_HEADER] = problem.current_request_id(request)
     return response
-
-
-@app.get("/health", tags=["system"], summary="Health check")
-def health_check():
-    """Returns OK if the backend is running.
-
-    Deliberately touches no database: it is the one endpoint that must answer
-    while the pool is drained, and it is in _PUBLIC_PREFIXES so the auth
-    middleware's settings read is skipped too.
-    """
-    return {"status": "ok", "service": "JobNavigator", "version": APP_VERSION,
-            "commit": build_commit(), "mode": "validation" if validation_mode() else "serving"}
 
 
 async def _tracer_click_and_redirect(token: str, request: Request):
@@ -714,38 +706,13 @@ async def trigger_backfill_descriptions():
 async def trigger_db_backup():
     """Run a database backup immediately. Returns immediately with a run_id."""
     async def _do():
-        import subprocess, glob, os
-        from datetime import datetime
+        from backend import db_backup
         from backend.config import DATABASE_URL
-        from urllib.parse import urlparse
+        from backend.scheduler import BACKUP_TIMEOUT_SECONDS
 
-        backup_dir = "/app/backups"
-        os.makedirs(backup_dir, exist_ok=True)
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        backup_file = f"{backup_dir}/jobnavigator_{timestamp}.sql"
-
-        parsed = urlparse(DATABASE_URL)
-        env = os.environ.copy()
-        env["PGPASSWORD"] = parsed.password or ""
-
-        result = subprocess.run(
-            ["pg_dump", "-h", parsed.hostname, "-p", str(parsed.port or 5432),
-             "-U", parsed.username, "-d", parsed.path.lstrip("/"),
-             "-f", backup_file],
-            env=env, capture_output=True, text=True, timeout=300
-        )
-        if result.returncode != 0:
-            raise RuntimeError(f"pg_dump failed: {result.stderr}")
-
-        # Keep only last 5 backups
-        backups = sorted(glob.glob(f"{backup_dir}/jobnavigator_*.sql"))
-        pruned = 0
-        while len(backups) > 5:
-            os.remove(backups.pop(0))
-            pruned += 1
-
-        size_mb = os.path.getsize(backup_file) / (1024 * 1024)
-        return f"Snapshot {size_mb:.0f} MB -> {os.path.basename(backup_file)}" + (f" - {pruned} old pruned" if pruned else "")
+        # On a thread: pg_dump runs for minutes, and the API's event loop must keep answering meanwhile. A failure
+        # raises db_backup.BackupFailed, whose fixed reason is what the run stores (no pg_dump output, host or user).
+        return await asyncio.to_thread(db_backup.create_backup, DATABASE_URL, BACKUP_TIMEOUT_SECONDS)
 
     try:
         run_id = launch_background("db_backup", _do, trigger="manual")
