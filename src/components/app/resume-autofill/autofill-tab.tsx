@@ -9,29 +9,31 @@ import { Button } from "@/components/ui/button";
 import { useStudio } from "@/components/app/resume-studio/studio-store";
 import { ApiError, isNotFoundError } from "@/lib/api/client";
 import { describeError } from "@/lib/api/error-text";
-import { autofillSections, reloadRows, summarize, type AutofillShow } from "@/lib/derive/autofill-view";
+import { resetAllChange } from "@/lib/derive/autofill";
+import { autofillSections, reloadRows, sourceOf, statusOf, summarize, type AutofillTopicId } from "@/lib/derive/autofill-view";
 import { useResumeAutofill, useSaveResumeAutofill } from "@/lib/hooks/use-resume-autofill";
 import { useHref } from "@/lib/routes/use-href";
 import { useUrlState } from "@/lib/routes/use-url-state";
 import type { ResumeSectionKey } from "@/lib/schemas/resume-document";
+import { AutofillFooter } from "./autofill-footer";
 import type { SaveAutofill } from "./autofill-row";
-import { AutofillRail } from "./autofill-rail";
+import { AutofillRail, AutofillSearch } from "./autofill-rail";
 import { AutofillSectionCard } from "./autofill-section";
 import { AutofillSkeleton } from "./autofill-skeleton";
 import { AutofillToolbar } from "./autofill-toolbar";
 import { useDraftRows } from "./use-unsaved-answers";
 
-/** The filter and the search, in the URL (CLAUDE.md): a stale or hand-typed value falls back to the open list. */
-const AutofillView = z.object({
-  show: z.enum(["all", "missing", "review", "yours"]).catch("all"),
-  q: z.string().catch(""),
-});
+/** The search, in the URL (CLAUDE.md): a stale or hand-typed value falls back to none. The filters went with the
+ * 2026-12-08 design: the topics and each card's count say what's left. */
+const AutofillView = z.object({ q: z.string().catch("") });
 
 const isTyping = (target: EventTarget | null) =>
   target instanceof HTMLElement && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName));
 
 type AutofillTabProps = {
   versionId: string;
+  /** The version's number, for the tag at the top. */
+  versionNumber?: number;
   /** `canChangeResume`, as saving the résumé: a viewer and a support view only read. */
   canEdit: boolean;
   /** A list of records (the work history…) is changed in the Builder: this opens its section there. */
@@ -39,13 +41,13 @@ type AutofillTabProps = {
 };
 
 /**
- * The studio's Autofill answers tab (docs/04, 07 Q6, Q13): what the extension fills on application forms from this
- * résumé version, every question once, by topic. BenchQ's answers come from the résumé and the profile; the user's
- * replace them on this version only (decided 2026-11-11: never on the résumé's other versions). A save's outcome shows
- * in the studio's status bar. `J` / `K` move through the questions, Enter edits one, `/` searches, Esc cancels an edit
- * and otherwise closes the studio.
+ * The studio's Autofill answers tab (docs/04, 07 Q6, Q13), as a form editor (the 2026-12-08 design): what the extension
+ * fills on application forms from this résumé version, every question once, by topic, with the topics on the side.
+ * BenchQ's answers come from the résumé and the profile; a BDE's replace them on this version only (decided 2026-11-11).
+ * A save's outcome shows in the studio's status bar. `J` / `K` move through the questions, Enter edits one, `/`
+ * searches, Esc cancels an edit and otherwise closes the studio.
  */
-export function AutofillTab({ versionId, canEdit, onEditInBuilder }: AutofillTabProps) {
+export function AutofillTab({ versionId, versionNumber, canEdit, onEditInBuilder }: AutofillTabProps) {
   const toHref = useHref();
   const autofillQuery = useResumeAutofill(versionId);
   const saving = useSaveResumeAutofill(versionId);
@@ -68,13 +70,15 @@ export function AutofillTab({ versionId, canEdit, onEditInBuilder }: AutofillTab
   const [reloads, setReloads] = useState<ReadonlyMap<string, number>>(() => new Map());
   // One of BenchQ's questions picked from Add a question: its row opens its editor (the list shows every question).
   const [openKey, setOpenKey] = useState<string | null>(null);
+  const [activeId, setActiveId] = useState<AutofillTopicId | null>(null);
   const pickQuestion = useCallback((key: string) => {
     setSearch("");
-    setView({ show: "all", q: "" });
+    setView({ q: "" });
     setOpenKey(key);
     requestAnimationFrame(() => document.querySelector(`[data-autofill-key="${CSS.escape(key)}"]`)?.scrollIntoView({ block: "center" }));
   }, [setView]);
   const listRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
 
   // The search reaches the URL once typing pauses, so each key doesn't replace the page's address.
@@ -118,7 +122,25 @@ export function AutofillTab({ versionId, canEdit, onEditInBuilder }: AutofillTab
   const entries = autofillQuery.data?.entries;
   const summary = useMemo(() => summarize(entries ?? []), [entries]);
   const drafts = useDraftRows();
-  const sections = useMemo(() => autofillSections(entries ?? [], view.show, view.q, drafts), [entries, view.show, view.q, drafts]);
+  const sections = useMemo(() => autofillSections(entries ?? [], "all", view.q, drafts), [entries, view.q, drafts]);
+  // The BDE answers over BenchQ's, which the footer's Reset puts back; an answer only a BDE adds isn't one.
+  const resettable = useMemo(() => (entries ?? []).filter((entry) =>
+    statusOf(entry) === "edited" && !["self-id", "ask"].includes(sourceOf(entry, entries) ?? "")), [entries]);
+
+  // The topic in view, for the side's mark: the first card in the top half of the list.
+  const topics = sections.map(({ id }) => id).join(" ");
+  useEffect(() => {
+    const root = contentRef.current;
+    if (!root || typeof IntersectionObserver === "undefined") return;
+    const showing = new Map<Element, boolean>();
+    const observer = new IntersectionObserver((seen) => {
+      seen.forEach((record) => showing.set(record.target, record.isIntersecting));
+      const first = Array.from(root.querySelectorAll<HTMLElement>("[data-autofill-topic]")).find((card) => showing.get(card));
+      if (first) setActiveId(first.dataset.autofillTopic as AutofillTopicId);
+    }, { root, rootMargin: "0px 0px -55% 0px" });
+    root.querySelectorAll("[data-autofill-topic]").forEach((card) => observer.observe(card));
+    return () => observer.disconnect();
+  }, [topics]);
 
   const onListKey = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.metaKey || event.ctrlKey || event.altKey || isTyping(event.target) || (event.key !== "j" && event.key !== "k")) return;
@@ -138,51 +160,51 @@ export function AutofillTab({ versionId, canEdit, onEditInBuilder }: AutofillTab
   if (!autofillQuery.data) return <Scroll><AutofillSkeleton /></Scroll>;
 
   const rowProps = { canEdit, isSaving: saving.isPending, onSave, onEditInBuilder, openKey, onOpened: () => setOpenKey(null), onPickQuestion: pickQuestion, reloads };
-  const isFiltered = view.show !== "all" || view.q.trim() !== "";
+  const query = view.q.trim();
+  const active = activeId && sections.some(({ id }) => id === activeId) ? activeId : sections[0]?.id ?? null;
   return (
-    <Scroll>
-      <div className="mx-auto flex w-full max-w-6xl gap-8 px-4 pb-10 pt-5 sm:px-6">
-        <AutofillRail sections={sections} />
-        <div ref={listRef} onKeyDown={onListKey} className="min-w-0 flex-1 space-y-4">
-          <AutofillToolbar summary={summary} show={view.show} onShow={(show: AutofillShow) => setView({ show })} search={search} onSearch={setSearch}
-            searchRef={searchRef} />
-          {isDirty ? (
-            <Note tone="info">This resume has unsaved changes. These answers come from the last saved version: save to see your changes here.</Note>
-          ) : null}
-          {isStale ? (
-            <Note tone="danger" action={<Button size="sm" variant="secondary" onClick={() => {
-              setIsStale(false);
-              setRefused(new Set());
-              // Once the answers now saved are in, the editors whose save was refused re-base on them and show them; any
-              // other open editor keeps the answer it opened on (Abdul's reviews of #140).
-              void autofillQuery.refetch().then(() => setReloads((current) => reloadRows(current, refused)));
-            }}>Reload</Button>}>
-              An answer changed since you opened this page. Reload to see the latest, then make your change again.
-            </Note>
-          ) : null}
-          {!canEdit ? <Note tone="info">You can view these answers. The candidate&apos;s BDE changes them.</Note> : null}
-          {sections.length > 0 ? sections.map((section) => (
-            <AutofillSectionCard key={section.id} section={section} entries={autofillQuery.data.entries} {...rowProps} />
-          )) : (
-            <div className="rounded-[var(--radius-lg)] border border-dashed border-[var(--color-border-strong)] px-4 py-10 text-center">
-              <p className="text-body-strong text-[var(--color-text)]">{emptyTitle(view.show, view.q)}</p>
-              {isFiltered ? (
-                <Button size="sm" variant="ghost" className="mt-2" onClick={() => { setSearch(""); setView({ show: "all", q: "" }); }}>Show every question</Button>
-              ) : null}
-            </div>
-          )}
+    <div className="flex min-h-0 flex-1 flex-col bg-[var(--color-surface)] lg:flex-row">
+      <AutofillRail sections={sections} activeId={active} onPick={setActiveId}>
+        <AutofillSearch search={search} onSearch={setSearch} searchRef={searchRef} />
+      </AutofillRail>
+      <div ref={contentRef} className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto">
+        <div ref={listRef} onKeyDown={onListKey} className="mx-auto w-full max-w-245 flex-1 px-4 pb-10 pt-7 sm:px-8">
+          <AutofillToolbar summary={summary} versionNumber={versionNumber} isDirty={isDirty} />
+          <div className="mt-7 space-y-7">
+            {isDirty ? (
+              <Note tone="info">This resume has unsaved changes. These answers come from the last saved version: save to see your changes here.</Note>
+            ) : null}
+            {isStale ? (
+              <Note tone="danger" action={<Button size="sm" variant="secondary" onClick={() => {
+                setIsStale(false);
+                setRefused(new Set());
+                // Once the answers now saved are in, the editors whose save was refused re-base on them and show them; any
+                // other open editor keeps the answer it opened on (Abdul's reviews of #140).
+                void autofillQuery.refetch().then(() => setReloads((current) => reloadRows(current, refused)));
+              }}>Reload</Button>}>
+                An answer changed since you opened this page. Reload to see the latest, then make your change again.
+              </Note>
+            ) : null}
+            {!canEdit ? <Note tone="info">You can view these answers. The candidate&apos;s BDE changes them.</Note> : null}
+            {sections.length > 0 ? sections.map((section) => (
+              <AutofillSectionCard key={section.id} section={section} entries={autofillQuery.data.entries} {...rowProps} />
+            )) : (
+              <div className="rounded-[var(--radius-lg)] border border-dashed border-[var(--color-border-strong)] px-4 py-10 text-center">
+                <p className="text-body-strong text-[var(--color-text)]">{query ? `No question matches “${query}”.` : "No questions yet."}</p>
+                {query ? (
+                  <Button size="sm" variant="ghost" className="mt-2" onClick={() => { setSearch(""); setView({ q: "" }); }}>Clear the search</Button>
+                ) : null}
+              </div>
+            )}
+          </div>
         </div>
+        {canEdit ? (
+          <AutofillFooter resettable={resettable.length} isSaving={saving.isPending}
+            onReset={() => onSave((onlyThis) => resetAllChange(resettable, onlyThis))} />
+        ) : null}
       </div>
-    </Scroll>
+    </div>
   );
-}
-
-function emptyTitle(show: AutofillShow, query: string): string {
-  if (query.trim()) return `No question matches “${query.trim()}”.`;
-  if (show === "missing") return "Every question has an answer.";
-  if (show === "review") return "Nothing needs a look.";
-  if (show === "yours") return "You haven't changed or added an answer yet.";
-  return "No questions yet.";
 }
 
 function Scroll({ children }: { children: React.ReactNode }) {

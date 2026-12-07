@@ -257,7 +257,7 @@ function accepted(entry: Entry, write: FieldWrite): boolean {
   }
   if (write.type === "file") return control.files?.length === 1 && control.files[0]!.name === write.name;
   if (write.type === "text") {
-    return sameValue(entry, control.value.trim(), write);
+    return sameValue(entry, readCurrent(entry).trim(), write);
   }
   if (write.type === "check") {
     return checkTargets(entry, write).every((target) => target !== undefined && isOn(target) === write.checked);
@@ -291,7 +291,7 @@ function snapshot(entry: Entry): Snapshot {
   const first = inputs[0]!;
   if (first.type === "radio" || first.type === "checkbox") return { checked: inputs.map((input) => input.checked) };
   if (first.type === "file") return { files: Array.from(first.files ?? []) };
-  return { value: first.value };
+  return { value: first.hasAttribute("contenteditable") ? (first.textContent ?? "") : first.value };
 }
 
 function restore(entry: Entry, saved: { value: string } | { checked: boolean[] } | { files: File[] }) {
@@ -414,7 +414,8 @@ export function createFiller(registry: () => Registry | null, canWrite: (context
     return entry && entry.controls.every(control => control.isConnected && !control.matches(":disabled, [aria-disabled='true']")) ? entry : null;
   }
 
-  async function listChoices({ scanId, fieldId, current, search }: ChoiceRequest, opening: boolean): Promise<ChoiceList> {
+  async function listChoices({ scanId, fieldId, current, search, context }: ChoiceRequest, opening: boolean): Promise<ChoiceList> {
+    if (context && !await canWrite(context)) return { status: "stale" };
     const entry = liveEntry(scanId, fieldId);
     if (!entry) return { status: "stale" };
     const before = readCurrent(entry);
@@ -453,8 +454,9 @@ export function createFiller(registry: () => Registry | null, canWrite: (context
         if (!(await focusArrives(control.ownerDocument, FOCUS_WAIT_MS, runId))) {
           return { status: "failed", current: present, reason: CLICK_THE_FORM };
         }
-        if ((context && !await canWrite(context)) || url !== control.ownerDocument.URL) return STALE;
+        if (url !== control.ownerDocument.URL) return STALE;
       }
+      if (context && !await canWrite(context)) return STALE;
       // The wait can outlast its scan: a disconnect, another candidate or a rescan replaces it, and nothing is written
       // then (Abdul's review of cf130dea).
       if (liveEntry(scanId, fieldId) !== entry) return STALE;
@@ -517,7 +519,8 @@ export function createFiller(registry: () => Registry | null, canWrite: (context
       return listChoices(request, false);
     },
 
-    async pickChoice({ scanId, fieldId, optionId, current }: PickRequest): Promise<FillResult> {
+    async pickChoice({ scanId, fieldId, optionId, current, context }: PickRequest): Promise<FillResult> {
+      if (context && !await canWrite(context)) return STALE;
       const entry = liveEntry(scanId, fieldId);
       const option = entry?.options.get(optionId);
       const menu = entry && menus.get(entry);
@@ -636,7 +639,8 @@ export function createFiller(registry: () => Registry | null, canWrite: (context
     /** Takes back BenchQ's fills of one field, as Undo would, while it still holds what BenchQ last put there: another
      * résumé picked later doesn't answer it, and its value mustn't stay behind. False when the BDE has changed it since,
      * or BenchQ never filled it. */
-    async takeBack({ scanId, fieldId }: FieldTarget): Promise<boolean> {
+    async takeBack({ scanId, fieldId, context }: FieldTarget & { context?: WriteContext }): Promise<boolean> {
+      if (context && !await canWrite(context)) return false;
       const entry = liveEntry(scanId, fieldId);
       if (!entry) return false;
       const mine = filled.filter((item) => item.entry.controls[0] === entry.controls[0]);
@@ -647,8 +651,9 @@ export function createFiller(registry: () => Registry | null, canWrite: (context
       return restored;
     },
 
-    async undo(): Promise<UndoResult> {
+    async undo(context?: WriteContext): Promise<UndoResult> {
       const result: UndoResult = { restored: 0, kept: 0, skipped: 0 };
+      if (context && !await canWrite(context)) return result;
       // One undo stops waiting for ADP's form once nobody clicks it, as one Autofill run does.
       const run = `undo-${Date.now()}`;
       for (const { entry, write, before, after } of [...filled].reverse()) {

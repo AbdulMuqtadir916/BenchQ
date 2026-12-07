@@ -4,6 +4,9 @@ import type { Application } from "../api";
 export const CONNECTION_PREFIX = "connection:";
 export const RESUME_PICK_PREFIX = "resume-pick:";
 export const connectionKey = (tabId: number) => `${CONNECTION_PREFIX}${tabId}`;
+/** The application each tab last served (ids only), kept after a disconnect until the tab closes (background.ts). */
+export const TAB_LAST_PREFIX = "tab-last:";
+export const tabLastKey = (tabId: number) => `${TAB_LAST_PREFIX}${tabId}`;
 
 /** How many times this worker wrote each tab's connection. A write that waited (Open source's lookup) checks that
  * nothing was written since it began, in the same step as its own write, so a job the BDE picked meanwhile wins. */

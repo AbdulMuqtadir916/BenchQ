@@ -1930,7 +1930,7 @@ Each entry is `{question, answer, kind, key?, built?, replaced?, also?, type?}`:
 | `key` | On `FIXED` and `EDITED`: what the question asks, a fixed name that doesn't change with the wording, so a reader (the extension) matches by it. A new question gets a new key |
 | `built` | On `EDITED`: the built answer a reset gives back; `null` when the version and the profile don't answer it |
 | `replaced` | On `FIXED`: the answer of the user's edit that stopped applying when the built answer changed (07 Q15). The extension ignores it |
-| `also` | On `CUSTOM`, when there are any: the other wordings the answer is for (07 Q41), so a reader matches any of them. On `FIXED` and `EDITED` in the extension's read (not with `editor`): the other wordings forms use for a question with no field type of its own (`ALSO` in `backend/candidates/autofill.py`: visa transfer, work settings, employment types, industries, locations, field of study, GPA, languages, travel) |
+| `also` | On `CUSTOM`, when there are any: the other wordings the answer is for (07 Q41), so a reader matches any of them. On `FIXED` and `EDITED` in the extension's read (not with `editor`): the other wordings forms use for a question with no field type of its own (`ALSO` in `backend/candidates/autofill.py`: visa transfer, work settings, employment types, industries, locations, field of study, GPA, languages, travel, and the six profile questions of 2026-12-07) |
 | `type` | With `&editor=true` only (§8.4), on `FIXED` and `EDITED`: `text`, `texts`, `number`, `boolean`, `date` or `entries` |
 
 The keys, in order: `full-name`, `email`, `phone`, `linkedin-url`, `github-url`, `address-city`, `address-region`,
@@ -1942,13 +1942,17 @@ The keys, in order: `full-name`, `email`, `phone`, `linkedin-url`, `github-url`,
 `address-line1`, `address-line2`, `address-postal`, `portfolio-url`, `citizenship`, `nationality`, `current-pay`,
 `salary-expectation`, `floor-rate`, `onsite-work`, `willing-to-travel`, `commute`, `over-18`, `criminal-history`, `background-check`,
 `drug-test`, `security-clearance`, `non-compete`, `government-work`, `relative-at-company`, `former-employee`,
-`accommodations`, `essential-functions`, `gender`, `pronouns`, `race`, `hispanic-latino`, `veteran-status`,
-`disability-status`, `sexual-orientation`, `transgender`. The fixed questions come first in that order, then the
+`accommodations`, `essential-functions`, `address-county`, `phone-type`, `salary-currency`, `salary-range-min`,
+`salary-range-max`, `countries-to-work`, `gender`, `pronouns`, `race`, `hispanic-latino`, `veteran-status`,
+`disability-status`, `sexual-orientation`, `transgender`, `lgbtq`. The fixed questions come first in that order, then the
 user's. From `preferred-name` on (decided 2026-11-11) are the personal and screening questions forms ask: nothing holds
 them, so they're never built, except `citizenship` (true exactly when the profile's status is USC); `floor-rate` (a
 number, decided 2026-11-12) is the BDE's own answer, never the profile's `rate_min`, which stays the firm's own; the Autofill screen
-lists them to answer and the BDE adds the candidate's answer to that version, as an edit over no built answer. The last
-eight are voluntary self-identification: never logged, and the extension leaves them out of `form_data`. Never a date
+lists them to answer and the BDE adds the candidate's answer to that version, as an edit over no built answer. The six from
+`address-county` to `countries-to-work` (added 2026-12-07, after Jobright's profile) are the BDE's answers too: the
+phone's type (Mobile, Home or Work), the expected salary's currency and its range (numbers, per year), and the countries
+to work in (a list); the extension matches them by their wordings (`ALSO`). The last nine are voluntary
+self-identification (`lgbtq`, a Yes or No of its own, apart from `sexual-orientation`): never logged, and the extension leaves them out of `form_data`. Never a date
 of birth, an ID number or a password: the extension never fills those. `education-field` is the subject the highest degree's line names after the degree, as
 printed ("B.Tech in Computer Science" → "Computer Science", "MS Data Science" → "Data Science"; "MBA" names none), and
 `education-grade` its grade as printed; each `education-history` record carries its own `field` the same way. A missing
@@ -2185,6 +2189,11 @@ unchanged in this PR; their live DTO integration and display changes belong to l
   no response returns it, the ledger and status events don't copy it, and logs never carry it. The extension leaves
   out passwords, government IDs, payment details, dates of birth, signatures and EEO answers, and an upload is its
   file name only.
+  The autofill branch also accepts optional field metadata. `origin` records the proposal source
+  (`saved`, `resume`, `ai`, or `draft`), `changed` records a subsequent edit, and `key` identifies the question.
+  Optional `reason` values are `no-answer`, `no-option`, `dropdown`, `page-reset`, and `never-fill`.
+  Older servers can reject these fields. The extension retries that validation error once with the original
+  four fields and the same application command ID, expected revision and résumé.
 - `PATCH /api/applications/{id}/review` also requires `review_id` and `expected_review_revision`. Only a pending
   persisted review for this application can be confirmed; another route cannot bypass it with a normal status move.
   Review resolution and status/event/ledger writes commit together. Model classification and review queue creation

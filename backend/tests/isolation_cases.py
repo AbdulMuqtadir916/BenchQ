@@ -126,6 +126,10 @@ CASES: dict[str, Case] = {
     # Résumé versions and bases (résumé versioning PR 5): under the candidate; writes are the candidate's BDE's.
     "GET /api/firms/{firm_id}/candidates/{candidate_id}/resumes": Case(shows_rows=True),
     "GET /api/firms/{firm_id}/candidates/{candidate_id}/resumes/{resume_id}": Case(path={"resume_id": "version"}),
+    "POST /api/firms/{firm_id}/candidates/{candidate_id}/resumes/{resume_id}/autofill/route": Case(
+        path={"resume_id": "version"}, as_bde=True, body=lambda i: {"fields": [{"label": "Job title", "kind": "text"}]}),
+    "POST /api/firms/{firm_id}/candidates/{candidate_id}/resumes/{resume_id}/autofill/draft": Case(
+        path={"resume_id": "version"}, as_bde=True, body=lambda i: {"question": "project"}),
     # The Autofill screen's save (07 Q14): the candidate's BDE changes a version's answers in place.
     "PATCH /api/firms/{firm_id}/candidates/{candidate_id}/resumes/{resume_id}/autofill": Case(
         path={"resume_id": "version"}, as_bde=True, body=lambda i: {"add": {"Why do you want to work here?": "Payments."}}),
@@ -286,7 +290,6 @@ SIGNED_IN_REASONS: dict[str, str] = {
     "GET /api/oauth/google/callback": "one-use state bound to initiating firm/user and current candidate scope",
     "GET /api/auth/me": "the caller's own session",
     "GET /api/searches/countries": "global reference data",
-    "GET /api/llm/models": "global reference data",
     "GET /api/llm/efforts": "global reference data",
     "GET /api/cover-letters/templates": "global reference data: the template files",
     # 07 Q54: filtered to the caller as recipient (and their firm); another account's id is a 404

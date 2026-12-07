@@ -287,6 +287,8 @@ it("gives the list back when the card is closed, with the job still saved and th
   await mount();
   await act(async () => { document.querySelector<HTMLElement>("[aria-label='Disconnect this tab from the job']")!.click(); });
   expect(fake.runtime.sendMessage).toHaveBeenCalledWith({ type: "disconnect-tab", tabId: 7 });
+  // Disconnect closes the job's tab too (2026-12-08).
+  expect(fake.tabs.remove).toHaveBeenCalledWith(7);
   await endConnection();
   expect(document.querySelector("[data-slot='autofill']")).toBeNull();
   expect(jobCards()).toHaveLength(1);

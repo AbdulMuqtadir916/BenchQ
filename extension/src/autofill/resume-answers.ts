@@ -94,6 +94,9 @@ export function answersFromResume(entries: unknown): BankEntry[] {
     if (text === null) continue;
     asked.add(question.trim());
     const primary = entryOf(question.trim(), text, named);
+    if (Array.isArray(answer) && answer.every(item => typeof item === "string") && !PLACE_LISTS.has(named ?? "")) {
+      primary.items = answer.map(item => item.trim());
+    }
     // The server can build this total by rounding work-history months down to whole years.
     if (named === "years-experience" && entry.kind !== "EDITED") primary.mayBeRoundedDown = true;
     bank.push(primary);

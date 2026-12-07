@@ -107,7 +107,7 @@ it("replaces both document chips through restored uploads and preserves the pick
 
   const noop = () => {};
   const view = <AutofillPanel connection={connection} firmId="firm" candidateName="Jane Example"
-    applying={false} isApplied={false} onDisconnect={noop} onSessionExpired={noop} onAccessLost={noop} />;
+    applying={false} isApplied={false} onDisconnect={noop} onCloseTab={noop} onSessionExpired={noop} onAccessLost={noop} />;
   const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
   const click = (selector: string) => act(async () => {
     const button = shadow.querySelector<HTMLButtonElement>(selector);

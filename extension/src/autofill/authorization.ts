@@ -77,7 +77,10 @@ export function statusOptionFor(answer: string, options: FieldOption[]): string 
   // One answer's yes is about authorization: sponsorship counts only when it's said in words.
   const wanted: WorkStatus = { authorized: authorizedIn(answer), needsSponsorship: sponsorshipWordsIn(answer) };
   if (wanted.authorized === null) return undefined;
-  const fits = statuses.filter(({ status }) => status.authorized === wanted.authorized
+  const fits = statuses.filter(({ option }) => {
+    const place = /\bwork in (?:the )?(.+?)(?: for | with| and | but |,|$)/i.exec(option.label)?.[1];
+    return !place || /^(us|u s|usa|u s a|united states(?: of america)?)$/.test(canonical(place));
+  }).filter(({ status }) => status.authorized === wanted.authorized
     && (wanted.authorized === false || status.needsSponsorship === wanted.needsSponsorship));
   return fits.length === 1 ? fits[0]!.option.id : null;
 }

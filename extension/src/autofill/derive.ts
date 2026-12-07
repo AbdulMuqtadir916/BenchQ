@@ -276,6 +276,11 @@ function profileHandle(url: string): string {
 export function shaped(type: EngineFieldType | null, answer: string, asked: Asked): string {
   const { label, kind } = asked;
   const asks = normalize(label);
+  if (kind === "url" && /^(?:www\.)?(?:linkedin\.com\/in\/|github\.com\/)[\w%-]/i.test(answer.trim())) return "https://" + answer.trim();
+  if (type === "notice-period" && kind === "number" && !/\b(weeks?|months?)\b/.test(asks)) {
+    const days = noticeDays(answer);
+    if (days !== null) return String(days);
+  }
   if (type === "phone") return phoneFor(answer, asked);
   if (type === "middle-name" && /\bmiddle initial\b/.test(asks)) return Array.from(answer.trim())[0] ?? "";
   if (type === "city-state") return placeWithoutPostal(answer);

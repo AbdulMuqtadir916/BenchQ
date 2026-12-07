@@ -3,7 +3,7 @@
 const COUNTRY = /\b(united states of america|united states|u s a|u s|usa|america)\b/g;
 
 const STOP_WORDS = new Set([
-  "a", "an", "the", "and", "or", "of", "to", "in", "on", "at", "for", "with", "by", "from", "as", "is", "are", "am",
+  "a", "an", "the", "of", "to", "in", "on", "at", "for", "with", "by", "from", "as", "is", "are", "am",
   "be", "was", "were", "will", "would", "can", "could", "shall", "should", "may", "might", "do", "does", "did", "you",
   "your", "yours", "i", "im", "ive", "me", "my", "we", "our", "it", "its", "this", "that", "these", "those", "there",
   "here", "have", "has", "had", "having", "please", "kindly", "enter", "provide", "select", "choose", "indicate",
@@ -41,7 +41,7 @@ const NOTE = /(\S)\s*\(?\s*\b(?:note|please note|nb)\b\s*[:,-].*$/i;
 export function questionOf(label: string): string {
   const mark = label.indexOf("?");
   const after = mark >= 0 ? label.slice(mark + 1) : "";
-  const asked = /[a-z]/i.test(after) && !after.includes("?") ? label.slice(0, mark + 1) : label;
+  const asked = /[a-z]/i.test(after) && !after.includes("?") && !/\b(only|unless|provided|if|within|except|conditional)\b/i.test(after) ? label.slice(0, mark + 1) : label;
   const plain = asked.replace(EXAMPLE_ASIDE, " ").replace(UNIT_ASIDE, " ").replace(DOCUMENT_NOTE, " ").replace(NOTE, "$1");
   return plain.replace(/\s+/g, " ").trim() || label;
 }

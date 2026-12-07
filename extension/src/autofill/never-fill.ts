@@ -12,9 +12,6 @@ const RULES: { reason: string; pattern: RegExp }[] = [
   { reason: GOVERNMENT, pattern: /\b(ssn|social security|passport|national (id|identity|insurance)|drivers? licen[cs]e|tax (id|number)|tin|ein|itin|aadhaar|aadhar|pan (card|number)|alien (registration )?number|uscis number|i 94|visa number)\b/ },
   { reason: "Payment details", pattern: /\b(credit card|debit card|card number|cvv|cvc|iban|routing number|bank account|account number|sort code)\b/ },
   { reason: ACCOUNT, pattern: /\b(password|passcode|username|user name|user id|log ?in|sign in|security (question|answer)|verification code|one time (code|password)|otp|(security|account|atm|card|bank|secret|login|access) pin|pin (number|no))\b/ },
-  // "Tax terms" and "Employment terms (W2/C2C)" are questions; terms someone agrees to aren't.
-  { reason: "Consent or legal statement", pattern: /\b(i (hereby )?(agree|accept|consent|acknowledge|certify|attest|declare|understand|confirm|authori[sz]e)|terms (and|&) conditions|terms of (service|use)|(agree|accept|consent)\b.*\bterms|terms\b.*\b(agree|accept)|privacy (policy|notice|statement)|gdpr|consent|acknowledg\w*)\b/ },
-  { reason: "Signature", pattern: /\b(signature|e sign|esign|sign here|digitally sign|initials)\b/ },
 ];
 
 /** A user name on a profile site is no sign-in: "GitHub username". */
@@ -25,8 +22,9 @@ const AS_ON_DOCUMENT = /\bas (it )?(appears |written |shown |printed |listed )?(
 const ASKS_WHETHER = /^(do|does|are|have|has|will|can|would) you\b.*\b(have|hold|possess|own|carry|valid|eligible|able to (obtain|get))\b/;
 const DOCUMENT_DETAIL = /\b(number|no|expir\w*|issu\w*|state of|class|copy|upload|details?|scan)\b/;
 
-/** Left to the BDE, but still kept in the form saved with an application: an upload's file name and a ticked consent. */
-const KEPT_REASONS = new Set(["File upload", "Consent or legal statement"]);
+/** Left to the BDE, but still kept in the form saved with an application: an upload's file name. Consents and signatures
+ * are form defaults now (plan v4, PR 10, `form-defaults.ts`). */
+const KEPT_REASONS = new Set(["File upload"]);
 
 export const staysOutOfSavedForm = (reason: string) => !KEPT_REASONS.has(reason);
 

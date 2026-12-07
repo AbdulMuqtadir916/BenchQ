@@ -52,9 +52,13 @@ export function rememberRows(form: FormMemory, rows: ReviewRow[], autofilled: Re
     if (!value || row.isUnsaved || holdsSensitiveNumber(value)) form.delete(row.key);
     else if (form.get(row.key)?.value !== value) {
       const { field, key } = row;
+      const prior = form.get(key);
+      const owned = autofilled.get(key) === field.current;
       form.set(key, {
         label: fieldLabel(field), value, required: field.required,
-        source: autofilled.get(key) === field.current ? "autofill" : "bde",
+        source: owned ? "autofill" : "bde",
+        ...(prior?.origin ? { origin: prior.origin, key: prior.key, changed: !owned }
+          : owned && row.source?.key ? { origin: "saved", key: row.source.key, changed: false } : {}),
       });
     }
   }

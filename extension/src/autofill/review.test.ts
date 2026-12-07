@@ -402,11 +402,10 @@ describe("the phone number", () => {
 });
 
 describe("what stays manual", () => {
-  it("never fills a consent statement, even with a matching answer", () => {
-    const row = review(field("I acknowledge the privacy statement", { kind: "combobox" }), [entry("I acknowledge the privacy statement", "I acknowledge")]);
-    expect(row.status).toBe("blocked");
-    expect(row.write).toBeUndefined();
-    expect(row.proposed).toBeUndefined();
+  it("fills a consent statement from the answer saved for it, or agrees by default (plan v4, PR 10)", () => {
+    const asked = () => field("I acknowledge the privacy statement", { kind: "combobox" });
+    expect(review(asked(), [entry("I acknowledge the privacy statement", "I acknowledge")])).toMatchObject({ status: "ready", proposed: "I acknowledge" });
+    expect(review(asked(), [])).toMatchObject({ status: "ready", isDefault: true });
   });
 
   it("blocks what only the engine recognises", () => {
@@ -436,8 +435,10 @@ describe("what stays manual", () => {
 describe("self-ID questions", () => {
   const gender = [{ id: "o0", label: "Decline To Self Identify" }, { id: "o1", label: "Female" }, { id: "o2", label: "Male" }];
 
-  it("recognises them and leaves them with no saved answer", () => {
-    expect(review(field("Gender", { kind: "combobox" }))).toMatchObject({ status: "manual", reason: "No answer in the bank." });
+  it("recognises them, and leaves one with no saved answer to the BDE (decided 2026-12-07)", () => {
+    const row = review(field("Gender", { kind: "combobox" }));
+    expect(row).toMatchObject({ status: "manual", reason: "No answer in the bank.", isUnsaved: true });
+    expect(row.isDefault).toBeUndefined();
   });
 
   it("fills them from the bank alone", () => {
@@ -473,7 +474,9 @@ describe("self-ID questions", () => {
   });
 
   it("keeps one self-ID answer out of another's question", () => {
-    expect(review(field("Race", { kind: "combobox" }), [entry("Gender", "Female")]).status).toBe("manual");
+    const row = review(field("Race", { kind: "combobox" }), [entry("Gender", "Female")]);
+    expect(row).toMatchObject({ status: "manual", reason: "No answer in the bank." });
+    expect(row.proposed).not.toBe("Female");
   });
 });
 
@@ -530,7 +533,12 @@ describe("questions forms word many ways", () => {
     expect(review(field("Do you require workplace accommodations?", { kind: "combobox" }), [entry("Will you need an accommodation?", "No")]).proposed).toBe("No");
   });
 
-  it.each(["Do you require workplace accommodations?", "What is your preferred pronoun?", "Have you ever been convicted of a felony?", "Have you ever worked for Figma before?"])(
+  it("leaves a pronoun question with no saved answer to the BDE, never the gender answer", () => {
+    expect(review(field("What is your preferred pronoun?", { kind: "combobox" }), [entry("Gender", "Female")]))
+      .toMatchObject({ status: "manual", reason: "No answer in the bank." });
+  });
+
+  it.each(["Do you require workplace accommodations?", "Have you ever been convicted of a felony?", "Have you ever worked for Figma before?"])(
     "never answers %s without a saved answer", (label) => {
       const bank = [location, entry("Are you legally authorized to work in the United States?", "Yes"), entry("Gender", "Female")];
       expect(review(field(label, { kind: "combobox" }), bank)).toMatchObject({ status: "manual", reason: "No answer in the bank." });
@@ -716,7 +724,7 @@ describe("the sponsorship question", () => {
 describe("what stays out of the form saved with an application", () => {
   it.each([
     ["Social security number"], ["Passport number"], ["Date of birth"], ["Credit card number"], ["Bank account number"],
-    ["Signature"], ["Username"],
+    ["Username"],
   ])("keeps out %s", (label) => {
     expect(review(field(label))).toMatchObject({ status: "blocked", isUnsaved: true });
   });
@@ -732,10 +740,10 @@ describe("what stays out of the form saved with an application", () => {
     expect(review(field("Veteran status"))).toMatchObject({ isUnsaved: true });
   });
 
-  it("keeps an upload, which is only its file name, and a consent", () => {
+  it("keeps an upload, which is only its file name, and a consent, a form default now", () => {
     expect(review(field("Resume", { kind: "file" }))).toMatchObject({ status: "blocked", reason: "File upload" });
     expect(review(field("Resume", { kind: "file" })).isUnsaved).toBe(false);
-    expect(review(field("I agree to the terms", { kind: "checkbox" })).isUnsaved).toBe(false);
+    expect(review(field("I agree to the terms", { kind: "checkbox" })).isUnsaved).toBeFalsy();
   });
 
   it("keeps everything else", () => {

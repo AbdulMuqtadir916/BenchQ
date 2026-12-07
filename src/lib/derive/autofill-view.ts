@@ -1,3 +1,4 @@
+import { WORK_AUTH_LABEL } from "@/lib/constants/work-auth";
 import type { AutofillAnswer, AutofillEntry } from "@/lib/schemas/resume-autofill";
 import type { ResumeSectionKey } from "@/lib/schemas/resume-document";
 
@@ -29,12 +30,28 @@ export const AUTOFILL_TOPICS: ReadonlyArray<{ id: AutofillTopicId; title: string
 
 /** Each of BenchQ's questions by its key (docs/02 §8.1). A key added later shows under "Other questions". */
 const TOPIC_OF_KEY: Record<string, AutofillTopicId> = {
+  "relocation-assistance": "preferences",
+  "pay-negotiable": "preferences",
+  "full-time-available": "preferences",
+  "hours-per-week": "preferences",
+  "overtime-available": "preferences",
+  "weekend-available": "preferences",
+  "holiday-available": "preferences",
+  "shift-availability": "preferences",
+  "driver-license": "screening",
+  "other-employment": "screening",
+  "reliable-internet": "screening",
+  "home-workspace": "screening",
+  "clearance-investigation": "screening",
+  "prior-termination": "screening",
+  "previous-names": "screening",
   "full-name": "contact", email: "contact", phone: "contact", "linkedin-url": "contact", "github-url": "contact",
   "address-city": "location", "address-region": "location", "address-country": "location",
   "work-auth-status": "authorization", "work-auth-expiry": "authorization", "visa-sponsorship": "authorization",
   "visa-transfer": "authorization",
   "professional-title": "experience", "current-title": "experience", "current-company": "experience",
   "years-experience": "experience", "primary-role": "experience", summary: "experience", "work-history": "experience",
+  "why-this-role": "experience", "describe-project": "experience",
   "education-degree": "education", "education-field": "education", "education-school": "education",
   "graduation-year": "education", "education-grade": "education", "education-history": "education",
   certifications: "education",
@@ -52,16 +69,21 @@ const TOPIC_OF_KEY: Record<string, AutofillTopicId> = {
   "relative-at-company": "screening", "former-employee": "screening", accommodations: "screening",
   "essential-functions": "screening",
   gender: "self-id", pronouns: "self-id", race: "self-id", "hispanic-latino": "self-id", "veteran-status": "self-id",
-  "disability-status": "self-id", "sexual-orientation": "self-id", transgender: "self-id",
+  "disability-status": "self-id", "sexual-orientation": "self-id", transgender: "self-id", lgbtq: "self-id",
+  // The profile questions (2026-12-07).
+  "address-county": "location", "phone-type": "contact", "salary-currency": "preferences", "salary-range-min": "preferences",
+  "salary-range-max": "preferences", "countries-to-work": "authorization",
 };
 
 /** The personal and screening questions nothing holds (decided 2026-11-11): never built, the BDE adds the candidate's
  * answer for this version. */
 const ASKED = new Set([
+  "relocation-assistance", "pay-negotiable", "full-time-available", "hours-per-week", "overtime-available", "weekend-available", "holiday-available", "shift-availability", "driver-license", "other-employment", "reliable-internet", "home-workspace", "clearance-investigation", "prior-termination", "previous-names",
   "preferred-name", "middle-name", "portfolio-url", "address-line1", "address-line2", "address-postal", "nationality",
   "current-pay", "salary-expectation", "floor-rate", "onsite-work", "willing-to-travel", "commute", "over-18", "criminal-history",
   "background-check", "drug-test", "security-clearance", "non-compete", "government-work", "relative-at-company",
   "former-employee", "accommodations", "essential-functions",
+  "address-county", "phone-type", "salary-currency", "salary-range-min", "salary-range-max", "countries-to-work",
 ]);
 
 /** Voluntary self-identification (decided 2026-11-11): never in the profile, never built; the BDE adds the candidate's
@@ -78,6 +100,7 @@ export const SELF_ID_SUGGESTIONS: Record<string, readonly string[]> = {
     "I don't wish to answer"],
   "sexual-orientation": ["Heterosexual", "Gay or Lesbian", "Bisexual", "Decline to self-identify"],
   transgender: ["Yes", "No", "Decline to self-identify"],
+  lgbtq: ["Yes", "No", "I don't wish to answer"],
 };
 const isSelfId = (key: string | null) => key !== null && key in SELF_ID_SUGGESTIONS;
 
@@ -85,8 +108,15 @@ const isSelfId = (key: string | null) => key !== null && key in SELF_ID_SUGGESTI
  * typed. */
 export const ANSWER_SUGGESTIONS: Record<string, readonly string[]> = {
   ...SELF_ID_SUGGESTIONS,
-  "security-clearance": ["No", "Public Trust", "Secret", "Top Secret", "TS/SCI"],
-  "willing-to-travel": ["No", "Up to 25%", "Up to 50%", "Up to 75%", "Yes, 100%"],
+  "work-auth-status": Object.values(WORK_AUTH_LABEL),
+  "work-settings": ["Remote", "Hybrid", "On-site"],
+  "employment-types": ["C2C", "W2", "1099", "Full-time"],
+  "shift-availability": ["Day", "Evening", "Night", "Weekend", "Rotating"],
+  "security-clearance": ["No", "Public Trust", "Confidential", "Secret", "Top Secret", "TS/SCI"],
+  "willing-to-travel": ["No", "Yes, amount not known", "Up to 10%", "Up to 25%", "Up to 50%", "Up to 75%", "Yes, 100%"],
+  "phone-type": ["Mobile", "Home", "Work"],
+  "salary-currency": ["USD", "CAD", "GBP", "EUR", "AUD", "NZD", "INR"],
+  "countries-to-work": ["United States", "Canada", "United Kingdom", "Australia", "Ireland", "New Zealand"],
 };
 
 /** The answers BenchQ takes from the candidate's profile (07 Q56); the rest come from the résumé. Years of experience
@@ -138,6 +168,16 @@ export function sourceOf(entry: AutofillEntry, entries: readonly AutofillEntry[]
   }
   return FROM_PROFILE.has(entry.key) ? "profile" : "resume";
 }
+
+/** Who an answer is from, as each field's tag says (2026-12-08): BenchQ's, built from the resume and the candidate's
+ * profile, or one a BDE set on this version. A question with no answer yet has neither. */
+export type AnswerOrigin = "resume" | "bde";
+export function originOf(entry: AutofillEntry): AnswerOrigin | null {
+  const status = statusOf(entry);
+  if (status === "edited" || status === "custom") return "bde";
+  return entry.answer == null ? null : "resume";
+}
+export const ORIGIN_LABEL: Record<AnswerOrigin, string> = { resume: "From resume", bde: "Set by BDE" };
 
 export const builderSectionOf = (entry: AutofillEntry): ResumeSectionKey | null => (entry.key && SECTION_OF_LIST[entry.key]) || null;
 

@@ -31,8 +31,6 @@ export function AddQuestion({ entries, available, isSaving, onSave, onPickQuesti
   const [question, setQuestion] = useState("");
   const [answer, setAnswer] = useState("");
   const [error, setError] = useState<string | null>(null);
-  useUnsavedAnswer(picked === OWN && Boolean(question.trim() || answer.trim()), ADD_ROW);
-
   const submit = async (event?: FormEvent) => {
     event?.preventDefault();
     if (picked !== OWN) {
@@ -44,6 +42,8 @@ export function AddQuestion({ entries, available, isSaving, onSave, onPickQuesti
     if (problem) return;
     if (await onSave((onlyThis) => addChange(question, answer, onlyThis))) onDone();
   };
+  // The footer's Save changes and Cancel reach it too (2026-12-08).
+  useUnsavedAnswer(picked === OWN && Boolean(question.trim() || answer.trim()), ADD_ROW, { save: () => submit(), cancel: onDone });
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.key === "Escape") {
       event.preventDefault();

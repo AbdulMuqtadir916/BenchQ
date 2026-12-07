@@ -182,7 +182,15 @@ def opened_json(row: Resume, candidate, *, with_autofill: bool = False, editor: 
     for this read (`autofill.merged`: nothing is written), as the Autofill screen reads it with `editor`. Only these
     answers carry it, never the list or a save."""
     out = version_json(row, with_content=True)
-    return {**out, "autofill": autofill.merged(candidate, row, editor=editor)} if with_autofill else out
+    if with_autofill:
+        out["autofill"] = autofill.merged(candidate, row, editor=editor)
+        if not editor:
+            from backend.candidates.autofill_skills import skill_index
+            import os
+            out["skill_index"] = skill_index(out)
+            out["autofill_features"] = {"routing": os.getenv("BENCHQ_AUTOFILL_AI") == "on",
+                                        "drafts": os.getenv("BENCHQ_AUTOFILL_AI") == "on" and os.getenv("BENCHQ_AUTOFILL_DRAFTS") == "on"}
+    return out
 
 
 def base_json(base: BaseResume, number: int) -> dict:

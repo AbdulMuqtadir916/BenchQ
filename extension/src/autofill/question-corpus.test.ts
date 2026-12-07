@@ -90,9 +90,10 @@ const filled = () => {
 };
 
 describe("common application questions", () => {
-  it("all fill, but the three a guard keeps for the BDE: a travel share, a named place, yearly pay from an hourly rate", () => {
+  it("uses the saved travel limit and keeps named commute and incompatible salary questions manual", () => {
+    expect(filled().find(row => row.field.label === "Are you willing to travel up to 25%?")?.proposed).toBe("Yes");
     expect(filled().filter(({ status }) => status !== "ready").map(({ field: { label } }) => label)).toEqual([
-      "Current Salary", "Are you willing to travel up to 25%?", "Can you reliably commute to Atlanta, GA?",
+      "Current Salary", "Can you reliably commute to Atlanta, GA?",
     ]);
   });
 

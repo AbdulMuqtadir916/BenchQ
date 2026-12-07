@@ -2,14 +2,14 @@
 import { act, useEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { getResumeAnswers, getResumeFile, saveResumeAnswers } from "../api";
+import { getResumeAnswers, getResumeFile, routeQuestions, saveResumeAnswers } from "../api";
 import { fakeChrome, type FakeChrome } from "../test/fake-chrome";
 import { confirmationKey } from "./job-check";
 import { fileShownOnPage, fillChoice, fillField, flaggedFields, focusField, keepPageMemory, readTab, recallPageMemory, rejectedFields, removeDetectedAttachment, removeFileOnPage, scanTab, takeBackField, undoCount, undoFills, type TabScan } from "./tab-bridge";
 import type { AppliedForm, Connection, FieldKind, FillResult, PageSignals, ResumeFile, TabField } from "./types";
 import { forgetOpenTabs, forgetTabs, useAutofill } from "./use-autofill";
 
-vi.mock("../api", async (actual) => ({ ...await actual<typeof import("../api")>(), getResumeAnswers: vi.fn(), getResumeFile: vi.fn(), saveResumeAnswers: vi.fn() }));
+vi.mock("../api", async (actual) => ({ ...await actual<typeof import("../api")>(), getResumeAnswers: vi.fn(), getResumeFile: vi.fn(), saveResumeAnswers: vi.fn(), routeQuestions: vi.fn() }));
 vi.mock("./tab-bridge", () => ({
   scanTab: vi.fn(), readTab: vi.fn(), fillField: vi.fn(), fillChoice: vi.fn(), rejectedFields: vi.fn(), flaggedFields: vi.fn(), focusField: vi.fn(),
   undoFills: vi.fn(), undoCount: vi.fn(), takeBackField: vi.fn(), removeDetectedAttachment: vi.fn(), removeFileOnPage: vi.fn(), fileShownOnPage: vi.fn(),
@@ -104,6 +104,33 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => { root.unmount(); });
   vi.clearAllMocks();
+});
+
+describe("the AI step of an Autofill run (plan v4)", () => {
+  const employer = { question: "Current company", answer: "Globex", kind: "EDITED", key: "current-company", built: null };
+
+  it("fills the saved answer the AI matches to a question the rules left empty", async () => {
+    vi.mocked(getResumeAnswers).mockImplementation(async (_firm, _candidate, _resume, onSkills) => {
+      onSkills?.([], { routing: true, drafts: false });
+      return [...answers, employer];
+    });
+    vi.mocked(routeQuestions).mockResolvedValue({ mode: "on", matches: [{ index: 0, key: "current-company" }] });
+    vi.mocked(scanTab).mockResolvedValue(page([field("w", "Where do you work these days?")], onSite));
+    await mount();
+    await run(() => hook.autofill());
+    expect(routeQuestions).toHaveBeenCalledOnce();
+    expect(vi.mocked(routeQuestions).mock.calls[0]![3]).toEqual([{ label: "Where do you work these days?", kind: "text", options: [], section: "general" }]);
+    expect(fillField).toHaveBeenCalledWith(7, 0, expect.objectContaining({ fieldId: "w", write: expect.objectContaining({ value: "Globex" }) }));
+  });
+
+  it("asks nothing while the backend's switch is off", async () => {
+    vi.mocked(getResumeAnswers).mockResolvedValue([...answers, employer]);
+    vi.mocked(scanTab).mockResolvedValue(page([field("w", "Where do you work these days?")], onSite));
+    await mount();
+    await run(() => hook.autofill());
+    expect(routeQuestions).not.toHaveBeenCalled();
+    expect(fillField).not.toHaveBeenCalled();
+  });
 });
 
 describe("the résumé's file for the form (docs/02 §8.2)", () => {
@@ -310,7 +337,7 @@ describe("the picked résumé", () => {
     await run(() => hook.rescan());
     vi.mocked(getResumeAnswers).mockResolvedValue([custom("Email", "work@example.test"), custom("City", "Dallas")]);
     await pickResume("res-2");
-    expect(getResumeAnswers).toHaveBeenLastCalledWith("firm-1", "cand-1", "res-2");
+    expect(getResumeAnswers).toHaveBeenLastCalledWith("firm-1", "cand-1", "res-2", expect.any(Function));
     expect(hook.answeredFrom).toBe("res-2");
     expect(statuses()).toEqual([["a", "kept"], ["b", "ready"]]);
     expect(hook.rows![1]!.proposed).toBe("Dallas");
@@ -333,7 +360,7 @@ describe("scanning", () => {
   it("reviews the page when it opens", async () => {
     await mount();
     expect(scanTab).toHaveBeenCalledWith(7);
-    expect(getResumeAnswers).toHaveBeenCalledWith("firm-1", "cand-1", "res-1");
+    expect(getResumeAnswers).toHaveBeenCalledWith("firm-1", "cand-1", "res-1", expect.any(Function));
     expect(statuses()).toEqual([["a", "ready"], ["b", "ready"]]);
     expect(hook.fillCount).toBe(2);
     expect(hook.scanning).toBe(false);
@@ -821,7 +848,7 @@ describe("a run the panel leaves before it ends", () => {
 describe("an answer the BDE picks in the panel", () => {
   it("goes on a question that shows its answers, a sensitive one too, as any fill does", async () => {
     const radios = { ...field("q", "Have you worked here before?", "radio"), options: [{ id: "y", label: "Yes" }, { id: "n", label: "No" }] };
-    vi.mocked(scanTab).mockResolvedValue(page([radios, field("c", "I agree to the privacy policy", "checkbox")], onSite));
+    vi.mocked(scanTab).mockResolvedValue(page([radios, field("c", "Remember my username", "checkbox")], onSite));
     await mount();
     expect(hook.rows!.find((row) => row.field.id === "c")!.status).toBe("blocked");
     await run(() => hook.choose(hook.rows!.find((row) => row.field.id === "q")!, "No"));
@@ -1254,7 +1281,7 @@ describe("the form for Mark applied", () => {
   it("leaves out what must never be stored, and an upload is only its name", async () => {
     vi.mocked(scanTab).mockResolvedValue(page([
       field("s", "Social security number", "text", "123-45-6789"), field("d", "Date of birth", "date", "1990-01-01"),
-      field("c", "Credit card number", "text", "4111111111111111"), field("x", "Signature", "text", "Priya"),
+      field("c", "Credit card number", "text", "4111111111111111"), field("x", "Passport number", "text", "X1234567"),
       field("g", "Gender", "text", "Female"), field("r", "Resume", "file", "priya.pdf"), field("n", "Nickname", "text", "Pri"),
     ]));
     await mount();
@@ -1655,7 +1682,8 @@ describe("picking another résumé (07 Q24)", () => {
     await pickResume("res-2");
     expect(hook.staleCount).toBe(1);
     await run(() => hook.autofill());
-    expect(takeBackField).toHaveBeenCalledWith(7, 0, { scanId: 1, fieldId: "b" });
+    // No connection number on this test's connection, so no write context goes with it (plan v4, PR 1).
+    expect(takeBackField).toHaveBeenCalledWith(7, 0, { scanId: 1, fieldId: "b" }, undefined);
     expect(onPage).toEqual({ a: "priya@new.test", b: "" });
     expect(hook.staleCount).toBe(0);
   });
@@ -1863,5 +1891,49 @@ describe("while the panel asks whether the tab moved to another job (PR #140, se
       await running;
     });
     expect(hook.outcome).toMatchObject({ filled: 0, stopped: true });
+  });
+});
+
+describe("a field BenchQ couldn't fill (plan v4, PR 1)", () => {
+  const FAILED = "The form didn't accept this value.";
+  const email = () => ({ ...field("a", "Email"), stableId: "s-a" });
+  const remembered = { loadId: "load-1", lastScan: 1, autoSteps: false, handedBack: [["0:s-a", FAILED]], handedOptions: [["0:s-a", ""]] };
+  const rowA = () => hook.rows!.find((row) => row.field.id === "a")!;
+
+  it("stays the BDE's while the panel's memory of the page comes back, however many looks start meanwhile", async () => {
+    vi.mocked(scanTab).mockResolvedValue({ ...page([email()], onSite), loadId: "load-1" });
+    let release: (memory: unknown) => void = () => undefined;
+    vi.mocked(recallPageMemory).mockImplementation(() => new Promise((resolve) => { release = resolve; }));
+    await mount();
+    let second: Promise<void> = Promise.resolve();
+    await act(async () => { second = hook.rescan(); });
+    await act(async () => {
+      release(remembered);
+      await second;
+    });
+    await wait(5);
+    expect(rowA()).toMatchObject({ status: "manual", reason: FAILED, canRetry: true });
+    expect(recallPageMemory).toHaveBeenCalledTimes(1);
+  });
+
+  it("stays the BDE's on later looks, until Retry makes it fillable again", async () => {
+    vi.mocked(scanTab).mockResolvedValue(page([field("a", "Email")], onSite));
+    vi.mocked(fillField).mockResolvedValue({ status: "failed", current: "" });
+    await mount();
+    await run(() => hook.autofill());
+    expect(rowA()).toMatchObject({ status: "manual", canRetry: true });
+    await run(() => hook.rescan());
+    expect(rowA().status).toBe("manual");
+    await run(() => hook.retry(rowA()));
+    expect(rowA().status).toBe("ready");
+    expect(hook.fillCount).toBe(1);
+  });
+
+  it("is tried again once its options change", async () => {
+    const select = { ...field("a", "Email", "select"), stableId: "s-a", options: [{ id: "o1", label: "priya@example.test" }] };
+    vi.mocked(scanTab).mockResolvedValue({ ...page([select], onSite), loadId: "load-1" });
+    await keepPageMemory(7, "user-1:app-1", remembered);
+    await mount();
+    expect(rowA()).toMatchObject({ status: "ready" });
   });
 });

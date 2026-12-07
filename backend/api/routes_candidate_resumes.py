@@ -38,6 +38,7 @@ from backend.auth.policy import can_change_resume, can_manage_resume, require
 from backend.match import store as match_store
 from backend.auth.sessions import Principal
 from backend.candidates import autofill as autofill_answers
+from backend.candidates import autofill_assist as assist
 from backend.candidates import identity_check
 from backend.candidates import resume_file, upload_limit, versions
 from backend.candidates.profile_links import ProfileLink
@@ -175,6 +176,28 @@ def get_resume(firm_id: uuid.UUID, candidate_id: uuid.UUID, resume_id: uuid.UUID
     candidate = _candidate(db, firm_id, principal, candidate_id)
     row = versions.candidate_version(db, candidate, resume_id)
     return versions.opened_json(row, candidate, with_autofill=autofill, editor=editor)
+
+
+def _assist_version(db, firm_id, candidate_id, resume_id, principal):
+    _member_of(firm_id, principal)
+    candidate = _candidate(db, firm_id, principal, candidate_id)
+    if not can_manage_resume(principal, candidate):
+        raise _forbidden()
+    return versions.candidate_version(db, candidate, resume_id)
+
+
+@router.post("/{resume_id}/autofill/route")
+async def route_questions(firm_id: uuid.UUID, candidate_id: uuid.UUID, resume_id: uuid.UUID, body: assist.RoutingBatch,
+                          principal: Principal = Depends(require("resume.edit")), db: DbSession = Depends(get_db)):
+    version = _assist_version(db, firm_id, candidate_id, resume_id, principal)
+    return await assist.route(db, firm_id, body.fields, version.full_name)
+
+
+@router.post("/{resume_id}/autofill/draft")
+async def draft_question(firm_id: uuid.UUID, candidate_id: uuid.UUID, resume_id: uuid.UUID, body: assist.DraftRequest,
+                         principal: Principal = Depends(require("resume.edit")), db: DbSession = Depends(get_db)):
+    version = _assist_version(db, firm_id, candidate_id, resume_id, principal)
+    return await assist.draft(db, firm_id, body, versions.content_of(version))
 
 
 class AutofillIn(BaseModel):

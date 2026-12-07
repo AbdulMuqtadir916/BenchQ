@@ -19,6 +19,21 @@ export const LOCATION = "benchq:location";
 export const REFERRAL = "benchq:referral-source";
 
 export const KEY_TYPES: Record<string, EngineFieldType | null> = {
+  "relocation-assistance": null,
+  "pay-negotiable": null,
+  "full-time-available": null,
+  "hours-per-week": null,
+  "overtime-available": null,
+  "weekend-available": null,
+  "holiday-available": null,
+  "shift-availability": null,
+  "driver-license": null,
+  "other-employment": null,
+  "reliable-internet": null,
+  "home-workspace": null,
+  "clearance-investigation": null,
+  "prior-termination": null,
+  "previous-names": null,
   "full-name": "full-name",
   email: "email",
   phone: "phone",
@@ -30,6 +45,8 @@ export const KEY_TYPES: Record<string, EngineFieldType | null> = {
   // The résumé's headline. "Current job title" is the job held, `current-title`.
   "professional-title": null,
   summary: null,
+  "why-this-role": null,
+  "describe-project": null,
   // "H-1B" says which status, so it answers "Visa status". "Are you authorized to work?" takes WORK_AUTHORIZED.
   "work-auth-status": "visa-type",
   skills: null,
@@ -98,6 +115,14 @@ export const KEY_TYPES: Record<string, EngineFieldType | null> = {
   "disability-status": "eeo-disability",
   "sexual-orientation": "eeo-orientation",
   transgender: "eeo-transgender",
+  lgbtq: "eeo-lgbtq",
+  // The profile questions (2026-12-07): matched by their wordings, the backend's `ALSO` among them.
+  "address-county": null,
+  "phone-type": null,
+  "salary-currency": null,
+  "salary-range-min": null,
+  "salary-range-max": null,
+  "countries-to-work": null,
   [WORK_AUTHORIZED]: "work-authorization",
   [LOCATION]: "city-state",
   [REFERRAL]: "referral-source",

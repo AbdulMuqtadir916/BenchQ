@@ -209,8 +209,17 @@ function degreeFor(answer: string, options: FieldOption[]): string | null {
   const leveled = options.filter((option) => degreeLevel(option.label) !== null);
   if (!level || leveled.length < 2) return null;
   const same = leveled.filter((option) => degreeLevel(option.label) === level);
-  const named = same.filter((option) => LEVEL_NAME.test(canonical(option.label)));
-  return only(named.length > 0 ? named : same);
+  const discipline = (value: string) => {
+    const words = canonical(value);
+    if (/\b(?:b s|b sc|bs|bsc|m s|ms|msc|science degree|of science)\b/.test(words)) return "science";
+    if (/\b(?:b a|ba|m a|ma|of arts)\b/.test(words)) return "arts";
+    return null;
+  };
+  const subject = discipline(answer);
+  const specific = subject && same.filter(option => discipline(option.label) === subject);
+  if (specific && specific.length) return only(specific);
+  const named = same.filter(option => !discipline(option.label)).filter((option) => LEVEL_NAME.test(canonical(option.label)));
+  return only(named.length > 0 ? named : same.filter(option => !discipline(option.label)));
 }
 
 /** A saved "South Asian" is still "Asian" on a form that doesn't split it, like "Asian (Not Hispanic or Latino)". The
@@ -252,8 +261,11 @@ export function optionFor(saved: string, options: FieldOption[]): string | null 
   const status = statusOptionFor(answer, options);
   if (status !== undefined) return status;
   const sign = polarity(answer);
-  const signed = sign ? options.filter((option) => polarity(option.label) === sign) : [];
+  const conditional = /\b(only|unless|provided|if|at my own expense|at my expense|within|subject to)\b/;
+  if (sign && conditional.test(wanted)) return null;
+  const signed = sign ? options.filter((option) => polarity(option.label) === sign && !conditional.test(canonical(option.label))) : [];
   if (signed.length > 0) return only(signed);
+  if (sign && options.some(option => polarity(option.label) === sign && conditional.test(canonical(option.label)))) return null;
   const alike = SAME_THING.filter((phrases) => phrases.some((phrase) => hasPhrase(wanted, phrase))).flat();
   // A no keeps to options that say no: "Not Hispanic or Latino" is never "Hispanic or Latino".
   const reworded = options.filter((option) => alike.some((phrase) => hasPhrase(canonical(option.label), phrase)))

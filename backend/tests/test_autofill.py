@@ -390,14 +390,25 @@ def test_the_highest_degree_comes_with_its_field_and_gpa_and_each_school_with_it
 
 
 SELF_ID = ("gender", "pronouns", "race", "hispanic-latino", "veteran-status", "disability-status", "sexual-orientation",
-           "transgender")
+           "transgender", "lgbtq")
 
 
 PERSONAL = ("preferred-name", "middle-name", "address-line1", "address-line2", "address-postal", "portfolio-url",
             "nationality", "current-pay", "salary-expectation", "floor-rate", "onsite-work", "willing-to-travel", "commute",
             "over-18",
             "criminal-history", "background-check", "drug-test", "security-clearance", "non-compete", "government-work",
-            "relative-at-company", "former-employee", "accommodations", "essential-functions")
+            "relative-at-company", "former-employee", "accommodations", "essential-functions",
+            # The Autofill screen's profile questions (2026-12-07).
+            "address-county", "phone-type", "salary-currency", "salary-range-min", "salary-range-max", "countries-to-work")
+
+
+def test_the_profile_questions_take_their_types_and_how_forms_ask_them():
+    """Decided 2026-12-07: the county, phone type, salary currency and range, and countries to work in."""
+    types = {key: autofill.ANSWER_TYPES[key] for key in ("address-county", "phone-type", "salary-currency", "salary-range-min",
+                                                         "salary-range-max", "countries-to-work", "lgbtq")}
+    assert types == {"address-county": "text", "phone-type": "text", "salary-currency": "text", "salary-range-min": "number",
+                     "salary-range-max": "number", "countries-to-work": "texts", "lgbtq": "text"}
+    assert "County" in autofill.ALSO["address-county"] and "Phone type" in autofill.ALSO["phone-type"]
 
 
 def test_personal_questions_wait_for_the_bdes_answer_and_citizenship_is_the_profiles_status():

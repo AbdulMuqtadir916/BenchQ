@@ -419,3 +419,49 @@ describe("after a run", () => {
     expect(all("button").map(({ textContent }) => textContent)).not.toContain("Go to first field");
   });
 });
+
+describe("a form default (plan v4, PR 10)", () => {
+  it("says Default, and a saved answer's row doesn't", () => {
+    show([holding("Signature", true, "Priya Sharma", "same", { proposed: "Priya Sharma", isDefault: true }), holding("Email", true, "p@example.test")]);
+    expect(all("[data-slot='review-default']").map((tag) => tag.textContent)).toEqual(["Default"]);
+  });
+});
+
+describe("a field BenchQ couldn't fill (plan v4, PR 1)", () => {
+  it("offers Retry", () => {
+    const onRetry = vi.fn();
+    const failed = row("Email", true, "manual", { reason: "The form didn't accept this value.", canRetry: true });
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    act(() => { root!.render(<ReviewList rows={[failed]} isFilling={false} onGoTo={onGoTo} onRetry={onRetry} />); });
+    act(() => { host.querySelector<HTMLButtonElement>("[data-slot='review-retry']")!.click(); });
+    expect(onRetry).toHaveBeenCalledWith(failed);
+  });
+});
+
+describe("Draft with AI (plan v4)", () => {
+  const question = "Why do you want to work here?";
+  const ask = (current = "") => row(question, false, "manual", {
+    reason: "No answer in the bank.", field: { label: question, required: false, current, kind: "textarea" } as TabField,
+  });
+  const showWithDraft = (rows: ReviewRow[], onDraft: (kind: string) => Promise<string | null>) => {
+    show([]);
+    act(() => { root!.render(<ReviewList rows={rows} isFilling={false} onGoTo={onGoTo} onDraft={onDraft} />); });
+  };
+
+  it("shows the draft in the panel, and nothing goes onto the form", async () => {
+    const onDraft = vi.fn(async () => "Acme's work on payments matches my last five years.");
+    showWithDraft([ask()], onDraft);
+    const button = host.querySelector<HTMLButtonElement>("[data-slot='review-draft'] button")!;
+    expect(button.textContent).toBe("Draft with AI");
+    await act(async () => { button.click(); });
+    expect(onDraft).toHaveBeenCalledWith("interest");
+    expect(host.querySelector<HTMLTextAreaElement>("[data-slot='review-draft'] textarea")!.value).toBe("Acme's work on payments matches my last five years.");
+  });
+
+  it("isn't offered once the field holds an answer", () => {
+    showWithDraft([ask("Because")], vi.fn(async () => null));
+    expect(host.querySelector("[data-slot='review-draft']")).toBeNull();
+  });
+});

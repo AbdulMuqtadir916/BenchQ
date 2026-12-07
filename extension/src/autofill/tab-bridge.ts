@@ -4,7 +4,7 @@ import { racePartsFor } from "./race";
 import type {
   ChoiceList, ChoiceRequest, FieldOption, FieldTarget, FillRequest, FillResult, FrameRead, FrameScan, PageApi, PageJob, PageSignals, TabField,
   UndoResult,
-} from "./types";
+ WriteContext,} from "./types";
 
 /** The side panel's calls into a tab's page script. Each runs in the frames it names and returns their answers. */
 
@@ -22,7 +22,7 @@ export type TabScan = {
 };
 
 /** Every field's value now, by `frameId:fieldId`. `moved`: the page no longer matches its last scan. */
-export type TabRead = { values: Map<string, string>; moved: boolean; required?: Map<string, boolean> };
+export type TabRead = { values: Map<string, string>; moved: boolean; required?: Map<string, boolean>; hasExpiredNotice?: boolean };
 
 type PageMethod = Exclude<keyof PageApi, "version">;
 
@@ -79,12 +79,12 @@ export async function scanTab(tabId: number): Promise<TabScan> {
 }
 
 /** Clicks the form's "Add another" for a kind of history entry (#132) in the frame that has one: whether one was found. */
-export async function addEntryIn(tabId: number, kind: "education" | "work", shouldStop: ShouldStop = NEVER): Promise<boolean> {
+export async function addEntryIn(tabId: number, kind: "education" | "work", shouldStop: ShouldStop = NEVER, context?: WriteContext): Promise<boolean> {
   const frames = (await chrome.webNavigation.getAllFrames({ tabId })) ?? [];
   for (const { frameId } of frames.length > 0 ? frames : [{ frameId: MAIN_FRAME }]) {
     // Each frame's Add is a click on the page: asked again before each one (PR #140's review).
     if (shouldStop()) return false;
-    const [found] = await inFrames<boolean>({ tabId, frameIds: [frameId] }, "addEntry", [kind]).catch(() => []);
+    const [found] = await inFrames<boolean>({ tabId, frameIds: [frameId] }, "addEntry", [kind, context]).catch(() => []);
     if (found?.result === true) return true;
   }
   return false;
@@ -105,6 +105,7 @@ export async function readTab(tabId: number, { scanIds, unreadableFrames, unread
   return {
     values: new Map(reads.flatMap(({ frameId, result }) => Object.entries(result.values).map(([id, value]) => [`${frameId}:${id}`, value]))),
     required: new Map(reads.flatMap(({ frameId, result }) => Object.entries(result.required ?? {}).map(([id, complete]) => [`${frameId}:${id}`, complete]))),
+    hasExpiredNotice: reads.some(({ frameId, result }) => frameId === MAIN_FRAME && result.hasExpiredNotice === true),
     moved: reads.length !== scanIds.size || !reads.every(isScanned) || missing.unreadableFrames !== unreadableFrames
       || missing.unreadableApplicationFrames !== (unreadableApplicationFrames ?? 0),
   };
@@ -177,10 +178,16 @@ async function pickEach(target: Target, request: ChoiceRequest, options: FieldOp
   }
   await inFrames<boolean>(target, "closeChoices", [request]);
   let result: FillResult = { status: "filled", current: request.current };
+  let picked = 0;
+  const rollback = async (failure: FillResult) => {
+    if (picked && !shouldStop() && failure.status === "no-match" && !request.current) await inFrames<boolean>(target, "takeBack", [request]);
+    return failure;
+  };
   for (const label of labels) {
-    if (shouldStop()) return STALE;
+    if (shouldStop()) return rollback(STALE);
     result = await pickByLabel(target, { ...request, current: result.current }, label, shouldStop);
-    if (result.status !== "filled") return result;
+    if (result.status !== "filled") return rollback(result);
+    picked++;
   }
   return result;
 }
@@ -219,7 +226,7 @@ export async function fillChoice(tabId: number, frameId: number, request: Choice
   if (list.status === "changed") return { status: "changed", current: "" };
   if (shouldStop()) return stopIn(target, request);
   if (list.status === "open" && list.multiple && !request.location) {
-    const parts = (racePartsFor(answer, list.options) ?? answer.split(PARTS)).map((part) => part.trim()).filter(Boolean);
+    const parts = (request.items ?? racePartsFor(answer, list.options) ?? answer.split(PARTS)).map((part) => part.trim()).filter(Boolean);
     if (parts.length > 1) return pickEach(target, request, list.options, parts, shouldStop);
   }
   let optionId = fits(list) ?? (list.status === "open" ? fits(await ask("searchChoices")) : null);
@@ -254,8 +261,8 @@ export async function focusField(tabId: number, frameId: number, target: FieldTa
 }
 
 /** Takes back BenchQ's fill of one field while the BDE hasn't changed it: true when it went back. */
-export async function takeBackField(tabId: number, frameId: number, target: FieldTarget): Promise<boolean> {
-  const [answer] = await inFrames<boolean>({ tabId, frameIds: [frameId] }, "takeBack", [target]);
+export async function takeBackField(tabId: number, frameId: number, target: FieldTarget, context?: WriteContext): Promise<boolean> {
+  const [answer] = await inFrames<boolean>({ tabId, frameIds: [frameId] }, "takeBack", [context ? { ...target, context } : target]);
   return answer?.result ?? false;
 }
 
@@ -277,8 +284,8 @@ export async function fileShownOnPage(tabId: number, name: string): Promise<bool
   return answers.some(({ result }) => result);
 }
 
-export async function undoFills(tabId: number): Promise<UndoResult> {
-  const answers = await inFrames<UndoResult>({ tabId, allFrames: true }, "undo", []);
+export async function undoFills(tabId: number, context?: WriteContext): Promise<UndoResult> {
+  const answers = await inFrames<UndoResult>({ tabId, allFrames: true }, "undo", context ? [context] : []);
   return answers.reduce((total, { result }) => ({
     restored: total.restored + result.restored, kept: total.kept + result.kept, skipped: total.skipped + result.skipped,
   }), { restored: 0, kept: 0, skipped: 0 });

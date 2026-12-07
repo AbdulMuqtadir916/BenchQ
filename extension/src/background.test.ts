@@ -35,12 +35,12 @@ describe("opening a job", () => {
   it("opens the URL and connects the new tab", async () => {
     const tabId = await open();
     expect(fake.tabs.create).toHaveBeenCalledWith({ url: details.job.url });
-    expect(stored(tabId)).toEqual({ ...details, tabId, confirmedHosts: [] });
+    expect(stored(tabId)).toEqual({ ...details, tabId, generation: expect.any(String), confirmedHosts: [] });
   });
 
   it("stores ids and the job's summary, never candidate answers", async () => {
     const tabId = await open();
-    expect(Object.keys(stored(tabId)!).sort()).toEqual(["applicationId", "candidateId", "confirmedHosts", "job", "tabId", "userId"]);
+    expect(Object.keys(stored(tabId)!).sort()).toEqual(["applicationId", "candidateId", "confirmedHosts", "generation", "job", "tabId", "userId"]);
   });
 
   it("focuses the tab it already has instead of opening a duplicate", async () => {
@@ -206,6 +206,33 @@ describe("using the tab that shows the job (#130)", () => {
     expect(await send({ type: "connect-tab", connection: details, tabId: 42 })).toEqual({ ok: true, tabId: 42 });
     expect(stored(42)).toMatchObject({ applicationId: details.applicationId, tabId: 42, confirmedHosts: [] });
     expect(stored(before)).toBeUndefined();
+  });
+});
+
+describe("a tab moved to another candidate's application (plan v4, PR 1)", () => {
+  const forB = { ...details, applicationId: "app-b", candidateId: "cand-b" };
+
+  it("keeps the earlier application's ids, and a new connection number", async () => {
+    await send({ type: "connect-tab", connection: details, tabId: 42 });
+    const first = stored(42)!;
+    expect(first.previous).toBeUndefined();
+    await send({ type: "connect-tab", connection: forB, tabId: 42 });
+    expect(stored(42)).toMatchObject({ applicationId: "app-b", previous: { applicationId: details.applicationId, candidateId: details.candidateId } });
+    expect(stored(42)!.generation).not.toBe(first.generation);
+  });
+
+  it("keeps them through a reconnect to the same application, and after a disconnect", async () => {
+    await send({ type: "connect-tab", connection: details, tabId: 42 });
+    await send({ type: "disconnect-tab", tabId: 42 });
+    await send({ type: "connect-tab", connection: forB, tabId: 42 });
+    await send({ type: "connect-tab", connection: forB, tabId: 42 });
+    expect(stored(42)!.previous).toEqual({ applicationId: details.applicationId, candidateId: details.candidateId });
+  });
+
+  it("has none on a tab that only ever served one application", async () => {
+    await send({ type: "connect-tab", connection: details, tabId: 42 });
+    await send({ type: "connect-tab", connection: details, tabId: 42 });
+    expect(stored(42)!.previous).toBeUndefined();
   });
 });
 

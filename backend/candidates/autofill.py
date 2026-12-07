@@ -60,6 +60,21 @@ FIXED, EDITED, CUSTOM = "FIXED", "EDITED", "CUSTOM"
 # date format) ends every edit of that question, on every version, once it's deployed. To keep them, the same change
 # rewrites the stored `over` values (a migration).
 QUESTIONS: dict[str, str] = {
+    "relocation-assistance": "Do you need relocation assistance?",
+    "pay-negotiable": "Is your expected pay negotiable?",
+    "full-time-available": "Are you available to work full-time?",
+    "hours-per-week": "How many hours per week can you work?",
+    "overtime-available": "Can you work overtime?",
+    "weekend-available": "Can you work weekends?",
+    "holiday-available": "Can you work holidays?",
+    "shift-availability": "Which shifts can you work?",
+    "driver-license": "Do you have a valid driver's license?",
+    "other-employment": "Do you currently hold another job?",
+    "reliable-internet": "Do you have reliable internet access?",
+    "home-workspace": "Do you have a dedicated home workspace?",
+    "clearance-investigation": "Are you willing to undergo a security clearance investigation?",
+    "prior-termination": "Have you ever been terminated or asked to resign?",
+    "previous-names": "What other names have you used?",
     "full-name": "What is your full name?",
     "email": "What is your email address?",
     "phone": "What is your phone number?",
@@ -70,6 +85,8 @@ QUESTIONS: dict[str, str] = {
     "address-country": "Which country do you live in?",
     "professional-title": "What is your professional title?",
     "summary": "Give a short professional summary.",
+    "why-this-role": "Why are you interested in this role?",
+    "describe-project": "Describe a relevant project.",
     "work-auth-status": "What is your work authorization?",
     "skills": "What are your skills?",
     "current-company": "Who is your current or most recent employer?",
@@ -128,6 +145,14 @@ QUESTIONS: dict[str, str] = {
     "former-employee": "Have you worked for the company before?",
     "accommodations": "Do you need accommodations during the hiring process?",
     "essential-functions": "Can you perform the job's essential functions, with or without reasonable accommodation?",
+    # The Autofill screen's profile questions (decided 2026-12-07): the county, the phone's type, the expected salary's
+    # currency and range, and the countries the candidate wants to work in. Never built: the BDE answers them.
+    "address-county": "What county do you live in?",
+    "phone-type": "What type of phone number is it?",
+    "salary-currency": "In which currency is your expected salary?",
+    "salary-range-min": "What is the lowest annual salary you would accept?",
+    "salary-range-max": "What is the highest annual salary you are looking for?",
+    "countries-to-work": "Which countries do you want to work in?",
     # Voluntary self-identification (decided 2026-11-11): the profile doesn't hold it, so it's never built; the BDE adds
     # the candidate's own answer on the Autofill screen, for that version. Never logged; the extension leaves these
     # answers out of the form saved with an application (docs/02 §8.1).
@@ -139,6 +164,7 @@ QUESTIONS: dict[str, str] = {
     "disability-status": "Do you have a disability?",
     "sexual-orientation": "What is your sexual orientation?",
     "transgender": "Do you identify as transgender?",
+    "lgbtq": "Do you identify as LGBTQ+?",
 }
 YEARS = QUESTIONS["years-experience"]
 
@@ -146,9 +172,25 @@ YEARS = QUESTIONS["years-experience"]
 # texts), number, boolean, date ("YYYY-MM-DD") or entries: a list of records, changed in the résumé itself and never
 # edited here, since an edit's `over` would be a copy of the whole list (07 Q42).
 ANSWER_TYPES: dict[str, str] = {
+    "relocation-assistance": "boolean",
+    "pay-negotiable": "boolean",
+    "full-time-available": "boolean",
+    "hours-per-week": "number",
+    "overtime-available": "boolean",
+    "weekend-available": "boolean",
+    "holiday-available": "boolean",
+    "shift-availability": "texts",
+    "driver-license": "boolean",
+    "other-employment": "boolean",
+    "reliable-internet": "boolean",
+    "home-workspace": "boolean",
+    "clearance-investigation": "boolean",
+    "prior-termination": "boolean",
+    "previous-names": "text",
     "full-name": "text", "email": "text", "phone": "text", "linkedin-url": "text", "github-url": "text",
     "address-city": "text", "address-region": "text", "address-country": "text", "professional-title": "text",
-    "summary": "text", "work-auth-status": "text", "skills": "texts", "current-company": "text", "current-title": "text",
+    "summary": "text", "why-this-role": "text", "describe-project": "text",
+    "work-auth-status": "text", "skills": "texts", "current-company": "text", "current-title": "text",
     "work-history": "entries", "education-degree": "text", "education-field": "text", "education-school": "text",
     "graduation-year": "number", "education-grade": "text",
     "education-history": "entries", "projects": "entries", "awards": "entries", "certifications": "texts",
@@ -165,12 +207,17 @@ ANSWER_TYPES: dict[str, str] = {
     "relative-at-company": "boolean", "former-employee": "boolean", "accommodations": "boolean",
     "essential-functions": "boolean",
     "gender": "text", "pronouns": "text", "race": "text", "hispanic-latino": "text", "veteran-status": "text",
-    "disability-status": "text", "sexual-orientation": "text", "transgender": "text",
+    "address-county": "text", "phone-type": "text", "salary-currency": "text", "salary-range-min": "number",
+    "salary-range-max": "number", "countries-to-work": "texts",
+    "disability-status": "text", "sexual-orientation": "text", "transgender": "text", "lgbtq": "text",
 }
 # Other wordings forms use for a fixed question that has no field type of its own, sent as its `also` on the
 # extension's read (docs/02 §8.1), so the extension matches any of them as it does a saved question's. Wordings live
 # here as data, not in the extension's tables (07 Q35).
 ALSO: dict[str, list[str]] = {
+    "shift-availability": ["Shift availability", "Which shifts are you available to work?"],
+    "weekend-available": ["Are you available to work weekends?"],
+    "hours-per-week": ["How many hours a week can you work?"],
     "visa-transfer": ["Do you need an H-1B transfer?", "Will you require an H1B visa transfer?",
                       "Do you require a visa transfer?"],
     "work-settings": ["Are you open to remote, hybrid or onsite work?", "Work arrangement preference",
@@ -188,6 +235,16 @@ ALSO: dict[str, list[str]] = {
     # How forms ask the floor rate (2026-11-12).
     "floor-rate": ["Floor rate", "What is the lowest rate you would accept?", "Minimum acceptable rate", "Minimum rate",
                    "Lowest acceptable rate", "Minimum hourly rate"],
+    # The Autofill screen's profile questions (2026-12-07).
+    "address-county": ["County", "County of residence", "Current county", "Which county do you live in?"],
+    "phone-type": ["Phone type", "Phone device type", "Type of phone", "Phone number type"],
+    "salary-currency": ["Currency", "Salary currency", "Compensation currency", "Preferred currency"],
+    "salary-range-min": ["Minimum salary", "Salary range minimum", "Minimum expected salary", "Desired salary minimum",
+                         "Expected salary from", "Minimum annual salary"],
+    "salary-range-max": ["Maximum salary", "Salary range maximum", "Maximum expected salary", "Desired salary maximum",
+                         "Expected salary to", "Maximum annual salary"],
+    "countries-to-work": ["Countries where you want to work", "Which countries are you willing to work in?",
+                          "Preferred countries", "Countries you would like to work in"],
 }
 # How much one version keeps (docs/02 §8.4): a question, a text answer, a list's items and each item, the questions
 # the user adds.
@@ -583,11 +640,14 @@ def merged(candidate, version, today: date | None = None, *, editor: bool = Fals
             out.append({**fixed, "replaced": edit["answer"]} if edit is not None else fixed)
     # A question the user added in words a fixed question took later shows only while that one has no answer: each
     # question once.
-    shown = {entry["question"] for entry in out if entry["answer"] is not None}
-    own = [entry for entry in added if entry["question"] not in shown]
+    def fixed_wordings(entry):
+        return {wording(q) for q in [entry["question"], *ALSO.get(entry["key"], [])]}
+
+    shown = {q for entry in out if entry["answer"] is not None for q in fixed_wordings(entry)}
+    own = [entry for entry in added if wording(entry["question"]) not in shown]
     # The editor lists an unanswered fixed question as a placeholder: an added question in its words stands for it.
-    asked = {entry["question"] for entry in own}
-    out = [entry for entry in out if entry["answer"] is not None or entry["question"] not in asked]
+    asked = {wording(entry["question"]) for entry in own}
+    out = [entry for entry in out if entry["answer"] is not None or fixed_wordings(entry).isdisjoint(asked)]
     out.extend({"question": entry["question"], "answer": entry["answer"], "kind": CUSTOM,
                 **({"also": entry["also"]} if entry["also"] else {})}
                for entry in own)
@@ -612,6 +672,8 @@ def _checked(key: str, answer):
         if items and len(items) <= MAX_ITEMS and all(len(item) <= MAX_ITEM for item in items):
             return items
     if kind == "number" and isinstance(answer, (int, float)) and not isinstance(answer, bool) and 0 <= answer < 10**7:
+        if key == "hours-per-week" and (not 1 <= answer <= 80 or int(answer) != answer):
+            raise Refused("Enter a whole number of hours from 1 to 80.")
         return _number(answer)
     if kind == "boolean" and isinstance(answer, bool):
         return answer
