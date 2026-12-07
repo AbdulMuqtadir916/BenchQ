@@ -1,0 +1,24 @@
+{
+  "schemaVersion": "2.2",
+  "description": "BenchQ: recreate the running release with new configuration",
+  "parameters": {
+    "configVersion": {
+      "type": "String",
+      "allowedPattern": "^[0-9]{1,9}$"
+    }
+  },
+  "mainSteps": [
+    {
+      "action": "aws:runShellScript",
+      "name": "run",
+      "inputs": {
+        "timeoutSeconds": "7200",
+        "runCommand": [
+          "export HOME=/root",
+          "cd /opt/benchq",
+          "exec python3 -m operations.deployer.deploy refresh-config --config-version '{{ configVersion }}'"
+        ]
+      }
+    }
+  ]
+}

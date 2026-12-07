@@ -277,7 +277,7 @@ Routine deployments can have downtime; this plan does not promise zero-downtime 
 |---|---|---|
 | Before production changes | Hold candidate and alert; leave current release serving | Resolve failed checks or configuration |
 | Backup fails before migration | Confirm unchanged DB, resume previous services, alert | Repair backup/verification failure |
-| Migration fails and a complete transaction rollback is confirmed | Verify original revision and integrity, resume previous services, alert | Investigate migration |
+| Migration fails and a complete transaction rollback is confirmed | Verify original revision and integrity, resume previous services, alert. The deployer cannot confirm this, so it keeps maintenance on instead (`operations/DEPLOYER.md`) | Investigate migration |
 | Migration result is partial or unknown, including interrupted execution | Keep maintenance mode and processing paused; alert; block retries | Inspect state, then choose corrective migration or restore |
 | App validation fails without a schema change | Restore previous image pair and valid configuration; verify before reopening; alert | Investigate release |
 | Migration succeeds but app validation fails | Stop candidate API/worker; restore tested previous image pair and valid configuration; keep upgraded schema; verify and alert | Investigate release; intervene if rollback fails |
@@ -313,12 +313,14 @@ these are assigned setup tasks rather than an unresolved access concern.
 
 ### Implementation tracker
 
-Last updated: **2026-12-03**. Status: **combined PR 1 open and awaiting backend-owner review**.
-Branch: `chore/frontend-docker`; [PR #178](https://github.com/AbdulMuqtadir916/BenchQ/pull/178)
-is the combined PR. The user selected read-only production validation; scoped commits contain only CI/CD
+Last updated: **2026-12-03**. Status: **PR 1 merged; PR 2 implemented on `feat/cicd-automation`, awaiting
+review**. [PR #178](https://github.com/AbdulMuqtadir916/BenchQ/pull/178) (merged as `6161cc75`) is PR 1. PR 2
+uses AWS SSM for server access, S3 for off-server backups and a Slack webhook for alerts (chosen 2026-12-03);
+setup and limits are in [operations/DEPLOYER.md](../operations/DEPLOYER.md). Publishing and deployment are off.
+The PR 1 notes below are history. The user selected read-only production validation; scoped commits contain only CI/CD
 work. Unrelated cost guides, `aws-setup.md`, and QA files are excluded. Base main is `466dbfee`, merged in
 `1be50143`. Hosted CI passed on `75f3606e`; the review fixes below need their own CI run. Production is unchanged.
-Next: finish review/merge of combined PR 1, then start **T05** in PR 2. T09–T16 remain uncompleted setup/rollout tasks.
+Next: review PR 2, then **T09**. T09–T16 remain uncompleted setup/rollout tasks.
 
 **Review fixes (2026-12-03):** startup migration failures log their masked message and traceback; standalone
 output is limited to the frontend image, so a host `next start` is unchanged; readiness reports its own refusal
@@ -338,7 +340,9 @@ include credentials, personal data, or sensitive command output in evidence. Upd
 | T03 | Done locally; review/merge pending | Exact tested-pair authorization, root-only record checks, immutable baked build identity, and strict default schema rejection added. Actual per-release image/data compatibility evidence still belongs to T05/T11. |
 | T04 | Done locally; review/merge pending | Validation-only API/worker startup, business-route 503 gate, worker process/freshness checks, read-only DB/API identity readiness, and backend commit/mode health fields added. |
 | T07 | Done locally; review/merge pending | Common startup helper preserves local migration default, suppresses it for validation/deployer ownership, and never execs the app after migration failure. Production activation remains T13. |
-| T05, T06, T08 | Pending in PR 2 | Begin after combined PR 1 merges. |
+| T05 | Implemented; review pending | `release.yml` reuses CI on the merged commit, publishes both images, tests the production baseline and writes the manifest. Compatibility test run locally with real images and a throwaway probe migration. No workflow run or GHCR push yet. |
+| T06 | Implemented; review pending | `operations/deployer/`: lock, journal, configuration versions, capacity checks, verified off-server backup, rollback, Slack alerts. Decisions tested against a fake host; database, backup and restore commands run against a throwaway Postgres. No server or AWS run. |
+| T08 | Implemented; review pending | Deploy and configuration-refresh jobs call restricted SSM documents; serialized, never cancelled, off behind two repository variables. Rotation and concurrency rehearsals remain T11. |
 | T09–T16 | Pending | Assigned setup, rehearsals, acceptance, activation, and handoff below. |
 
 **Verification evidence (2026-12-02):**
