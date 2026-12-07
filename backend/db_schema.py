@@ -95,16 +95,22 @@ def check_schema_at_head() -> None:
 
 def upgrade_database() -> None:
     """Bring the database to head. A database with tables but no Alembic history is refused, with the fix. It runs
-    first in the start scripts, so its connect timeout is what stops an unreachable database hanging the start."""
+    first in the start scripts, so its connect timeout is what stops an unreachable database hanging the start.
+
+    Everything runs on the one connection that holds the advisory lock, so there is exactly one connect and it carries
+    the timeout: the schema read here and the migration itself (Alembic's "sharing a connection" recipe, through
+    `cfg.attributes["connection"]`, read by backend/migrations/env.py)."""
     engine = create_engine(DATABASE_URL, poolclass=pool.NullPool,
                            connect_args={"connect_timeout": UPGRADE_CONNECT_TIMEOUT_SECONDS})
     try:
         with engine.connect() as lock_conn:
+            # pg_advisory_lock is session-level: it outlives the commits below and is held until the unlock.
             lock_conn.execute(text("SELECT pg_advisory_lock(:k)"), {"k": _ADVISORY_LOCK_KEY})
             try:
-                _upgrade_locked(engine)
+                _upgrade_locked(lock_conn)
             finally:
                 lock_conn.execute(text("SELECT pg_advisory_unlock(:k)"), {"k": _ADVISORY_LOCK_KEY})
+                lock_conn.commit()
     finally:
         engine.dispose()
 
@@ -117,8 +123,12 @@ class UnstampedDatabaseError(RuntimeError):
     """The database has tables but no `alembic_version`: the old startup path built it and it was never stamped."""
 
 
-def _upgrade_locked(engine) -> None:
-    tables = set(inspect(engine).get_table_names())
+def _upgrade_locked(conn) -> None:
+    tables = set(inspect(conn).get_table_names())
+    # SQLAlchemy 2.x autobegan a transaction for the lock and this read. Alembic treats a connection that is already
+    # in a transaction as the caller's and never commits it, so the migration's DDL would be rolled back when the
+    # connection closes. Ending it here lets env.py's begin_transaction() open and commit its own.
+    conn.commit()
     if "alembic_version" not in tables and tables:
         raise UnstampedDatabaseError(
             "This database has tables but no Alembic history: the old startup path built it and it was never "
@@ -127,4 +137,6 @@ def _upgrade_locked(engine) -> None:
             "(`docker compose up -d --build backend`), then come back to this branch; or\n"
             "  2. start empty: `docker compose down -v` (this deletes the database volume), then bring it up again."
         )
-    command.upgrade(_config(), "head")
+    cfg = _config()
+    cfg.attributes["connection"] = conn
+    command.upgrade(cfg, "head")

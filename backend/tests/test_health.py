@@ -299,6 +299,36 @@ def test_the_migration_connects_with_a_timeout_but_no_statement_limit(monkeypatc
     assert seen[0]["connect_args"] == {"connect_timeout": db_schema.UPGRADE_CONNECT_TIMEOUT_SECONDS}
 
 
+def test_every_connection_the_real_upgrade_opens_has_the_connect_timeout():
+    """The real path, Alembic and backend/migrations/env.py included (nothing mocked): every connect carries the 5 s
+    timeout. env.py's own engine has none, so the upgrade must run on the lock's connection, not open another (review
+    on #179: the timeouts were [5, 5, 5, None]). The test database is at head, so the upgrade changes nothing."""
+    from sqlalchemy import event, text
+    from sqlalchemy.engine import Engine
+
+    timeouts = []
+
+    def record(dialect, conn_rec, cargs, cparams):
+        timeouts.append(cparams.get("connect_timeout"))
+
+    event.listen(Engine, "do_connect", record)
+    try:
+        db_schema.upgrade_database()
+    finally:
+        event.remove(Engine, "do_connect", record)
+    assert timeouts == [db_schema.UPGRADE_CONNECT_TIMEOUT_SECONDS], timeouts
+
+    # The lock was released and nothing was left uncommitted: another session takes the lock and sees head.
+    engine = db_schema.probe_engine()
+    try:
+        with engine.connect() as conn:
+            assert conn.execute(text("SELECT pg_try_advisory_lock(:k)"), {"k": db_schema._ADVISORY_LOCK_KEY}).scalar()
+            conn.execute(text("SELECT pg_advisory_unlock(:k)"), {"k": db_schema._ADVISORY_LOCK_KEY})
+        assert db_schema.current_revision(engine) == db_schema.head_revision()
+    finally:
+        engine.dispose()
+
+
 # ── The deployment's checks (docker-compose.yml) ─────────────────────────────
 
 def _service(text: str, name: str) -> str:
