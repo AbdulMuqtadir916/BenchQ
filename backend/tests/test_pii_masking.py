@@ -197,7 +197,8 @@ def test_a_whole_resumes_header_masks_an_address_standing_alone_and_the_body_kee
     for kept in ("Senior .NET Developer", "Hyderabad, India", "asp.net/MVC", "socket.io/redis",
                  "Skills: asp.net, socket.io, h2o.ai"):
         assert kept in sent, (kept, sent)
-    assert "mysite.dev/demo" in sent          # the known limit: a two-part address below the header, nothing around it
+    # Was the known limit (a two-part address below the header, nothing around it) until the body rule (2026-12-08).
+    assert "mysite.dev/demo" not in sent
     assert masked.unmask(sent) == RESUME
 
 
@@ -218,14 +219,11 @@ def test_a_tool_below_or_inside_the_header_stays(text):
     assert Masked().mask(text, header=True) == text.replace("Asha Verma", "[NAME]")
 
 
-def test_a_tool_standing_alone_in_the_header_is_masked_and_comes_back():
-    """The cost of the header rule, kept in the docstring; since a masked site takes its other mentions with it
-    (2026-12-08), the skills section's mention goes too. Both come back."""
+def test_a_tool_standing_alone_in_the_header_stays_when_the_skills_name_it():
+    """Was masked, with its skills mention, until the skills section became the résumé's tool list (2026-12-08)."""
     masked = Masked()
     text = "ASHA VERMA | Java | socket.io\nSkills: socket.io, Java"
-    sent = masked.mask(text, header=True)
-    assert sent == "[NAME] | Java | [LINK_1]\nSkills: [LINK_1], Java"
-    assert masked.unmask(sent) == text
+    assert masked.mask(text, header=True) == "[NAME] | Java | socket.io\nSkills: socket.io, Java"
 
 
 @pytest.mark.parametrize("text,private", [
@@ -320,3 +318,78 @@ def test_a_two_word_name_of_short_words_is_still_masked_in_any_capitals():
     masked = Masked()
     sent = masked.mask("JO LI\nJo Li led the team; jo li too.", name="Jo Li")
     assert "jo li" not in sent.lower() and sent.count("[NAME]") == 3, sent
+
+
+# ── The résumé's skills as its tool list, the candidate's own links, and the body rule (2026-12-08) ─────────────
+
+BODY = ("ASHA VERMA\nHyderabad | asha.verma@example.test\n\nTECHNICAL SKILLS\nLanguages: Java, Python\n"
+          "Realtime: Socket.IO, ASP.NET Core\n\nPROFESSIONAL EXPERIENCE\n"
+          "Built chat on Socket.IO and ASP.NET at Acme; my demos are at ashbuilds.dev/work and asha-codes.in.\n"
+          "Deployed on Fly.io.\n\nEDUCATION\nB.Tech in Computer Science, B.Com minor\n")
+
+
+def test_a_site_in_the_body_is_masked_unless_the_skills_name_it():
+    masked = Masked()
+    sent = masked.mask(BODY, header=True)
+    assert "ashbuilds" not in sent and "asha-codes" not in sent, sent
+    assert "Built chat on Socket.IO and ASP.NET at Acme" in sent and "Realtime: Socket.IO, ASP.NET Core" in sent
+    assert "B.Tech in Computer Science, B.Com minor" in sent           # a degree, not a site
+    assert masked.unmask(sent) == BODY
+
+
+def test_a_tool_only_in_a_bullet_is_masked_and_comes_back():
+    """The body rule's cost, kept in the docstring: "Fly.io" isn't under the skills."""
+    masked = Masked()
+    sent = masked.mask(BODY, header=True)
+    assert "Deployed on [LINK_3]." in sent and masked.unmask(sent) == BODY
+
+
+@pytest.mark.parametrize("text,header", [
+    ("Dev\n\nEXPERIENCE\nBuilt on Socket.IO; demos at ashbuilds.dev.", True),                # no skills section
+    ("Headline: Java\n\nSKILLS\n  1. Web: Java\n\nROLE 1: Dev\n  1. Built on Socket.IO.", False),   # a part of one
+])
+def test_the_body_rule_needs_a_whole_resume_with_a_skills_section(text, header):
+    assert Masked().mask(text, header=header) == text
+
+
+@pytest.mark.parametrize("text", [
+    "Skills: Java\n\nEXPERIENCE\nUsed socket.io-client, com.google.cloud and Microsoft.AspNetCore.App.",
+    "Skills: Java\n\nEXPERIENCE\nNode.js, Vue.js and e.g. U.S. clients; M.Tech, B.E.",
+])
+def test_the_body_rule_leaves_what_is_no_site(text):
+    assert Masked().mask(text, header=True) == text
+
+
+def test_a_labelled_site_under_the_skills_is_still_masked_everywhere():
+    masked = Masked()
+    text = "ASHA VERMA | ashbuilds.dev\nSkills: Java | Portfolio: ashbuilds.dev\n\nEXPERIENCE\nSee ashbuilds.dev."
+    sent = masked.mask(text, header=True)
+    assert "ashbuilds" not in sent and masked.unmask(sent) == text
+
+
+def test_skills_given_are_the_tool_list_and_the_text_is_not_read_for_one():
+    """The tailor passes its stored skills: its numbered text's SKILLS block runs into the roles."""
+    text = "Contact line: Austin | socket.io\n\nROLE 1: Dev\n  1. Built on Socket.IO."
+    assert Masked().mask(text, skills=["Java, Socket.IO"]) == text
+    assert "[LINK_1]" in Masked().mask(text, skills=["Java"])
+
+
+@pytest.mark.parametrize("sites,text,private", [
+    (["https://ashbuilds.dev"], "Wrote it up at ashbuilds.dev/blog.", "ashbuilds"),
+    (["HTTPS://www.AshBuilds.Dev/"], "Skills: Java, ashbuilds.dev", "ashbuilds"),     # mine, though under skills
+    (["kaggle.com/asha"], "Top 5% at Kaggle.com/Asha/titanic.", "kaggle"),
+])
+def test_the_candidates_own_links_are_masked_wherever_they_are(sites, text, private):
+    masked = Masked()
+    sent = masked.mask(text, name="Asha Verma", sites=sites)
+    assert private not in sent.lower() and masked.unmask(sent) == text, sent
+
+
+def test_an_own_link_on_a_shared_host_takes_the_candidates_pages_not_the_host():
+    """A GitHub link masks the candidate's pages; "GitHub.com" alone stays. Another host's page under the candidate's
+    goes as a masked site's other mentions do (`_same_sites`), and comes back."""
+    masked = Masked()
+    text = "Code on GitHub.com; mine: github.com/asha/sdk, gitlab.com/asha/x; gitlab.com/others."
+    sent = masked.mask(text, sites=["github.com/asha/sdk", "gitlab.com/asha", "", None, "no-site"])
+    assert sent == "Code on GitHub.com; mine: [GITHUB_1], [LINK_1]; [LINK_2]."
+    assert masked.unmask(sent) == text

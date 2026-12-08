@@ -483,3 +483,16 @@ def test_a_portfolio_in_the_contact_line_goes_out_masked_in_a_bullet_too(monkeyp
     _run({**PRIVATE_BASE, "header": header, "experience": [first_role, BASE["experience"][1]]})
     for call in seen:
         assert "ashbuilds" not in (call["prompt"] + call["system"]).lower(), _name(call)
+
+
+def test_a_projects_own_link_goes_out_masked_wherever_a_bullet_mentions_it(monkeypatch):
+    """2026-12-08: the stored projects' links are the candidate's own (`pii.Masked.mask`'s `sites`); the numbered text
+    never shows them, a bullet may."""
+    seen = []
+    project = {**BASE["projects"][0], "url": "https://kaggle.com/asha-v",
+               "bullets": BASE["projects"][0]["bullets"] + ["Notebooks at Kaggle.com/asha-v/titanic."]}
+    _replies_from(monkeypatch, [ANALYSIS, DRAFT, REVIEW, DRAFT, VERIFY], seen)
+    _run({**PRIVATE_BASE, "projects": [project]})
+    assert "[LINK_1]" in seen[0]["prompt"]
+    for call in seen:
+        assert "kaggle.com/asha" not in (call["prompt"] + call["system"]).lower(), _name(call)

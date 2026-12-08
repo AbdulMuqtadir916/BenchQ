@@ -9,19 +9,27 @@ wherever the model wrote its code. Nothing is stored: the codes live only for on
   assistant's finder too): 10 to 15 digits, alone or in parts ("+1 (469) 555-0182", "+91 98765 43210"), however two
   are joined, with digits beside them that could be part of one; a date beside one is left alone.
 - **Links without "https://" or "www."** are told from a tool's name by where they sit and their shape, never by
-  their capitals or a list of tools (Abdul's reviews, 2026-12-02 and 12-03): one after a label ("Portfolio:
-  ashaverma.dev"), one holding the candidate's name ("asha-verma.dev"), one standing alone between the separators of a
-  contact line ("asha@x.com | ashbuilds.dev"), or one with three or more parts ending in a web suffix
-  ("mydemos.vercel.app", "asha.github.io"). A contact line holds an email or a phone number, is labelled as one
-  ("Contact: …"), or, in a whole résumé (the parser's), sits in its header: the first lines, before the first section
-  heading ("Summary", "Skills: …"). Once a site is masked by any of these, or written in full ("https://…"), every
-  other mention of it is too ("ashbuilds.dev" in the header takes "ashbuilds.dev/work" in a bullet with it), but not
-  a site only the file's hyperlinks name: a skill hyperlinked to its own site stays a skill (CodeAnt on #177,
-  2026-12-08). Anything else stays as written: "asp.net/MVC", "Socket.IO/Redis", "Node.js", "amazon.com/jobs", a Java
-  or .NET namespace ("com.google.cloud", "Microsoft.AspNetCore.App"). Not caught: a two-part personal address
-  mentioned only below the header, with no label, not holding the name, not on a line with an email or phone, and
-  not written in full anywhere visible. Masked though a tool: one standing alone between the separators of a contact
-  line ("ASHA VERMA | Java | socket.io"), and with it every other mention of that tool.
+  their capitals or a list of tools (Abdul's reviews, 2026-12-02 and 12-03). Masked: one after a label ("Portfolio:
+  ashaverma.dev"); one holding the candidate's name ("asha-verma.dev"); one of the candidate's own, the project links on
+  the résumés on file (`sites`); one with three or more parts ending in a web suffix ("mydemos.vercel.app",
+  "asha.github.io"); one standing alone between the separators of a contact line ("asha@x.com | ashbuilds.dev"), which
+  holds an email or a phone number, is labelled as one ("Contact: …"), or, in a whole résumé (the parser's), sits in
+  its header, the first lines before the first section heading. And, in a whole résumé with a skills section, any
+  other web address outside that section ("demos at ashbuilds.dev" in a bullet).
+- **The résumé's skills are its tool list** (2026-12-08): a site its skills section names ("Skills: Socket.IO,
+  ASP.NET") is a tool, left alone by the last two rules and by the next; the tailor passes its stored skills instead.
+  The first rules win over it: a site under the skills that is labelled, holds the name or is the candidate's own is
+  masked. Once a site is masked, or written in full ("https://…"), every other mention of it is too ("ashbuilds.dev" in
+  the header takes "ashbuilds.dev/work" in a bullet with it), but not a site only the file's hyperlinks name: a skill
+  hyperlinked to its own site stays a skill (CodeAnt on #177, 2026-12-08). Stays as written: a namespace
+  ("com.google.cloud", "Microsoft.AspNetCore.App"), a degree ("B.Tech", "B.Com"), "Node.js", and, in a whole résumé
+  without a skills section or in a part of one (the tailor's), "asp.net/MVC", "amazon.com/jobs".
+- **What that costs:** a tool or company outside the skills section in a whole résumé that has one ("Deployed on
+  Fly.io", "at Amazon.com", "DeepLearning.AI" under certifications), or two sentences run together by the PDF ("the
+  team.In 2019"), goes as a code and comes back; the model reads the code there. In 20 real résumés: one issuer under
+  certifications. **Not caught:** a two-part personal address in a résumé with no skills section found, mentioned only
+  below the header, with no label, not holding the name, not on a contact line, and not among the project links on
+  file; or one the skills section itself names.
 - **Two links differ** when anything after the site differs, capitals included: only the site part is read without
   them ("HTTPS://Example.test/Portfolio" and "https://example.test/Portfolio" are one link, ".../portfolio" another).
 - **The name** is masked when it is known (a later upload, a tailoring) or when the text's first line reads as a name
@@ -62,6 +70,12 @@ _HEADING_WORDS = frozenset(
     "certifications certificates achievements awards publications languages interests references training "
     "accomplishments highlights qualifications about career professional work technical key core academic tech "
     "tools expertise strengths overview".split())
+# A word that makes a heading a skills section's ("Technical Skills", "Tools & Technologies", "Skills: Java, …").
+_SKILL_WORDS = frozenset("skills skill technologies technology competencies tools toolkit stack expertise proficiencies"
+                         .split())
+# A skills section is at most this many non-empty lines (the longest of 20 real ones: 36), so a heading missed after
+# it never makes the rest of the résumé skills.
+_SKILLS_LINES = 60
 # What separates the parts of a contact line ("asha@x.com | ashbuilds.dev • +1 469 555 0182").
 _SEPARATOR = re.compile(r"(\s*[|•·,;\t]\s*|\s+[-–—]\s+|\s{2,})")
 # Any address after a label that says it is one ("Portfolio: ashaverma.dev"). Not after "Web:", which heads a skills
@@ -151,6 +165,45 @@ def _is_heading(line: str) -> bool:
     return bool(words) and words[0].strip(":").lower() in _HEADING_WORDS and (len(words) <= 5 or ":" in line)
 
 
+def _place(address: str) -> str:
+    """An address as a known one is compared: no scheme, "www.", capitals or trailing slash ("HTTPS://www.Kaggle.com/
+    Asha/" → "kaggle.com/asha")."""
+    place = re.sub(r"(?i)^[a-z][a-z0-9+.-]*://", "", address.strip().rstrip(_TRAILING)).lower().removeprefix("www.")
+    return place.rstrip("/")
+
+
+def _skills_lines(text: str) -> list[tuple[str, bool]]:
+    """Each line of `text` (its newline kept) and whether it is in a skills section:
+    - under a heading with a skills word ("TECHNICAL SKILLS", "Tools & Technologies"), every line up to the next
+      heading that stands alone ("PROFESSIONAL EXPERIENCE");
+    - from a line labelled with one ("Skills: Java, socket.io"), it and the labelled lines after it ("Web: React"), up
+      to the first line with no label.
+    Not the heading itself, and at most `_SKILLS_LINES` lines a section."""
+    marks, in_skills, labelled_only, taken = [], False, False, 0
+    for line in text.splitlines(keepends=True):
+        stripped = line.strip()
+        label, colon, rest = stripped.partition(":")
+        has_label = bool(colon and rest.strip() and 0 < len(label) <= 40)
+        if stripped and _is_heading(stripped):
+            skill = bool(set(re.sub(r"[^\w\s]", " ", label).lower().split()) & _SKILL_WORDS)
+            if not has_label:                              # a heading standing alone starts or ends a section
+                in_skills, labelled_only, taken = skill, False, 0
+                marks.append((line, False))
+                continue
+            if skill and not in_skills:
+                in_skills, labelled_only, taken = True, True, 0
+        if in_skills and stripped:
+            taken += 1
+            in_skills = taken <= _SKILLS_LINES and (has_label or not labelled_only)
+        marks.append((line, in_skills and bool(stripped)))
+    return marks
+
+
+def _sites_in(values) -> set[str]:
+    """The sites of the addresses in `values` ("Socket.IO, Node.js" → {"socket.io"})."""
+    return {_site(m.group(0).rstrip(_TRAILING)) for value in values for m in ADDRESS.finditer(value or "")}
+
+
 def _link_key(url: str) -> str:
     """A link as its code is chosen: the scheme and the site without capitals, which don't change where it goes; the
     path and the query as written, where they can ("/Portfolio" and "/portfolio" are two pages)."""
@@ -165,6 +218,7 @@ class Masked:
         self._code_of: dict[tuple[str, str], str] = {}
         self._value_of: dict[str, str] = {}
         self._count = dict.fromkeys(KINDS, 0)
+        self._tools: set[str] = set()      # the sites the résumé names as its skills, for the call to mask under way
 
     @property
     def values(self) -> list[str]:
@@ -211,9 +265,35 @@ class Masked:
         for i in range(0, len(parts), 2):          # the separators sit at the odd places
             core = parts[i].strip().rstrip(_TRAILING)
             if (core and ADDRESS.fullmatch(core) and _is_web(core)
-                    and _site_parts(core)[0] not in _PACKAGE_START):
+                    and _site_parts(core)[0] not in _PACKAGE_START and _site(core) not in self._tools):
                 parts[i] = parts[i].replace(core, self._link(None, core), 1)
         return line[:start] + "".join(parts)
+
+    def _known(self, text: str, sites) -> str:
+        """Every mention of the candidate's own addresses (`sites`) as a code, as a known name is: a bare site
+        ("ashbuilds.dev") with all its pages, an address with a path ("kaggle.com/asha") with the pages under it."""
+        known = {_place(site) for site in sites or () if isinstance(site, str) and "." in _site(site)}
+        if not known:
+            return text
+        def mine(m) -> bool:
+            place = _place(m.group(0))
+            return any(place == k or place.startswith(k + "/") for k in known)
+        return ADDRESS.sub(lambda m: self._link(m) if mine(m) else m.group(0), text)
+
+    def _body(self, text: str) -> str:
+        """Every two-part web address in the visible text outside its skills section, as a code, unless the skills
+        section names its site: "ashbuilds.dev" in a bullet goes, "Socket.IO" in a bullet stays when "Skills:" lists
+        it. Not one with a one-letter first part, which is a degree ("B.Tech", "B.Com"), nor a namespace."""
+        visible, heading, rest = text.partition(LINKS_HEADING)
+        def private(m) -> str:
+            core = m.group(0).rstrip(_TRAILING)
+            parts = _site_parts(core)
+            if (re.match(r"[\w-]", m.string[m.end():m.end() + 1]) or len(parts[0]) < 2
+                    or parts[0] in _PACKAGE_START or not _is_web(core) or _site(core) in self._tools):
+                return m.group(0)
+            return self._link(m)
+        lines = [line if in_skills else ADDRESS.sub(private, line) for line, in_skills in _skills_lines(visible)]
+        return "".join(lines) + heading + rest
 
     def _same_sites(self, text: str) -> str:
         """Every other mention of a site the visible text already has as a link, as a code: "ashbuilds.dev" masked in
@@ -226,19 +306,21 @@ class Masked:
             return text
         return ADDRESS.sub(lambda m: self._link(m) if _site(m.group(0)) in sites else m.group(0), text)
 
-    def mask(self, text: str, name: str | None = None, *, header: bool = False) -> str:
+    def mask(self, text: str, name: str | None = None, *, header: bool = False, skills=None, sites=()) -> str:
         """`text` with its contact details as codes. `name` is the candidate's when known; otherwise the text's own,
         when its first line reads as a name. `header` when `text` is a whole résumé as uploaded, whose first lines are
         its header (the parser); never for a part of one, whose first line may be a headline listing tools (the
-        tailor's "Headline: …")."""
+        tailor's "Headline: …"). `skills`: the résumé's skills when known (the tailor's stored ones); otherwise its
+        skills section is read from `text`. `sites`: the candidate's own addresses when known (the projects' links on
+        the résumés on file), masked wherever they are."""
         text = text or ""
+        in_skills = [line for line, skill in _skills_lines(text.split(LINKS_HEADING, 1)[0]) if skill]
+        tools = _sites_in(skills) if skills is not None else _sites_in(in_skills)
         text = URL.sub(self._link, text)
         text = EMAIL.sub(lambda m: self._code("EMAIL", m.group(0)), text)
         text = LABELLED.sub(lambda m: m.group(1) + self._link(m, m.group(2)), text)
         text = ADDRESS.sub(lambda m: self._link(m) if _is_deep_web(m.group(0)) else m.group(0), text)
-        # Before the phones are codes, so an address with a digit run in it is taken whole ("ashbuilds.dev/9876543210").
-        text = self._contact_lines(text, header)
-        text = phone_numbers.replace_phones(text, lambda value: self._code("PHONE", value))
+        text = self._known(text, sites)
         name = " ".join((name or "").split()) or name_on_top(text)
         if name:
             # An address holding the name, written together ("ashaverma.dev", "asha-verma.dev").
@@ -248,6 +330,13 @@ class Masked:
             if joined:
                 text = ADDRESS.sub(lambda m: self._link(m) if any(form in re.sub(r"[\W_]", "", m.group(0).lower())
                                                                   for form in joined) else m.group(0), text)
+        # A site masked above is the candidate's, even when the skills name it; the rules below leave the rest alone.
+        self._tools = tools - {_site(value) for code, value in self._value_of.items() if code.startswith("[LINK_")}
+        # Before the phones are codes, so an address with a digit run in it is taken whole ("ashbuilds.dev/9876543210").
+        text = self._contact_lines(text, header)
+        text = phone_numbers.replace_phones(text, lambda value: self._code("PHONE", value))
+        if header and in_skills:
+            text = self._body(text)
         text = self._same_sites(text)
         for pattern in _name_patterns(name):
             # Every mention comes back as the first one masked: a later "Adnan Khan" under "ADNAN KHAN" returns in

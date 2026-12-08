@@ -334,24 +334,26 @@ async def upload_resume(firm_id: uuid.UUID, candidate_id: uuid.UUID, background:
     parse = None
     if await asyncio.to_thread(_is_new_file, db, firm_id, principal, candidate_id, sha256):
         text = await asyncio.to_thread(extract_text, kind, content)
-        code, refusal = identity_check.check(text, *identity)
+        code, refusal = identity_check.check(text, *identity[:2])
         if refusal is not None:
             logger.info("resume upload refused candidate=%s check=%s", candidate_id, code)   # ids and a code only
             raise HTTPException(status_code=400, detail=refusal)
-        parse = await read_resume(text, kind, db, firm_id=firm_id, name=identity[0])
+        parse = await read_resume(text, kind, db, firm_id=firm_id, name=identity[0], sites=identity[2])
     kept = await asyncio.to_thread(_keep_upload, db, firm_id, principal, candidate_id, file.filename or "", kind,
                                    content, sha256, parse)
     match_store.rescore_later(background, firm_id, candidate_id)    # a new active résumé (Q34, Q35)
     return kept
 
 
-def _may_upload(db: DbSession, firm_id: uuid.UUID, principal: Principal, candidate_id: uuid.UUID) -> tuple[str, str]:
-    """The candidate's name and email, which the file must hold (07 Q69), once the principal may upload."""
+def _may_upload(db: DbSession, firm_id: uuid.UUID, principal: Principal,
+                candidate_id: uuid.UUID) -> tuple[str, str, list[str]]:
+    """The candidate's name and email, which the file must hold (07 Q69), once the principal may upload; and the
+    project links on the résumés on file, which the parser masks with the name (`backend/candidates/pii.py`)."""
     _member_of(firm_id, principal)
     candidate = _candidate(db, firm_id, principal, candidate_id)
     if not can_manage_resume(principal, candidate):
         raise _forbidden()                   # refused before the file is parsed or kept (its bytes have arrived)
-    identity = (candidate.full_name or "", candidate.email or "")
+    identity = (candidate.full_name or "", candidate.email or "", versions.project_links(db, candidate))
     db.commit()
     return identity
 

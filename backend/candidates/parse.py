@@ -171,7 +171,7 @@ def _setup_error(detail: str) -> HTTPException:
 
 # ── Reading it ───────────────────────────────────────────────────────────────────────────────────────────────────
 
-async def read_resume(text: str, kind: str, db, firm_id=None, name: str | None = None) -> dict:
+async def read_resume(text: str, kind: str, db, firm_id=None, name: str | None = None, sites=()) -> dict:
     """One call to the parser's model, logged to llm_call_log as purpose "resume_parse" under the firm it was for
     (AI spend per firm, Q33); the cleaned reply. The model reads the text with its contact details as codes
     (`backend/candidates/pii.py`), and the reply gets them back: `name` is the candidate's when known (a later upload),
@@ -204,7 +204,7 @@ async def read_resume(text: str, kind: str, db, firm_id=None, name: str | None =
     note = PDF_INPUT_NOTE if kind == "pdf" else DOCX_INPUT_NOTE
     # Name, emails, phones and links out before the text leaves for OpenRouter (Zuhair 2026-12-01); back in the reply.
     masked = pii.Masked()
-    sent = masked.mask(text, name=name, header=True)     # the whole résumé: its first lines are its header
+    sent = masked.mask(text, name=name, header=True, sites=sites)    # a whole résumé: its first lines are its header
     if masked.values:
         note = f"{note}\n{pii.NOTE}"
     # Plain replace, never .format (the rules hold braces); {resume} last, so a résumé printing "{input_note}" stays.

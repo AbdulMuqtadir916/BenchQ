@@ -55,9 +55,15 @@ async def tailor(base: dict, jd_text: str, title_of_the_job: str = "", *, setup:
     masked = pii.Masked()
     head = base.get("header") if isinstance(base.get("header"), dict) else {}
     candidate = head.get("name")
+    # What the stored résumé lists as skills says which addresses are tools ("Socket.IO"), and its projects' links are
+    # the candidate's own, masked wherever a bullet mentions them.
+    skills = [str(value) for value in (base.get("skills") or {}).values()]
+    skills += [str(p.get("technologies") or "") for p in cb._projects(base)]
+    sites = [str(p.get("url") or "") for p in cb._projects(base)]
+    known = {"name": candidate, "skills": skills, "sites": sites}
     # Both are data: the résumé between <<<RESUME>>> markers as the posting is between its own (the system prompt says so).
-    resume = fence(with_the_skills_list_labelled(masked.mask(cb._resume_as_numbered_text(base), name=candidate)),
-                   "RESUME", note=False)
+    resume = fence(with_the_skills_list_labelled(masked.mask(cb._resume_as_numbered_text(base), **known)), "RESUME",
+                   note=False)
     posting = fence(jd_text, "JOB POSTING")
     steps, seconds, usage = {}, {}, {}
 
@@ -79,7 +85,7 @@ async def tailor(base: dict, jd_text: str, title_of_the_job: str = "", *, setup:
     not_the_candidates = {"{writing_style}", "{cv_rules}", "{posting}"}
 
     def filled(template: str, values: dict) -> str:
-        return _filled(template, {key: value if key in not_the_candidates else masked.mask(value, name=candidate)
+        return _filled(template, {key: value if key in not_the_candidates else masked.mask(value, **known)
                                   for key, value in values.items()})
 
     text = setup.prompts

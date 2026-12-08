@@ -55,6 +55,16 @@ def content_of(row: Resume) -> dict:
             **{k: copy.deepcopy(getattr(row, k) or []) for k in SECTIONS}}
 
 
+def project_links(db, candidate) -> list[str]:
+    """The project links on the candidate's résumés on file (every live version), for the parser to mask wherever a
+    later upload mentions them (`pii.Masked.mask`'s `sites`)."""
+    rows = (scoped(db, Resume, candidate.firm_id)
+            .filter(Resume.candidate_id == candidate.id, Resume.deleted_at.is_(None))
+            .with_entities(Resume.projects).all())
+    return sorted({p["url"].strip() for (projects,) in rows for p in projects or []
+                   if isinstance(p, dict) and isinstance(p.get("url"), str) and p["url"].strip()})
+
+
 def fixed_identity(candidate) -> dict:
     """The candidate's name and email, which every version carries (07 Q68, 2026-11-18): fixed once the candidate is
     added, so a save, an upload, a base made from another version and a tailoring all take them from the candidate,

@@ -435,3 +435,15 @@ async def test_a_later_upload_masks_the_candidates_own_name_wherever_it_is(test_
     await parser.read_resume("Senior Data Engineer\nRavi Reddy | ravi@example.com\nBuilt APIs.", "pdf", test_db,
                              name="Ravi Kumar Reddy")
     assert "ravi reddy" not in sent[0].lower() and "ravi@example.com" not in sent[0]
+
+
+@pytest.mark.asyncio
+async def test_a_later_upload_masks_the_candidates_own_links_and_a_site_in_the_body_but_keeps_its_skills(
+        test_db, model, monkeypatch):
+    """2026-12-08: the project links on file (`sites`), and a site below the header that the skills section doesn't
+    name, go out as codes; a tool the skills section names stays in a bullet."""
+    sent = _answering(monkeypatch, ANSWER)
+    text = ("Ravi Reddy | Java Developer\n\nSKILLS\nRealtime: Socket.IO\n\nPROJECTS\n"
+            "Ledger, written up at ravidemos.dev and kaggle.com/rr-9; built on Socket.IO.\n")
+    await parser.read_resume(text, "pdf", test_db, name="Ravi Reddy", sites=["https://kaggle.com/rr-9"])
+    assert "ravidemos" not in sent[0] and "kaggle" not in sent[0] and "built on Socket.IO" in sent[0]
