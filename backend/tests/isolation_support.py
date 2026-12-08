@@ -395,7 +395,7 @@ def offline(monkeypatch):
     from backend.api import routes_candidates
     from backend.candidates.base_resume import clean_reply
 
-    async def read_resume(text, kind, db, firm_id=None, name=None):
+    async def read_resume(text, kind, db, firm_id=None, name=None, sites=()):
         return clean_reply({"header": {"name": "Isolation Reader"}})
 
     monkeypatch.setattr(routes_candidates, "extract_text", lambda kind, content: "isolation résumé text")
