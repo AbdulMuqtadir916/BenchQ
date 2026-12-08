@@ -419,6 +419,17 @@ async def test_the_parser_masks_a_portfolio_in_the_header_and_keeps_the_tools_be
 
 
 @pytest.mark.asyncio
+async def test_a_short_name_and_a_portfolio_mentioned_twice_never_reach_the_model(test_db, model, monkeypatch):
+    """CodeAnt on #177 (2026-12-08): a known two-letter name ("Jo") and a header site repeated in a bullet went out."""
+    sent = _answering(monkeypatch, ANSWER)
+    text = ("JO | Java Developer\nHyderabad | ashbuilds.dev\n\nPROJECTS\nJo shipped the demos at ashbuilds.dev/work"
+            " with socket.io/Redis.\n")
+    await parser.read_resume(text, "pdf", test_db, name="Jo")
+    assert "ashbuilds" not in sent[0] and "JO |" not in sent[0] and "Jo shipped" not in sent[0]
+    assert "with socket.io/Redis" in sent[0]
+
+
+@pytest.mark.asyncio
 async def test_a_later_upload_masks_the_candidates_own_name_wherever_it_is(test_db, model, monkeypatch):
     sent = _answering(monkeypatch, ANSWER)
     await parser.read_resume("Senior Data Engineer\nRavi Reddy | ravi@example.com\nBuilt APIs.", "pdf", test_db,

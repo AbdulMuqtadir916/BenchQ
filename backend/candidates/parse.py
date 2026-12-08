@@ -38,7 +38,7 @@ ATTEMPT_SECONDS = 80
 REPLY_KEYS = ("header", "professional_summary", "technical_skills", "work_experience", "projects", "education",
               "certifications", "awards", "languages")
 _LINK_SCHEMES = ("http://", "https://", "mailto:")
-LINKS_HEADING = "\n\nLink addresses embedded in the "      # + "PDF:" or "document:" (the input notes name both)
+LINKS_HEADING = pii.LINKS_HEADING    # + "PDF:" or "document:"; kept in pii, which reads the visible text before it
 
 
 # ── The file ─────────────────────────────────────────────────────────────────────────────────────────────────────

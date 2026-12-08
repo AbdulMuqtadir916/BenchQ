@@ -219,11 +219,12 @@ def test_a_tool_below_or_inside_the_header_stays(text):
 
 
 def test_a_tool_standing_alone_in_the_header_is_masked_and_comes_back():
-    """The cost of the header rule, kept in the docstring: the skills section, where it stays, usually names it too."""
+    """The cost of the header rule, kept in the docstring; since a masked site takes its other mentions with it
+    (2026-12-08), the skills section's mention goes too. Both come back."""
     masked = Masked()
     text = "ASHA VERMA | Java | socket.io\nSkills: socket.io, Java"
     sent = masked.mask(text, header=True)
-    assert sent == "[NAME] | Java | [LINK_1]\nSkills: socket.io, Java"
+    assert sent == "[NAME] | Java | [LINK_1]\nSkills: [LINK_1], Java"
     assert masked.unmask(sent) == text
 
 
@@ -250,3 +251,72 @@ def test_a_headline_listing_tools_keeps_them():
 ])
 def test_a_dotnet_namespace_stays(text):
     assert Masked().mask(text, name="Asha Verma", header=True) == text
+
+
+# ── CodeAnt on #177 (2026-12-08): a masked site's other mentions, and two-letter names ────────────────────────────────
+
+@pytest.mark.parametrize("text,header,private", [
+    # In the header (the parser), then again in a bullet.
+    ("Asha Verma\nHyderabad • ashbuilds.dev\n\nPROJECTS\nDemos at ashbuilds.dev/work.", True, "ashbuilds"),
+    # Written in full once, then bare; "www." and capitals don't make it another site.
+    ("Asha Verma\nhttps://www.AshBuilds.dev\n\nSUMMARY\nSee ASHBUILDS.DEV/work for demos.", False, "ashbuilds"),
+    # The tailor's contact line, then a bullet.
+    ("Headline: Backend Developer\nContact line: Austin, TX | ashbuilds.dev\n\nROLE 1: Dev\n  1. Shipped ashbuilds.dev/chat.",
+     False, "ashbuilds"),
+    # After a label, then later without one.
+    ("Portfolio: ashbuilds.io\n\nEXPERIENCE\nRan the blog at ashbuilds.io/blog.", False, "ashbuilds"),
+])
+def test_a_masked_site_takes_its_other_mentions_with_it(text, header, private):
+    masked = Masked()
+    sent = masked.mask(text, name="Asha Verma", header=header)
+    assert private not in sent.lower(), sent
+    assert masked.unmask(sent) == text
+
+
+@pytest.mark.parametrize("text", [
+    "Portfolio: ashbuilds.dev\nSkills: myashbuilds.dev/tool, asp.net/MVC, socket.io/Redis",   # another site stays
+    "Asha Verma\n\nSKILLS\nSocket.IO, asp.net/MVC\n\nLink addresses embedded in the PDF:\nhttps://socket.io",
+])
+def test_a_site_only_a_hyperlink_names_or_another_site_stays(text):
+    """A skill hyperlinked to its own site (only the links block names it) stays a skill; so does a site that merely
+    contains a masked one's name."""
+    sent = Masked().mask(text, name="Asha Verma", header=True)
+    for kept in ("myashbuilds.dev/tool", "asp.net/MVC", "socket.io/Redis", "Socket.IO, asp.net/MVC"):
+        if kept in text:
+            assert kept in sent, (kept, sent)
+
+
+@pytest.mark.parametrize("text,sent,back", [
+    # Every mention comes back as the first one masked, as for any name.
+    ("JO | Java Developer\nJo led the team.", "[NAME] | Java Developer\n[NAME] led the team.",
+     "JO | Java Developer\nJO led the team."),
+    ("Jo built an API; ed tech, an IT team; jo-jo and Joe stay.",
+     "[NAME] built an API; ed tech, an IT team; jo-jo and Joe stay.",
+     "Jo built an API; ed tech, an IT team; jo-jo and Joe stay."),
+])
+def test_a_two_letter_name_is_masked_as_written_capitalised_or_in_capitals(text, sent, back):
+    masked = Masked()
+    assert masked.mask(text, name="Jo") == sent
+    assert masked.unmask(sent) == back
+
+
+def test_a_two_letter_name_takes_a_capitalised_word_never_a_lowercase_one():
+    """The documented cost: "An" at the start of a sentence goes too, and comes back; "an" inside one stays."""
+    masked = Masked()
+    sent = masked.mask("An engineer and an analyst.", name="An")
+    assert sent == "[NAME] engineer and an analyst."
+    assert masked.unmask(sent) == "An engineer and an analyst."
+
+
+@pytest.mark.parametrize("name,text", [
+    ("A", "A team of five; I led it."),            # one letter: not masked, identifies no one
+    ("", "Built APIs for 40 teams; Jo led one."),  # no name known, and the first line doesn't read as one
+])
+def test_a_one_letter_name_or_none_masks_nothing(name, text):
+    assert Masked().mask(text, name=name) == text
+
+
+def test_a_two_word_name_of_short_words_is_still_masked_in_any_capitals():
+    masked = Masked()
+    sent = masked.mask("JO LI\nJo Li led the team; jo li too.", name="Jo Li")
+    assert "jo li" not in sent.lower() and sent.count("[NAME]") == 3, sent

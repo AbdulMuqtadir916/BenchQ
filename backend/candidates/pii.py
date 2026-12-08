@@ -14,15 +14,20 @@ wherever the model wrote its code. Nothing is stored: the codes live only for on
   contact line ("asha@x.com | ashbuilds.dev"), or one with three or more parts ending in a web suffix
   ("mydemos.vercel.app", "asha.github.io"). A contact line holds an email or a phone number, is labelled as one
   ("Contact: …"), or, in a whole résumé (the parser's), sits in its header: the first lines, before the first section
-  heading ("Summary", "Skills: …"). Anything else stays as written: "asp.net/MVC", "Socket.IO/Redis", "Node.js",
-  "amazon.com/jobs", a Java or .NET namespace ("com.google.cloud", "Microsoft.AspNetCore.App"). Not caught: a two-part personal address below the header, with no label, not holding
-  the name and not on a line with an email or phone. Masked though a tool: one standing alone between the separators
-  of a contact line ("ASHA VERMA | Java | socket.io"); it is usually in the skills section too, where it stays.
+  heading ("Summary", "Skills: …"). Once a site is masked by any of these, or written in full ("https://…"), every
+  other mention of it is too ("ashbuilds.dev" in the header takes "ashbuilds.dev/work" in a bullet with it), but not
+  a site only the file's hyperlinks name: a skill hyperlinked to its own site stays a skill (CodeAnt on #177,
+  2026-12-08). Anything else stays as written: "asp.net/MVC", "Socket.IO/Redis", "Node.js", "amazon.com/jobs", a Java
+  or .NET namespace ("com.google.cloud", "Microsoft.AspNetCore.App"). Not caught: a two-part personal address
+  mentioned only below the header, with no label, not holding the name, not on a line with an email or phone, and
+  not written in full anywhere visible. Masked though a tool: one standing alone between the separators of a contact
+  line ("ASHA VERMA | Java | socket.io"), and with it every other mention of that tool.
 - **Two links differ** when anything after the site differs, capitals included: only the site part is read without
   them ("HTTPS://Example.test/Portfolio" and "https://example.test/Portfolio" are one link, ".../portfolio" another).
 - **The name** is masked when it is known (a later upload, a tailoring) or when the text's first line reads as a name
-  (a first upload: "Adnan Khan", "ADNAN KHAN | Java Developer", "Name: Adnan Khan"). A first line that doesn't read as one is left as it
-  is: then the name is sent, as before.
+  (a first upload: "Adnan Khan", "ADNAN KHAN | Java Developer", "Name: Adnan Khan"). A first line that doesn't read
+  as one is left as it is: then the name is sent, as before. A known one-word name of two letters ("Jo") is masked as
+  written, Capitalised or in CAPITALS, never in lowercase; one of one letter isn't (`_name_patterns`).
 - A code the model wrote that isn't one of this text's comes back empty, never as the code.
 """
 import re
@@ -63,6 +68,8 @@ _SEPARATOR = re.compile(r"(\s*[|•·,;\t]\s*|\s+[-–—]\s+|\s{2,})")
 # line ("Web: React.js").
 LABELLED = re.compile(r"(?i)(\b(?:portfolio|website|web\s*site|personal\s+site|homepage|blog|site|url)\s*[:\-–]\s*)"
                       r"((?:[\w-]+\.)+[a-z]{2,}(?:/[^\s<>\"'|\[\]]*)?)")
+# Where the parser puts the addresses the file's hyperlinks hide (`parse._links_block`), after the visible text.
+LINKS_HEADING = "\n\nLink addresses embedded in the "      # + "PDF:" or "document:" (the input notes name both)
 # Any address at all, for the checks below ("asha-verma.dev", "AshaVerma.com", "mydemos.vercel.app/ml"). Never into
 # a code's brackets: an address with a phone code in its path keeps the code apart, and both come back.
 ADDRESS = re.compile(r"(?i)(?<![\w@/.\-])(?:[\w-]+\.)+[a-z]{2,}(?:/[^\s<>\"'|\[\]]*)?")
@@ -94,6 +101,31 @@ def name_on_top(text: str) -> str | None:
     # After a "Name:" label, one word is the name too ("Name: Abcdef"); without one, a single word could be anything.
     one_word = bool(labelled) and len(part) >= 3 and looks_like_a_name(f"{part} {part}")
     return part if looks_like_a_name(part) or one_word else None
+
+
+def _name_patterns(name: str | None) -> list:
+    """How the name is found in the text, whole words only.
+    - Two words or more, or one of three letters or more: as given and as its first and last words ("Ravi Reddy" for
+      "Ravi Kumar Reddy"), in any capitals.
+    - One word of two letters ("Jo"): as given, Capitalised or in CAPITALS ("Jo", "JO"), never in lowercase, which
+      would take common words ("an", "ed", "it"). Taking "An" at the start of a sentence is the cost.
+    - One letter: not masked; it identifies no one, and would take every "A" and "I"."""
+    words = (name or "").split()
+    if len(words) >= 2 or len("".join(words)) >= 3:
+        return [re.compile(r"(?<![\w-])" + r"\s+".join(map(re.escape, form)) + r"(?![\w-])", re.IGNORECASE)
+                for form in dict.fromkeys((tuple(words), (words[0], words[-1])))]
+    if len("".join(words)) == 2:
+        # One pattern for the three forms, so mentions are masked in the text's order and the first one is kept.
+        forms = dict.fromkeys((words[0], words[0].capitalize(), words[0].upper()))
+        return [re.compile(r"(?<![\w-])(?:" + "|".join(map(re.escape, forms)) + r")(?![\w-])")]
+    return []
+
+
+def _site(address: str) -> str:
+    """The site an address goes to, without its scheme, "www." or capitals ("HTTPS://www.AshBuilds.Dev/x" →
+    "ashbuilds.dev")."""
+    site = re.split(r"[/?#:]", re.sub(r"(?i)^[a-z][a-z0-9+.-]*://", "", address), maxsplit=1)[0].lower()
+    return site.removeprefix("www.")
 
 
 def _site_parts(address: str) -> list[str]:
@@ -183,6 +215,17 @@ class Masked:
                 parts[i] = parts[i].replace(core, self._link(None, core), 1)
         return line[:start] + "".join(parts)
 
+    def _same_sites(self, text: str) -> str:
+        """Every other mention of a site the visible text already has as a link, as a code: "ashbuilds.dev" masked in
+        the header takes "ashbuilds.dev/work" in a bullet with it. Not a site only the file's hyperlinks name (after
+        `LINKS_HEADING`): a skill hyperlinked to its own site ("Socket.IO" to https://socket.io) stays a skill."""
+        visible = text.split(LINKS_HEADING, 1)[0]
+        sites = {_site(self._value_of[code]) for code in CODE.findall(visible) if code.startswith("[LINK_")}
+        sites = {site for site in sites if "." in site}
+        if not sites:
+            return text
+        return ADDRESS.sub(lambda m: self._link(m) if _site(m.group(0)) in sites else m.group(0), text)
+
     def mask(self, text: str, name: str | None = None, *, header: bool = False) -> str:
         """`text` with its contact details as codes. `name` is the candidate's when known; otherwise the text's own,
         when its first line reads as a name. `header` when `text` is a whole résumé as uploaded, whose first lines are
@@ -205,14 +248,12 @@ class Masked:
             if joined:
                 text = ADDRESS.sub(lambda m: self._link(m) if any(form in re.sub(r"[\W_]", "", m.group(0).lower())
                                                                   for form in joined) else m.group(0), text)
-        if name and (len(name.split()) >= 2 or len(name) >= 3):
-            # The name as given, and its first and last words alone ("Ravi Reddy" for "Ravi Kumar Reddy"). Every mention
-            # comes back as the first one masked: a later "Adnan Khan" under "ADNAN KHAN" returns in capitals.
-            words = name.split()
-            for form in dict.fromkeys((tuple(words), (words[0], words[-1]))):
-                pattern = re.compile(r"(?<![\w-])" + r"\s+".join(map(re.escape, form)) + r"(?![\w-])", re.IGNORECASE)
-                if pattern.search(text):
-                    text = pattern.sub(lambda m: self._code("NAME", m.group(0)), text)
+        text = self._same_sites(text)
+        for pattern in _name_patterns(name):
+            # Every mention comes back as the first one masked: a later "Adnan Khan" under "ADNAN KHAN" returns in
+            # capitals.
+            if pattern.search(text):
+                text = pattern.sub(lambda m: self._code("NAME", m.group(0)), text)
         return text
 
     def unmask(self, value):

@@ -471,3 +471,15 @@ def test_the_contact_lines_portfolio_is_masked_and_a_headlines_tools_stay(monkey
     _run({**PRIVATE_BASE, "header": header})
     first = seen[0]["prompt"]
     assert "ashbuilds" not in first and "Headline: Senior Developer | ASP.NET, socket.io" in first, first[:400]
+
+
+def test_a_portfolio_in_the_contact_line_goes_out_masked_in_a_bullet_too(monkeypatch):
+    """CodeAnt on #177 (2026-12-08): the contact line's "ashbuilds.dev" was masked, the same site in a bullet wasn't."""
+    seen = []
+    header = {**PRIVATE_BASE["header"],
+              "contact_items": PRIVATE_BASE["header"]["contact_items"] + [{"text": "ashbuilds.dev", "url": ""}]}
+    first_role = {**BASE["experience"][0], "bullets": BASE["experience"][0]["bullets"] + ["Shipped ashbuilds.dev/chat."]}
+    _replies_from(monkeypatch, [ANALYSIS, DRAFT, REVIEW, DRAFT, VERIFY], seen)
+    _run({**PRIVATE_BASE, "header": header, "experience": [first_role, BASE["experience"][1]]})
+    for call in seen:
+        assert "ashbuilds" not in (call["prompt"] + call["system"]).lower(), _name(call)
