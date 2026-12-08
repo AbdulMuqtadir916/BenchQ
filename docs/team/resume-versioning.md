@@ -58,6 +58,7 @@ argument; every other caller behaves exactly as before.
 | Backup model | Never used for the parse (`llm_fallback_*` skipped) | A backup model wouldn't carry the strict format |
 | Cut-off reply | `finish_reason == "length"` counts as a failed attempt and is retried | A reply cut off halfway is unusable |
 | Deadline and retries | 80 s per attempt; 4 attempts, 2/4/8 s apart; a timeout ends the call | Someone is watching the upload spinner |
+| Contact details (2026-12-01) | The text is sent with the name, emails, phone numbers and links as codes (`[NAME]`, `[EMAIL_1]`, `[PHONE_1]`, `[LINKEDIN_1]`, `[GITHUB_1]`, `[LINK_1]`; `backend/candidates/pii.py`), the input note saying so; the reply gets the values back before `clean_reply`. The name is the candidate's on a later upload, else the text's first line when it reads as a name | A candidate's contact details never reach OpenRouter. A first line that doesn't read as a name is sent as it is |
 
 ### 2.2 The parser's setup (the `resume_parse` AI preset, since 2026-11-22)
 

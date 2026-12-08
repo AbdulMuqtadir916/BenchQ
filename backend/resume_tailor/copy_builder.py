@@ -50,8 +50,9 @@ def resume_as_numbered_text(base: dict) -> str:
     """The base résumé as plain text, with its roles, projects and bullets numbered so the reply can point at them."""
     base = base or {}
     header = base.get("header") if isinstance(base.get("header"), dict) else {}
-    lines = [f"Name: {header.get('name', '')}",
-             f"Headline: {header.get('title', '')}",
+    # No name, email, phone or link (Zuhair 2026-12-01): the AI never needs them, and the saved copy takes its header
+    # from the stored version (stored.version_content). The location and the work authorization stay.
+    lines = [f"Headline: {header.get('title', '')}",
              f"Contact line: {_contact_line(header)}",
              "", "SUMMARY", str(base.get("summary") or ""),
              "", "SKILLS"]
@@ -74,7 +75,9 @@ def resume_as_numbered_text(base: dict) -> str:
 
 
 def _contact_line(header: dict) -> str:
-    items = [rs._text(item.get("text")) for item in header.get("contact_items") or [] if isinstance(item, dict)]
+    """The contact line without its email, phone, GitHub or LinkedIn: the location and the work authorization."""
+    items = [rs._text(item.get("text")) for item in header.get("contact_items") or []
+             if isinstance(item, dict) and rs._contact_kind(item) is None]
     return " | ".join(items)
 
 
@@ -82,6 +85,15 @@ def _facts_of_the_role(role: dict) -> str:
     """'Title | Company | Mon YYYY – Mon YYYY', leaving out what the role does not state."""
     parts = [rs._text(role.get("title")), rs._text(role.get("company")), rs._role_dates(role) or rs._text(role.get("date"))]
     return " | ".join(part for part in parts if part)
+
+
+def _stored_location_and_work_auth(header: dict) -> dict:
+    """The version's own location and work authorization: the contact line's items that are neither an email, a phone
+    nor a link, the location first."""
+    location = rs._text((header.get("contact") or {}).get("location"))
+    others = [rs._text(item.get("text")) for item in header.get("contact_items") or []
+              if isinstance(item, dict) and rs._contact_kind(item) is None and rs._text(item.get("text")) != location]
+    return {"location": location, "work_authorization": others[0] if others else ""}
 
 
 def _numbered(bullets) -> list:
@@ -146,9 +158,9 @@ def assemble_v2_resume(reply: dict, base: dict, jd_text: str = "", title_of_the_
     reply = reply if isinstance(reply, dict) else {}
     base = base or {}
     base_text = json.dumps(base, ensure_ascii=False)
-    reply_header = reply.get("header") if isinstance(reply.get("header"), dict) else {}
-    pointed_at = {"location": reply_header.get("location"), "work_authorization": reply_header.get("work_authorization")}
-    header = rs._tailored_header(base.get("header") if isinstance(base.get("header"), dict) else {}, pointed_at,
+    base_header = base.get("header") if isinstance(base.get("header"), dict) else {}
+    # The location and work authorization from the stored version, never from the reply (Zuhair 2026-12-01).
+    header = rs._tailored_header(base_header, _stored_location_and_work_auth(base_header),
                                  rs._squash(base_text), rs.target_job_title(reply, jd_text, title_of_the_job))
     headline = rs._text(reply.get("headline"))[:rs.LONGEST_TARGET_TITLE_CHARS]
     if headline:

@@ -402,3 +402,97 @@ def test_a_replay_gives_the_same_copy_and_report(monkeypatch):
     assert first["experience"][0]["bullets"] == ["Built REST APIs with Python on AWS for 40 internal teams.",
                                                  "Provisioned AWS environments with CloudFormation templates.",
                                                  "Built event-driven workers with RabbitMQ."]
+
+
+# ── No contact detail reaches the model (Zuhair 2026-12-01; backend/candidates/pii.py) ───────────────────────────────
+
+PRIVATE_BASE = {**BASE, "header": {
+    "name": "Asha Verma", "title": "Backend Developer",
+    "contact_items": [{"text": "Austin, TX", "url": ""}, {"text": "asha.verma@example.test", "url": "mailto:asha.verma@example.test"},
+                      {"text": "+1 (512) 555-0147", "url": ""}, {"text": "H-1B", "url": ""},
+                      {"text": "github.com/ashav0", "url": "https://github.com/ashav0"},
+                      {"text": "linkedin.com/in/asha-verma-0", "url": "https://linkedin.com/in/asha-verma-0"}],
+    "contact": {"location": "Austin, TX", "email": "asha.verma@example.test", "phone": "+1 (512) 555-0147",
+                "github": "https://github.com/ashav0", "linkedin": "https://linkedin.com/in/asha-verma-0"}},
+    "summary": "Asha Verma: backend developer with 7+ years in Python and AWS.",
+    "experience": [{**BASE["experience"][0], "bullets": BASE["experience"][0]["bullets"] + [
+        "Published the SDK at github.com/ashav0/sdk."]}, BASE["experience"][1]]}
+PRIVATE = ("asha verma", "asha.verma@example.test", "555-0147", "linkedin.com/in/asha", "github.com/ashav0", "ashav0")
+
+
+def test_no_contact_detail_appears_in_any_tailoring_prompt(monkeypatch):
+    """The name, email, phone, GitHub and LinkedIn never leave for OpenRouter, in any of the five steps; the location
+    and work authorization do. A link in a bullet goes as a code and comes back in the copy."""
+    seen = []
+    with_link = {**DRAFT, "experience": [{"role_number": 1, "bullets": [
+        "Built REST APIs with Python on AWS for 40 internal teams.", "Published the SDK at [GITHUB_1]."]},
+        DRAFT["experience"][1]]}
+    _replies_from(monkeypatch, [ANALYSIS, with_link, REVIEW, with_link, VERIFY], seen)
+    copy = _run(PRIVATE_BASE)
+    assert len(seen) == 5
+    for call in seen:
+        sent = (call["prompt"] + call["system"]).lower()
+        assert not [value for value in PRIVATE if value in sent], [value for value in PRIVATE if value in sent]
+    first = seen[0]["prompt"]
+    assert "Contact line: Austin, TX | H-1B" in first and "Name:" not in first
+    assert "Published the SDK at github.com/ashav0/sdk." in copy["experience"][0]["bullets"]
+
+
+def test_review_and_verify_get_the_masked_employer_and_links_too(monkeypatch):
+    """Abdul's review (2026-12-02): review and verify read the draft through `cv_as_text`, which writes each role's
+    employer from the résumé, so "Asha Verma Consulting" went out whole in those two steps. Every prompt is masked as
+    it leaves now; the copy prints the employer and the bare portfolio link as written."""
+    seen = []
+    first_role = {**BASE["experience"][0], "company": "Asha Verma Consulting",
+                  "bullets": BASE["experience"][0]["bullets"] + ["Shipped the demos at ashaverma.dev/projects."]}
+    base = {**PRIVATE_BASE, "experience": [first_role, BASE["experience"][1]]}
+    with_link = {**DRAFT, "experience": [{"role_number": 1, "bullets": [
+        "Built REST APIs with Python on AWS for 40 internal teams.", "Shipped the demos at [LINK_1]."]},
+        DRAFT["experience"][1]]}
+    _replies_from(monkeypatch, [ANALYSIS, with_link, REVIEW, with_link, VERIFY], seen)
+    copy = _run(base)
+    assert len(seen) == 5
+    for call in seen:
+        sent = (call["prompt"] + call["system"]).lower()
+        leaked = [value for value in PRIVATE + ("ashaverma.dev",) if value in sent]
+        assert not leaked, (_name(call), leaked)
+    assert "[NAME] Consulting" in seen[2]["prompt"] and "[NAME] Consulting" in seen[4]["prompt"]
+    assert copy["experience"][0]["company"] == "Asha Verma Consulting"
+    assert "Shipped the demos at ashaverma.dev/projects." in copy["experience"][0]["bullets"]
+
+
+def test_the_contact_lines_portfolio_is_masked_and_a_headlines_tools_stay(monkeypatch):
+    """Abdul's follow-up review (2026-12-03): a portfolio item reaches the "Contact line:" as written and went out whole;
+    tools in the headline must stay, so the tailor never reads its first lines as a header."""
+    seen = []
+    header = {**PRIVATE_BASE["header"], "title": "Senior Developer | ASP.NET, socket.io",
+              "contact_items": PRIVATE_BASE["header"]["contact_items"] + [{"text": "ashbuilds.dev", "url": ""}]}
+    _replies_from(monkeypatch, [ANALYSIS, DRAFT, REVIEW, DRAFT, VERIFY], seen)
+    _run({**PRIVATE_BASE, "header": header})
+    first = seen[0]["prompt"]
+    assert "ashbuilds" not in first and "Headline: Senior Developer | ASP.NET, socket.io" in first, first[:400]
+
+
+def test_a_portfolio_in_the_contact_line_goes_out_masked_in_a_bullet_too(monkeypatch):
+    """CodeAnt on #177 (2026-12-08): the contact line's "ashbuilds.dev" was masked, the same site in a bullet wasn't."""
+    seen = []
+    header = {**PRIVATE_BASE["header"],
+              "contact_items": PRIVATE_BASE["header"]["contact_items"] + [{"text": "ashbuilds.dev", "url": ""}]}
+    first_role = {**BASE["experience"][0], "bullets": BASE["experience"][0]["bullets"] + ["Shipped ashbuilds.dev/chat."]}
+    _replies_from(monkeypatch, [ANALYSIS, DRAFT, REVIEW, DRAFT, VERIFY], seen)
+    _run({**PRIVATE_BASE, "header": header, "experience": [first_role, BASE["experience"][1]]})
+    for call in seen:
+        assert "ashbuilds" not in (call["prompt"] + call["system"]).lower(), _name(call)
+
+
+def test_a_projects_own_link_goes_out_masked_wherever_a_bullet_mentions_it(monkeypatch):
+    """2026-12-08: the stored projects' links are the candidate's own (`pii.Masked.mask`'s `sites`); the numbered text
+    never shows them, a bullet may."""
+    seen = []
+    project = {**BASE["projects"][0], "url": "https://kaggle.com/asha-v",
+               "bullets": BASE["projects"][0]["bullets"] + ["Notebooks at Kaggle.com/asha-v/titanic."]}
+    _replies_from(monkeypatch, [ANALYSIS, DRAFT, REVIEW, DRAFT, VERIFY], seen)
+    _run({**PRIVATE_BASE, "projects": [project]})
+    assert "[LINK_1]" in seen[0]["prompt"]
+    for call in seen:
+        assert "kaggle.com/asha" not in (call["prompt"] + call["system"]).lower(), _name(call)

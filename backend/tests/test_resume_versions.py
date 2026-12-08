@@ -16,7 +16,7 @@ def parser(monkeypatch):
     from backend.candidates.base_resume import clean_reply
     calls = []
 
-    async def read_resume(text, kind, db, firm_id=None):
+    async def read_resume(text, kind, db, firm_id=None, name=None, sites=()):
         calls.append(firm_id)
         return clean_reply({**PARSE, "header": {**PARSE["header"], "title": "Staff Java Engineer"}})
 
@@ -261,6 +261,27 @@ def test_the_bdes_upload_is_a_new_active_base_from_the_parse_and_the_profile_sta
                                    headers=world["as"]["owner"]).json()
     assert profile["primary_role"] == c["primary_role"]
     assert parser == [world["firm"].id]
+
+
+def test_a_later_upload_gives_the_parser_the_project_links_on_file(anonymous_client, test_db, world, parser,
+                                                                      monkeypatch):
+    """2026-12-08: the parser masks them wherever the new file mentions them (`backend/candidates/pii.py`)."""
+    from backend.api import routes_candidate_resumes
+    from backend.models.db import Resume
+    c = _candidate(anonymous_client, test_db, world, bde="adnan")
+    for row in test_db.query(Resume).filter(Resume.candidate_id == uuid.UUID(c["id"])):
+        row.projects = [{**project, "url": " ravidemos.dev/ledger "} for project in row.projects]
+    test_db.commit()
+    stub, seen = routes_candidate_resumes.read_resume, []
+
+    async def read_resume(text, kind, db, firm_id=None, name=None, sites=()):
+        seen.append((name, list(sites)))
+        return await stub(text, kind, db, firm_id=firm_id, name=name, sites=sites)
+
+    monkeypatch.setattr(routes_candidate_resumes, "read_resume", read_resume)
+    r = anonymous_client.post(_url(world, c, "/upload"), files=_pdf(), headers=world["as"]["adnan"])
+    assert r.status_code == 201, r.text
+    assert seen == [(c["full_name"], ["ravidemos.dev/ledger"])]
 
 
 def test_the_name_and_email_stay_the_candidates_whatever_a_later_upload_or_save_says(anonymous_client, test_db, world,

@@ -19,6 +19,7 @@ from fastapi import HTTPException
 
 from backend.candidates.parse_defaults import (DEFAULT_RESPONSE_FORMAT, DOCX_INPUT_NOTE, INPUT_NOTE, PDF_INPUT_NOTE,
                                                RESUME)
+from backend.candidates import pii
 from backend.problem import NOT_CONFIGURED, RESUME_READER_FAILED, RESUME_READER_TIMEOUT, Problem
 
 logger = logging.getLogger("jobnavigator.resume_parse")
@@ -37,7 +38,7 @@ ATTEMPT_SECONDS = 80
 REPLY_KEYS = ("header", "professional_summary", "technical_skills", "work_experience", "projects", "education",
               "certifications", "awards", "languages")
 _LINK_SCHEMES = ("http://", "https://", "mailto:")
-LINKS_HEADING = "\n\nLink addresses embedded in the "      # + "PDF:" or "document:" (the input notes name both)
+LINKS_HEADING = pii.LINKS_HEADING    # + "PDF:" or "document:"; kept in pii, which reads the visible text before it
 
 
 # ── The file ─────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -170,9 +171,11 @@ def _setup_error(detail: str) -> HTTPException:
 
 # ── Reading it ───────────────────────────────────────────────────────────────────────────────────────────────────
 
-async def read_resume(text: str, kind: str, db, firm_id=None) -> dict:
+async def read_resume(text: str, kind: str, db, firm_id=None, name: str | None = None, sites=()) -> dict:
     """One call to the parser's model, logged to llm_call_log as purpose "resume_parse" under the firm it was for
-    (AI spend per firm, Q33); the cleaned reply."""
+    (AI spend per firm, Q33); the cleaned reply. The model reads the text with its contact details as codes
+    (`backend/candidates/pii.py`), and the reply gets them back: `name` is the candidate's when known (a later upload),
+    else the name the text starts with is masked when it reads as one."""
     from backend.ai.config import ai_config
     from backend.analyzer.llm_client import LLMDeadlineError, call_llm
     from backend.analyzer.llm_logger import track_llm_call
@@ -199,8 +202,13 @@ async def read_resume(text: str, kind: str, db, firm_id=None) -> dict:
     db.commit()
 
     note = PDF_INPUT_NOTE if kind == "pdf" else DOCX_INPUT_NOTE
+    # Name, emails, phones and links out before the text leaves for OpenRouter (Zuhair 2026-12-01); back in the reply.
+    masked = pii.Masked()
+    sent = masked.mask(text, name=name, header=True, sites=sites)    # a whole résumé: its first lines are its header
+    if masked.values:
+        note = f"{note}\n{pii.NOTE}"
     # Plain replace, never .format (the rules hold braces); {resume} last, so a résumé printing "{input_note}" stays.
-    prompt = template.replace(INPUT_NOTE, note).replace(RESUME, fence(text, "RESUME", note=False))
+    prompt = template.replace(INPUT_NOTE, note).replace(RESUME, fence(sent, "RESUME", note=False))
     try:
         # At most `resume_parse_max_concurrent` parses at once per backend process; the rest wait here.
         async with get_limiter("resume_parse"):
@@ -227,7 +235,7 @@ async def read_resume(text: str, kind: str, db, firm_id=None) -> dict:
         logger.warning("Résumé parse reply had no readable JSON (%d characters; %s at %d)",
                        len(raw or ""), e.msg, e.pos)
         raise HTTPException(status_code=422, detail="Couldn't read this résumé. Try another file, or enter the details yourself.")
-    parse = clean_reply(answer, source_text=text)
+    parse = clean_reply(masked.unmask(answer), source_text=text)
     # The link block is ours, not the résumé's: its heading would always count "PDF" as a dropped term.
     dropped = dropped_source_terms(parse, text.split(LINKS_HEADING, 1)[0])
     if dropped:
