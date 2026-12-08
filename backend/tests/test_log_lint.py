@@ -89,8 +89,6 @@ NOT_PERSONAL = {
     ("auth/throttle.py", "_refuse_if_over"): "the bucket's kind (`email`, `ip`), the part before the value",
     ("candidates/parse.py", "_setup_error"): "which parser setting is missing",
     ("candidates/parse.py", "read_resume"): "the provider's error, and a JSON error's message and position",
-    ("scheduler.py", "run_auto_reject"): "a scheduler setting's error",
-    ("scheduler.py", "run_db_backup"): "pg_dump's error; the password is in its environment, not its output",
     ("scraper/ats/phenom.py", "scrape"): "a job board's endpoint and fields",
     # The résumé tailor's steps (docs/team/tailoring.md): a step's name ("analyse") and fixed reasons ("not in the
     # CV", "dropped"), counted; never the CV, the résumé or the model's reply.

@@ -15,17 +15,17 @@ SKIPPED = {"problem.py"}
 # "file:line" -> why it stays. JobNavigator leftovers no BenchQ screen or the extension calls, until Abdul's clean-up
 # track (docs/02 §12.1): the "already running" 409s. Delete an entry when its call goes; the stale check fails until.
 KNOWN = {
-    "main.py:477": "POST /api/scrape/run-all, already running",
-    "main.py:497": "POST /api/email/check-now, already running",
-    "main.py:524": "POST /api/h1b/refresh, already running",
-    "main.py:579": "POST /api/analyze/{job_id}, already running",
-    "main.py:615": "POST /api/db/cleanup, already running",
-    "main.py:656": "POST /api/auto-reject/run, already running",
-    "main.py:707": "POST /api/jobs/backfill-descriptions, already running",
-    "main.py:755": "POST /api/db/backup, already running",
-    "main.py:775": "POST /api/telegram/digest, already running",
-    "main.py:828": "POST /api/scrape/company/{company_id}, already running",
-    "main.py:910": "POST /api/telegram/test, already running",
+    "main.py:469": "POST /api/scrape/run-all, already running",
+    "main.py:489": "POST /api/email/check-now, already running",
+    "main.py:516": "POST /api/h1b/refresh, already running",
+    "main.py:571": "POST /api/analyze/{job_id}, already running",
+    "main.py:607": "POST /api/db/cleanup, already running",
+    "main.py:648": "POST /api/auto-reject/run, already running",
+    "main.py:699": "POST /api/jobs/backfill-descriptions, already running",
+    "main.py:722": "POST /api/db/backup, already running",
+    "main.py:742": "POST /api/telegram/digest, already running",
+    "main.py:795": "POST /api/scrape/company/{company_id}, already running",
+    "main.py:877": "POST /api/telegram/test, already running",
     "api/routes_searches.py:245": "POST /api/searches/{search_id}/run, already running",
     "api/routes_cover_letters.py:433": "POST /api/cover-letters/generate, already running",
 }

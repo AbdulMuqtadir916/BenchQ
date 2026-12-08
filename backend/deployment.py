@@ -5,9 +5,11 @@ from pathlib import Path
 import tempfile
 import time
 
+from backend import worker_liveness
 from backend.build_info import build_commit
 
-WORKER_STATE = Path("/tmp/benchq-worker-state.json")
+# The worker's one heartbeat file: this state, and backend/worker_liveness.py's watchdog beat beside it.
+WORKER_STATE = Path(worker_liveness.DEFAULT_FILE)
 
 
 def validation_mode() -> bool:
@@ -48,6 +50,11 @@ def check_worker_state() -> None:
     os.kill(state["pid"], 0)
 
 
+# Answered in validation mode: liveness and readiness (backend/health.py). Neither writes; /ready reads one row of
+# alembic_version on its own engine, and the container's readiness check (backend/scripts/check_ready.py) needs it.
+OPEN_IN_VALIDATION = frozenset({("GET", "/health"), ("GET", "/ready")})
+
+
 class DeploymentGate:
     """Block even read requests before auth/session lookup; some GET handlers mutate incidental state."""
 
@@ -55,7 +62,8 @@ class DeploymentGate:
         self.app = app
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] == "http" and validation_mode() and (scope["method"], scope["path"]) != ("GET", "/health"):
+        if (scope["type"] == "http" and validation_mode()
+                and (scope["method"], scope["path"]) not in OPEN_IN_VALIDATION):
             from backend.problem import problem_response
             response = problem_response(503, "BenchQ is being updated. Try again shortly.",
                                         headers={"Retry-After": "60"})

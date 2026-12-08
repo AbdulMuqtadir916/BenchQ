@@ -298,6 +298,7 @@ SIGNED_IN_REASONS: dict[str, str] = {
 }
 PUBLIC_REASONS: dict[str, str] = {
     "GET /health": "health check, no data",
+    "GET /ready": "readiness probe: the schema's revision is compared, never sent; the body says only ready or not",
     "GET /": "tracer links (?cv=): found by the link's own token, the click logged on the link's firm",
     "GET /cv/{token}": "tracer links: found by the link's own token, the click logged on the link's firm",
     "POST /api/telegram/webhook": "Telegram, with its own secret header; a platform integration",
