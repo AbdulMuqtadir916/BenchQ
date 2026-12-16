@@ -268,6 +268,10 @@ function boardFor(wanted: string, options: FieldOption[]): string | null {
 /** The one option a free-text answer means, or null when it isn't clear: the review list then shows the answer so the
  * BDE can pick. Race and work-authorization lists are read by what their options mean (`race.ts`, `authorization.ts`). */
 export function optionFor(saved: string, options: FieldOption[]): string | null {
+  // Decimal option lists (e.g. GPA 3.70) must never use whole-year rounding.
+  if (/^\d+(?:\.\d+)?$/.test(saved.trim()) && options.some(o => /^\d+\.\d+$/.test(o.label.trim()))) {
+    return only(options.filter(o => /^\d+(?:\.\d+)?$/.test(o.label.trim()) && Number(o.label) === Number(saved)));
+  }
   const answer = SHORT_FORMS[canonical(saved)] ?? saved;
   const wanted = canonical(answer);
   const exact = options.filter((option) => sameAnswer(canonical(option.label), wanted));

@@ -1,3 +1,4 @@
+import { academic } from "./academic";
 import { CITY_COUNTRY, generalAnswer } from "./general-questions";
 import { skillAnswer, type SkillFact } from "./skills";
 import type { HistoryRecords } from "./resume-answers";
@@ -518,6 +519,7 @@ const FROM_RECORD: Partial<
   >
 > = {
   "education-field": ["education", (record) => recordText(record.field)],
+  "employment-kind": ["work", (record) => recordText(record.employment_type)],
   "job-location": ["work", (record) => recordText(record.location)],
   "education-school": ["education", (record) => recordText(record.school)],
   "education-degree": ["education", (record) => recordText(record.degree)],
@@ -555,6 +557,7 @@ const OTHER_ENTRY =
  * one the review would fill from another record than the one its block picked is left to the BDE. */
 function historyType(field: TabField) {
   const label = canonical(questionOf(field.label));
+  if (/^(job|employment|position) type$/.test(label) && /\b(work history|employment history|experience)\b/.test(canonical(field.clues.sectionHeading))) return "employment-kind";
   if (/^(major|field of study|specialization|discipline)$/.test(label))
     return "education-field";
   if (
@@ -593,7 +596,7 @@ export function withHistory(
   const recordsOf = (kind: keyof HistoryRecords) => {
     const known = ordered.get(kind);
     if (known) return known;
-    const records = history[kind];
+    const records = history[kind] ?? [];
     const anchor = anchors.get(kind);
     const at = anchor
       ? records.findIndex((record) =>
@@ -649,7 +652,7 @@ export function withHistory(
       block.asked.add(type);
       index = block.index;
     }
-    const recordOnly = type === "education-field" || type === "job-location";
+    const recordOnly = type === "employment-kind" || type === "education-field" || type === "job-location";
     if (
       !takesRecord(row) &&
       !(recordOnly && row.status === "manual" && row.reason === NO_ANSWER)
@@ -908,6 +911,36 @@ function reviewField(
     return entries.length === 1 ? entries[0] : undefined;
   };
   const core = reviewCore(scanned, repeated, review, saved);
+  if (core.status !== "blocked") {
+    const label = canonical(scanned.field.label);
+    const fact = (key:string) => review.bank.find(e => e.key === key)?.answer;
+    if (/^if (?:you )?(?:selected |chose |answered )?(?:other|others)\b/.test(label))
+      return {...scanned, status:"manual", isUnsaved:true, reason:"Only complete if Other was selected."};
+    const language = fact("strongest-language");
+    if (language && /\b(strongest|most proficient|most comfortable|best)\b/.test(label) && /\b(programming|coding) language\b/.test(label)
+        && !/^(do|are|have|can)\b/.test(label)) return rowFor(scanned,language);
+    const score = /^(?:what (?:is|was) your )?(sat|act|gre|gmat|toefl|ielts) (?:total )?score$/.exec(label);
+    if (score && fact(score[1]+"-score")) return rowFor(scanned,fact(score[1]+"-score")!);
+    const days = fact("office-days");
+    if (days && /\b(office|on ?site|in person)\b/.test(label)) {
+      const required = /\b([1-7]|one|two|three|four|five|six|seven) days?\b/.exec(label)?.[1];
+      if (required && /^(are|can|would|will|could|do) you\b/.test(label) && !/\b(not|less|fewer|or|maximum)\b/.test(label)) {
+        const needed = Number(required) || ["","one","two","three","four","five","six","seven"].indexOf(required);
+        if (needed > Number(days)) return rowFor(scanned,"No");
+      }
+      if (/^how many days\b/.test(label) && /\b(can|willing|able|available)\b/.test(label)) return rowFor(scanned,days);
+    }
+    const remote = fact("remote-location");
+    if (remote && /^where (will|would|do|are) you\b.*\b(remotely|remote work)\b/.test(label)) return rowFor(scanned,remote);
+    const pay = compensation(scanned,review);
+    if (pay) return pay;
+    const study = academic(scanned.field, review.history);
+    if (study !== undefined) return study === null
+      ? {...scanned, status:"manual", isUnsaved:true, reason:"Check the education record and grading scale."}
+      : rowFor(scanned, study);
+    const rights = countryRights(scanned, review);
+    if (rights) return rights;
+  }
   const row = core.status === "manual" && core.reason === NO_ANSWER && !core.source ? lateConsent(scanned) ?? core : core;
   const wording = canonical(questionOf(scanned.field.label));
   if (row.status !== "blocked" && /\bsponsorship\b/.test(wording)) {
@@ -1014,18 +1047,7 @@ function referralAnswer(field: TabField, answer: string): string {
   return other.length === 1 ? other[0]!.label : answer;
 }
 
-const DEMONYMS: Record<string, string> = { indian: "India", american: "United States", british: "United Kingdom", canadian: "Canada",
-  german: "Germany", french: "France", dutch: "Netherlands", irish: "Ireland", spanish: "Spain", italian: "Italy", polish: "Poland",
-  portuguese: "Portugal", emirati: "United Arab Emirates", saudi: "Saudi Arabia", pakistani: "Pakistan", bangladeshi: "Bangladesh",
-  nepali: "Nepal", "sri lankan": "Sri Lanka", chinese: "China", filipino: "Philippines", mexican: "Mexico", australian: "Australia",
-  singaporean: "Singapore" };
-const EU = new Set(["austria", "belgium", "bulgaria", "croatia", "cyprus", "czechia", "czech republic", "denmark", "estonia", "finland",
-  "france", "germany", "greece", "hungary", "ireland", "italy", "latvia", "lithuania", "luxembourg", "malta", "netherlands", "poland",
-  "portugal", "romania", "slovakia", "slovenia", "spain", "sweden"]);
-
 const ABROAD_ASK = /\b(?:authori[sz]ed|eligible|permitted|entitled) to work\b|\bright to work\b|\bwork permit\b|\bsponsorship\b|\bvisa\b/;
-const ODD_SCOPE = /\b(?:spouse|partner|dependants?|dependents?|which visa|what visa|type of visa|kind of visa|without sponsorship|not require|doesn t require|does not require|please say|please specify)\b/;
-const SPONSOR_ASK = /\b(?:require|need|requires|needs)\b.*\b(?:sponsorship|sponsor|visa|work permit)\b/;
 const COUNTRY_WORDS: [RegExp, string][] = [
   [/\b(?:uk|united kingdom|great britain|britain|england)\b/, "united kingdom"], [/\b(?:netherlands|holland)\b/, "netherlands"],
   [/\bgermany\b/, "germany"], [/\bfrance\b/, "france"], [/\bireland\b/, "ireland"], [/\bspain\b/, "spain"], [/\bcanada\b/, "canada"],
@@ -1074,34 +1096,98 @@ function placeCountry(location: string): string | null {
   return COUNTRY_WORDS.find(([pattern]) => pattern.test(words))?.[1] ?? null;
 }
 
-/** The abroad answer on the field: a Yes or No, or the list's one option that says it. */
-/** A question its words answer Yes or No ("Will you require sponsorship…?"), and one that asks what or which. */
-const YES_NO_ASK = /^(?:do|does|did|are|is|am|will|would|can|could|have|has|had|may|might|should|shall)\b|\byes\s*(?:\/|or)\s*no\b/;
-const ASKS_WHAT = /^(?:what|which|please (?:state|specify|provide|describe|list|share|mention|indicate))\b|\b(?:status|type|category)\b/;
-
-function abroadRow(scanned: Base, kind: string, job: Job | null, bank: BankEntry[], country?: string): ReviewRow | null {
-  const abroad = abroadAnswer(kind, job, bank, country);
-  if (!abroad) return null;
-  const { options } = scanned.field;
-  // A text box that asks what the status is takes no Yes or No: "What is your current visa status?" on a job abroad is
-  // the BDE's (Sigma, London, 2026-12-14). A yes-or-no question in a text box still takes one.
-  const asked = canonical(questionOf(scanned.field.label));
-  if (!options.length && (scanned.field.kind === "text" || scanned.field.kind === "textarea") && ASKS_WHAT.test(asked) && !YES_NO_ASK.test(asked)) return null;
-  const option = options.filter(({ label }) => polarity(label) === (abroad === "Yes" ? "yes" : "no"));
-  return !options.length || option.length === 1 ? rowFor(scanned, option[0]?.label ?? abroad) : null;
+function regionalPay(history: HistoryRecords | undefined, job: Job | null | undefined) {
+  if (!history?.pay?.length || !job?.location) return;
+  const places = job.location.split(/[;|/]| or /i).map(placeCountry);
+  if (!places[0] || places.some(p => !p || canonical(p) !== canonical(places[0]!))) return;
+  return history.pay.find(r => canonical(regionName(String(r.country))) === canonical(places[0]!));
 }
 
-/** Work status for a job in another country, from the candidate's saved nationality (2026-12-13): a national of that
- * country, or an EU national for a job in the EU, is authorized and needs no sponsorship; anyone else isn't and does.
- * Null when the job's country or the nationality isn't known: the BDE answers. */
-function abroadAnswer(type: string, job: Job | null, bank: BankEntry[], country?: string): "Yes" | "No" | null {
-  const where = country ?? placeCountry((job as { location?: string | null } | null)?.location ?? "");
-  const nationality = String(bank.find((entry) => entry.key === "nationality")?.answer ?? "").trim();
-  const home = DEMONYMS[canonical(nationality)] ?? (nationality ? countryIn(nationality) : null);
-  if (!where || !home) return null;
-  const [a, b] = [canonical(where), canonical(home)];
-  const allowed = a === b || (EU.has(a) && EU.has(b));
-  return type === "work-authorization" ? (allowed ? "Yes" : "No") : allowed ? "No" : "Yes";
+function compensation(base: Base, review: Review): ReviewRow | null {
+  const pay = regionalPay(review.history, review.job);
+  const q = canonical(base.field.label);
+  if (!pay || !/\b(ctc|salary|compensation|hourly rate|pay rate)\b/.test(q)) return null;
+  const period = /\b(ctc|lpa|lakhs?)\b/.test(q) ? "Annual CTC" : /\b(hourly|per hour)\b/.test(q) ? "Hourly" :
+    /\b(monthly|per month)\b/.test(q) ? "Monthly" : "Annual";
+  const manual = (): ReviewRow => ({...base,status:"manual",isUnsaved:true,reason:"Check the pay period, amount and currency."});
+  const unit = /\b(usd|inr|eur|gbp|cad|aud|sgd|aed|sar|jpy|chf)\b/i.exec(q)?.[1]?.toUpperCase();
+  const lakh = /\b(lpa|lakhs?)\b/.test(q);
+  if (pay.period !== period || (unit && pay.currency !== unit) || (lakh && pay.currency !== "INR")
+    || /^(are|do|will|would|can|is)\b/.test(q)) return manual();
+  const current = /\b(current|present|last drawn)\b/.test(q);
+  const expected = /\b(expected|expectations?|desired|target|expecting)\b/.test(q);
+  if (current === expected) return manual();
+  const amount = (n: number) => String(lakh ? n / 100000 : n);
+  if (current && /\b(breakdown|break up|breakup|split|fixed and variable)\b/.test(q)) {
+    if (typeof pay.fixed !== "number" || typeof pay.variable !== "number" || !["text","textarea"].includes(base.field.kind)) return manual();
+    if (/\b(bonus|equity|stocks?|shares?|rsus?)\b/.test(q)) return manual();
+    return rowFor(base, [pay.currency,amount(pay.fixed),"fixed +",amount(pay.variable),"variable",lakh ? "(LPA)" : ""].join(" ").trim());
+  }
+  if (/\b(range|bonus|equity|stock|variable|fixed|negotiable)\b/.test(q)) return manual();
+  const key = current ? "current" : /\bminimum\b/.test(q) ? "minimum" : /\bmaximum\b/.test(q) ? "maximum" : "expected";
+  const value = pay[key];
+  return typeof value === "number" ? rowFor(base,amount(value)) : manual();
+}
+
+/** Never use nationality as evidence of a work permit. */
+function countryRights(base: Base, review: Review): ReviewRow | null {
+  const {field} = base;
+  const words = canonical(field.label);
+  if (!ABROAD_ASK.test(words) && !/\b(?:citizen|citizenship|work authorization|working rights)\b/.test(words)) return null;
+  const records = review.history?.rights ?? [];
+  function countries(label: string) {
+    const text = canonical(label);
+    const names = new Set(COUNTRY_WORDS.filter(([pattern]) => pattern.test(text)).map(([, name]) => name));
+    if (namesTheUs(label)) names.add("us");
+    for (const record of records) {
+      const name = canonical(regionName(String(record.country)));
+      if (name && name !== "us" && (" " + text + " ").includes(" " + name + " ")) names.add(name);
+    }
+    return [...names];
+  }
+  const manual = (): ReviewRow => ({...base, status:"manual", isUnsaved:true, reason:"Check work rights for this country."});
+  // A selection on the form can differ from the job location, or still be blank.
+  if (/\b(?:locations?|countries|country) (?:you (?:have )?)?(?:selected|chose|picked)\b|\bselected (?:locations?|countries|country)\b/.test(words)) return manual();
+  const location = review.job?.location ?? "";
+  let named = countries(field.label);
+  if (!named.length) named = countries(field.clues.sectionHeading);
+  if (!named.length) {
+    named = countries(location);
+    const places = location.split(/[;|/]| or /i).map(placeCountry).filter(Boolean);
+    if (new Set(places.map(p => canonical(p!))).size > 1) return manual();
+  }
+  if (named.length > 1) return manual();
+  const where = canonical(named[0] ?? placeCountry(location) ?? "");
+  const record = records.find(r => canonical(regionName(String(r.country))) === where);
+  if (!record) {
+    if (isOutsideUs(review.job) && !records.length && !namesTheUs(field.label))
+      return {...manual(), reason:"This job isn't in the US, and the saved answer is about US work."};
+    if (where === "us" || (!where && !isOutsideUs(review.job))) return null;
+    return manual();
+  }
+  if (/\b(spouse|dependents?|partner|except|without|not|ever|previously|permanent resident|security clearance)\b/.test(words)) return manual();
+  const sponsor = /\bsponsor(?:ship|ed)?\b/.test(words) ||
+    (/\b(require|need)\b/.test(words) && /\b(work permit|visa|right to work)\b.*\b(support|assistance)\b/.test(words));
+  const citizen = /\bcitizen(ship)?\b/.test(words);
+  const auth = /\b(authori[sz]ed|eligible|permitted|entitled|right to work(?! (?:support|assistance)\b)|working rights)\b/.test(words);
+  if (+sponsor + +citizen + +auth > 1) return manual();
+  let value: unknown;
+  if (citizen && !/\b(or|and|which|what)\b/.test(words)) value = record.citizen;
+  else if (/\b(expiry|expire|expiration)\b/.test(words)) value = record.expiry;
+  else if (typeof record.expiry === "string" && record.expiry < new Date().toISOString().slice(0,10)) return manual();
+  else if (/\btransfer\b/.test(words)) value = record.transfer;
+  else if (sponsor) {
+    const now = /\b(now|currently|today|presently|at present)\b/.test(words);
+    const later = /\b(future|later|eventually)\b/.test(words);
+    value = now !== later ? (now ? record.now : record.future)
+      : record.now === true || record.future === true ? true
+      : record.now === false && record.future === false ? false : undefined;
+  } else if (/\b(unrestricted|unlimited)\b/.test(words)) value = record.unrestricted;
+  else if (auth) value = record.authorized;
+  else if (/\b(status|basis|type|category)\b/.test(words)) value = record.basis;
+  if (typeof value === "boolean" && /^(what|which|please describe)\b/.test(words)) return manual();
+  if (typeof value !== "boolean" && typeof value !== "string") return manual();
+  return rowFor({...base,isUnsaved:true}, typeof value === "boolean" ? value ? "Yes" : "No" : value);
 }
 
 /** What a field asks, as the engine names it: the type its answer is matched by. */
@@ -1189,32 +1275,6 @@ function reviewCore(
       isUnsaved: staysOutOfSavedForm(blocked),
     };
   if (asksForToday(asked)) return rowFor(scanned, todayFor(asked));
-  // A work question that names one other country ("…authorized to work in South Korea?", "…sponsorship to work in the
-  // Netherlands?") is answered for that country from the saved nationality when the job's place isn't known or is that
-  // country (2026-12-14). Another country than the job's stays the BDE's (2026-12-13).
-  if (!namesTheUs(asked.label)) {
-    const words = canonical(asked.label);
-    const named = [...new Set(COUNTRY_WORDS.filter(([pattern]) => pattern.test(words)).map(([, name]) => name))];
-    const jobCountry = placeCountry((job as { location?: string | null } | null)?.location ?? "");
-    if (named.length === 1 && (!jobCountry || canonical(jobCountry) === named[0]) && ABROAD_ASK.test(words) && !ODD_SCOPE.test(words)) {
-      const row = abroadRow(scanned, SPONSOR_ASK.test(words) ? "visa-sponsorship" : "work-authorization", job, bank, named[0]);
-      if (row) return row;
-    }
-  }
-  // The saved answers about work and sponsorship are about the US: a job elsewhere is the BDE's (2026-12-11).
-  if ((type === "work-authorization" || type === "visa-sponsorship") && isOutsideUs(job) && !namesTheUs(asked.label))
-    return abroadRow(scanned, type, job, bank)
-      ?? { ...scanned, status: "manual", reason: "This job isn't in the US, and the saved answer is about US work." };
-  // The same asked in words the matcher keeps apart ("Do you require sponsorship to work in the UK?"): only for a job
-  // abroad, and only when the question names no country but the job's (2026-12-13).
-  if (isOutsideUs(job) && !namesTheUs(asked.label)) {
-    const words = canonical(asked.label);
-    const where = canonical(placeCountry((job as { location?: string | null } | null)?.location ?? "") ?? "");
-    if (where && ABROAD_ASK.test(words) && !ODD_SCOPE.test(words) && COUNTRY_WORDS.every(([pattern, name]) => !pattern.test(words) || name === where)) {
-      const row = abroadRow(scanned, SPONSOR_ASK.test(words) ? "visa-sponsorship" : "work-authorization", job, bank);
-      if (row) return row;
-    }
-  }
   // Self-identification (the EEO questions, pronouns) is never kept in the form saved with an application (docs/02 §8.1).
   const base =
     type?.startsWith("eeo-") ||
@@ -1643,7 +1703,7 @@ export function buildReview(
   fields.forEach((field, i) => {
     if (isUnit(i) && /^[A-Z]{3}$/.test(field.current.trim())) unitCurrency.set(questionKey(field), field.current.trim());
   });
-  const savedCurrency = (bank.find((entry) => entry.key === "salary-currency")?.answer ?? "USD").trim().toUpperCase().slice(0, 3);
+  const savedCurrency = String(regionalPay(history,job)?.currency ?? bank.find((entry) => entry.key === "salary-currency")?.answer ?? "USD").trim().toUpperCase().slice(0, 3);
   for (const [i, field] of fields.entries()) {
     if (isSomeoneElses(field) || isUnit(i)) continue;
     const label = questionKey(field);

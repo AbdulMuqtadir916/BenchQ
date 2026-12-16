@@ -345,3 +345,22 @@ def test_only_the_bde_who_changes_the_resume_saves(anonymous_client, test_db, wo
     assert _patch(anonymous_client, world, c, v1["id"], body, who="vikram").status_code == 404   # not in their scope
     assert _patch(anonymous_client, world, c, uuid.uuid4(), body).status_code == 404
     assert _stored(test_db, v1["id"]).autofill == {}
+
+
+def test_rights_follow_candidate_across_bases_and_guard_stale_edits(anonymous_client, test_db, world):
+    client = anonymous_client
+    c = _candidate(client, test_db, world, bde="adnan")
+    first = _v(client, world, c, who="adnan")["id"]
+    from backend.models.candidates import Candidate
+    candidate = test_db.get(Candidate, uuid.UUID(c["id"]))
+    other = make_version(test_db, candidate.firm_id, candidate=candidate, category="BASE", active=False,
+                         full_name="Example Candidate", email="example@candidate.test", title="Analyst")
+    test_db.commit()
+    key = "country-rights"
+    rights = [{"country": "CA", "authorized": True, "now": False}, {"country": "NL", "future": True}]
+    body = {"edit": {key: rights}, "built": {key: None}, "answered": {key: None}, "only_this": True}
+    assert _patch(client, world, c, first, body).status_code == 200
+    assert _editor(client, world, c, str(other.id))[key]["answer"] == rights
+    assert _patch(client, world, c, str(other.id), body).status_code == 409
+    assert _patch(client, world, c, first, {**body, "edit": {key: rights + rights}}).status_code == 400
+    assert _editor(client, world, c, first)[key]["answer"] == rights

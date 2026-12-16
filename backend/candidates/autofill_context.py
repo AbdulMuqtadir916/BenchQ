@@ -12,6 +12,7 @@ from backend.candidates.autofill_draft import MAX_WORDS, compact_job, identity_o
 # What stays in BenchQ (decided 2026-12-10): identity and contact details, self-identification (and the medical
 # questions beside it), criminal history and the floor rate. Every other saved answer may go with the page's questions.
 _LOCAL_KEYS = frozenset((
+    "country-rights", "regional-pay",
     "full-name", "email", "phone", "phone-type", "linkedin-url", "github-url", "portfolio-url", "address-line1",
     "address-line2", "address-postal", "address-county", "preferred-name", "middle-name", "previous-names", "target-roles",
     "gender", "pronouns", "race", "hispanic-latino", "veteran-status", "military-service", "disability-status",
@@ -20,8 +21,8 @@ _LOCAL_KEYS = frozenset((
 # Education answers come from the education records alone, which go whole (2026-12-10).
 _EDUCATION = frozenset(EDUCATION_KEYS)
 _RECORDS = {
-    "work-history": ("company", "title", "dates", "start", "end", "current", "bullets"),
-    "education-history": ("degree", "field", "school", "graduation_date", "grade"),
+    "work-history": ("company", "title", "dates", "start", "end", "current", "employment_type", "bullets"),
+    "education-history": ("degree", "field", "school", "graduation_date", "grade", "level", "status", "scale", "grading", "start", "minor"),
     "projects": ("name", "dates", "technologies", "bullets"),
     "awards": ("name", "issuer", "date", "detail"),
 }
@@ -165,7 +166,8 @@ def payload_for(facts, questions, job=None):
 
 
 INSTRUCTIONS = (
-    "Answer each question from the saved facts and cite their evidence IDs. Never invent a fact. Answer Yes when the work "
+    "Answer each question from the saved facts and cite their evidence IDs. Never invent a fact. "
+    "Never infer work rights from residence or nationality. Do not convert grading scales. Answer Yes when the work "
     "history, projects, skills or summary clearly show it; answer No only when a saved answer or a fact proves it; missing "
     "evidence does not mean No. A fact's question says what it answers: never apply it to a question about another time "
     "or scope. Saved answers are authoritative for their own question. Use the derived years per skill as counted; count "

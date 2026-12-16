@@ -71,3 +71,22 @@ describe("set answers", () => {
     expect(ask("text", "nationality")).toContain('aria-haspopup="listbox"');
   });
 });
+
+
+it("shows shared country records with distinct sponsorship periods and unknown values", () => {
+  const markup = renderToStaticMarkup(<AnswerEditor answerKey="country-rights" isMultiline={false} question="Work rights" type="entries"
+    initial={[{country:"NL", authorized:true, now:false}, {country:"IN", citizen:true}]} isSaving={false}
+    onSave={() => {}} onCancel={() => {}} draftRow="country-rights" />);
+  for (const label of ["Netherlands", "India", "Needs sponsorship now", "Needs sponsorship in future", "Unanswered", "Shared across"])
+    expect(markup).toContain(label);
+  expect(markup.match(/Remove country/g)).toHaveLength(2);
+});
+
+it("locks only existing resume values and permits additional schools", () => {
+  const markup = renderToStaticMarkup(<AnswerEditor answerKey="education-history" question="Education" type="entries"
+    original={[{school:"First College"}]} initial={[{school:"First College",grade:"3.7"},{school:"Second College"}]}
+    isSaving={false} isMultiline={false} onSave={() => {}} onCancel={() => {}} draftRow="education-history" />);
+  expect(markup.match(/readonly/gi)).toHaveLength(1);
+  expect(markup.match(/Remove education/g)).toHaveLength(1);
+  expect(markup).toContain("Add education");
+});

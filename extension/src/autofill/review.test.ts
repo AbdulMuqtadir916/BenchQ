@@ -628,7 +628,7 @@ describe("real-form findings (2026-12-11)", () => {
     const us = field("Are you legally authorized to work in the US?", { kind: "radio", options: yesNo });
     expect(buildReview([us], authorized, job)[0]!.proposed).toBe("Yes");
     const both = { title: "Engineer", company: "Acme", location: "New York, NY; Toronto, Canada" };
-    expect(buildReview([asked], authorized, both)[0]!.proposed).toBe("Yes");
+    expect(buildReview([asked], authorized, both)[0]!.status).toBe("manual");
     const forUs = field("Are you authorized to work for us?", { kind: "radio", options: yesNo });
     expect(buildReview([forUs], authorized, job)[0]!.status).toBe("manual");
   });

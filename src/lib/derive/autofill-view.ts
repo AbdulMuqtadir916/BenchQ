@@ -152,6 +152,23 @@ const TOPIC_OF_KEY: Record<string, AutofillTopicId> = {
   "salary-currency": "preferences",
   "salary-range-min": "preferences",
   "salary-range-max": "preferences",
+  "sat-score": "education",
+  "act-score": "education",
+  "gre-score": "education",
+  "gmat-score": "education",
+  "ielts-score": "education",
+  "toefl-score": "education",
+  "office-days": "preferences",
+  "remote-location": "preferences",
+  "relocation-cities": "preferences",
+  "commute-distance": "preferences",
+  "time-zone": "preferences",
+  "preferred-zones": "preferences",
+  "regional-pay": "preferences",
+  "strongest-language": "skills",
+  "skill-proficiency": "skills",
+  "skill-years": "skills",
+  "country-rights": "authorization",
   "countries-to-work": "authorization",
 };
 
@@ -647,7 +664,7 @@ const RECORD_LINES: Record<string, [string[], string[]]> = {
   ],
   "education-history": [
     ["degree", "school"],
-    ["graduation_date", "grade"],
+    ["field", "graduation_date", "grade", "status"],
   ],
   projects: [["name"], ["technologies", "dates"]],
   awards: [["name"], ["issuer", "date"]],
@@ -813,6 +830,22 @@ const SHORT_LABEL: Readonly<Record<string, string>> = {
   "salary-currency": "Salary currency",
   "salary-range-min": "Lowest salary",
   "salary-range-max": "Highest salary",
+  "sat-score": "SAT score",
+  "act-score": "ACT score",
+  "gre-score": "GRE score",
+  "gmat-score": "GMAT score",
+  "ielts-score": "IELTS score",
+  "toefl-score": "TOEFL score",
+  "office-days": "Maximum office days per week",
+  "remote-location": "Remote work location",
+  "relocation-cities": "Relocation cities",
+  "commute-distance": "Maximum commute (include units)",
+  "time-zone": "Current time zone",
+  "preferred-zones": "Preferred time zones",
+  "regional-pay": "Compensation by country",
+  "strongest-language": "Strongest programming language",
+  "skill-proficiency": "Skill proficiency (one skill and level per line)",
+  "skill-years": "Experience by skill (e.g. Python — 3 years)",
   "countries-to-work": "Countries to work in",
   gender: "Gender",
   pronouns: "Pronouns",
@@ -887,6 +920,13 @@ export function recordLines(
   key: string | null,
   record: Record<string, unknown>,
 ): string[] {
+  if (key === "regional-pay") return [[record.country, record.currency, record.period].join(" · "),
+    Object.entries(record).filter(([,v])=>typeof v === "number").map(([k,v])=>k+" "+v).join(" · ")];
+  if (key === "country-rights") {
+    const labels = {authorized: "Authorized", citizen: "Citizen", unrestricted: "Unrestricted", now: "Sponsorship now", future: "Future sponsorship", transfer: "Transfer"};
+    return [[record.country, record.basis, record.expiry].filter(Boolean).join(" · "),
+      Object.entries(labels).filter(([k]) => typeof record[k] === "boolean").map(([k,label]) => label + (record[k] ? " — Yes" : " — No")).join(" · ")];
+  }
   const lines = key ? RECORD_LINES[key] : undefined;
 
   if (!lines) {
@@ -1017,15 +1057,14 @@ const NO_DRAFTS: ReadonlySet<string> = new Set();
  * either never closes an editor and drops what it holds.
  */
 /** The questions real forms ask most (44 forms, 2026-12-12), and the new ones those forms needed (2026-12-13). */
-export const COMMON_QUESTIONS: ReadonlySet<string> = new Set(["phone", "email", "linkedin-url", "current-company", "visa-sponsorship", "work-auth-status", "gender", "race", "veteran-status", "disability-status", "salary-expectation", "start-date", "notice-period-days", "years-experience", "address-city", "address-region", "address-country", "preferred-name", "portfolio-url", "github-url", "relocation-willing", "onsite-work", "former-employee", "government-work", "relative-at-company", "government-official", "us-eastern-hours", "clearance-eligible", "open-source"]);
+export const COMMON_QUESTIONS: ReadonlySet<string> = new Set(["phone", "email", "linkedin-url", "current-company", "visa-sponsorship", "work-auth-status", "salary-expectation", "start-date", "notice-period-days", "years-experience", "address-city", "address-region", "address-country", "preferred-name", "portfolio-url", "github-url", "relocation-willing", "onsite-work", "former-employee", "government-work", "relative-at-company", "government-official", "us-eastern-hours", "clearance-eligible", "open-source"]);
 const isBlank = (entry: AutofillEntry) => entry.answer == null || entry.answer === "" || (Array.isArray(entry.answer) && entry.answer.length === 0);
 
 /** Questions none of 35 real forms asked (2026-12-12): hidden while they have no answer, so nothing saved is lost. */
 const RARELY_ASKED = new Set([
   "relocation-assistance", "pay-negotiable", "full-time-available", "hours-per-week", "overtime-available", "weekend-available",
   "holiday-available", "shift-availability", "driver-license", "other-employment", "reliable-internet", "home-workspace",
-  "clearance-investigation", "prior-termination", "previous-names", "phone-type", "address-county", "salary-range-min",
-  "salary-range-max", "countries-to-work", "preferred-industries",
+  "clearance-investigation", "prior-termination", "previous-names", "phone-type", "address-county", "preferred-industries",
 ]);
 const isHiddenBlank = (entry: AutofillEntry) => RARELY_ASKED.has(entry.key ?? "") && isBlank(entry);
 

@@ -71,6 +71,7 @@ class SkillIn(BaseModel):
 
 
 class ExperienceIn(BaseModel):
+    employment_type: str = Short
     id: str | None = Field(default=None, max_length=64)
     job_title: str = Short
     company: str = Short
@@ -91,7 +92,22 @@ class ProjectIn(BaseModel):
     bullets: list[BulletIn] = Field(default_factory=list, max_length=100)
 
 
+class StudyDetails(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    level: str = Short
+    major: str = Short
+    minor: str = Short
+    start: str = Short
+    status: str = Short
+    grading: str = Short
+    scale: str = Short
+    country: str = Short
+    city: str = Short
+    honors: str = Short
+
+
 class EducationIn(BaseModel):
+    study: StudyDetails | None = None
     id: str | None = Field(default=None, max_length=64)
     degree: str = Short
     institution: str = Short
@@ -137,6 +153,14 @@ class ContentIn(BaseModel):
     def stored(self) -> dict:
         """As the columns hold it: blank header text is NULL, as the first base writes it; ids left for the save."""
         data = self.model_dump()
+        for job in data["experiences"]:
+            if not job["employment_type"]:
+                job.pop("employment_type")
+        for school in data["educations"]:
+            if not school.get("study"):
+                school.pop("study", None)
+            else:
+                school["study"] = {k: v.strip() for k, v in school["study"].items() if v.strip()}
         for key in versions.HEADER:
             data[key] = (data[key] or "").strip() or None
         for section in versions.SECTIONS:
@@ -178,6 +202,8 @@ def get_resume(firm_id: uuid.UUID, candidate_id: uuid.UUID, resume_id: uuid.UUID
     _member_of(firm_id, principal)
     candidate = _candidate(db, firm_id, principal, candidate_id)
     row = versions.candidate_version(db, candidate, resume_id)
+    if autofill:
+        versions.load_country_rights(db, candidate)
     return versions.opened_json(row, candidate, with_autofill=autofill, editor=editor)
 
 
@@ -268,6 +294,7 @@ def save_resume_autofill(firm_id: uuid.UUID, candidate_id: uuid.UUID, resume_id:
         raise HTTPException(status_code=400, detail="That's more than one résumé holds.")
     candidate, actor = _writer(db, firm_id, principal, candidate_id, can_change_resume)
     row = versions.candidate_version(db, candidate, resume_id)
+    versions.load_country_rights(db, candidate)
     today = date.today()
     try:
         current = autofill_answers.shown(candidate, row, today) if autofill_answers.CONTACT_KEYS.intersection(body.edit) else None

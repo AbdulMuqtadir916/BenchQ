@@ -12,7 +12,7 @@ import { ApiError, isNotFoundError } from "@/lib/api/client";
 import { describeError } from "@/lib/api/error-text";
 import { isEditable, resetAllChange } from "@/lib/derive/autofill";
 import { guardLocationChange, isLocationKey } from "@/lib/derive/autofill-location";
-import { autofillSections, draftRowOf, reloadRows, sourceOf, statusOf, summarize, type AutofillTopicId } from "@/lib/derive/autofill-view";
+import { autofillSections, draftRowOf, reloadRows, sourceOf, statusOf, summarize, topicOf, type AutofillTopicId } from "@/lib/derive/autofill-view";
 import { useResumeAutofill, useSaveResumeAutofill } from "@/lib/hooks/use-resume-autofill";
 import { useHref } from "@/lib/routes/use-href";
 import { useUrlState } from "@/lib/routes/use-url-state";
@@ -127,7 +127,37 @@ export function AutofillTab({ versionId, versionNumber, canEdit, onEditInBuilder
     }
   }, [candidateId, entries, notify, saving]);
 
-  const summary = useMemo(() => summarize(entries ?? []), [entries]);
+  const summary = useMemo(() => summarize((entries ?? []).filter(e => topicOf(e) !== "self-id" && !e.key?.endsWith("-score"))), [entries]);
+  const hints: [AutofillTopicId,string][] = [];
+  const answer = (key:string) => entries?.find(e => e.key === key)?.answer;
+  const schools = answer("education-history");
+  if (!Array.isArray(schools) || !schools.length) hints.push(["education","Add education"]);
+  else schools.forEach((school,i) => {
+    if (typeof school !== "object" || !school) return;
+    const missing = ["school","degree","field","graduation_date","grade"].filter(k=>!school[k]);
+    if (missing.length) hints.push(["education","Education "+(i+1)+" — review "+missing.join(", ").replace("graduation_date","graduation date")]);
+  });
+  const rights = answer("country-rights");
+  const destinations = answer("countries-to-work");
+  if (!Array.isArray(rights) || !rights.length) hints.push(["authorization","Review country work rights"]);
+  else {
+    const regions = new Intl.DisplayNames(["en"],{type:"region"});
+    const known = new Set<string>();
+    for (const record of rights) {
+      if (typeof record !== "object" || typeof record.country !== "string" || !/^[A-Z]{2}$/.test(record.country)) continue;
+      const name = regions.of(record.country) ?? record.country;
+      known.add(name);
+      known.add(record.country);
+      if ([record.authorized,record.now,record.future].some(v=>typeof v !== "boolean"))
+        hints.push(["authorization","Complete work rights for "+name]);
+    }
+    if (Array.isArray(destinations)) for (const place of new Set(destinations.filter((d):d is string=>typeof d==="string"))) {
+      if (!known.has(place)) hints.push(["authorization","Review work rights for "+place]);
+    }
+  }
+  if (!answer("work-history")) hints.push(["experience","Review employment history"]);
+  if (!answer("salary-expectation") && !answer("regional-pay") && !answer("pay-rate")) hints.push(["preferences","Review compensation"]);
+  if (!answer("address-city")) hints.push(["location","Complete location"]);
   const drafts = useDraftRows();
   const [entrySnapshot, setEntrySnapshot] = useState({ entries, missing: [] as NonNullable<typeof entries> });
   if (entries && entrySnapshot.entries !== entries) {
@@ -241,6 +271,13 @@ export function AutofillTab({ versionId, versionNumber, canEdit, onEditInBuilder
         <div ref={contentRef} className="min-h-0 flex-1 overflow-y-auto">
         <div ref={listRef} onKeyDown={onListKey} className="@container mx-auto w-full max-w-245 px-3 pb-4 pt-4 sm:px-6 sm:pt-6">
           <AutofillToolbar summary={summary} versionNumber={versionNumber} isDirty={isDirty} />
+          {hints.length > 0 && !query && view.show === "all" && (
+            <details className="mt-3 rounded-lg border border-[var(--color-border)] p-3 text-sm">
+              <summary className="cursor-pointer font-medium">Suggested details to review ({hints.length})</summary>
+              <div className="mt-2 flex flex-wrap gap-2">{hints.map(([id,label]) =>
+                <Button key={label} type="button" size="sm" variant="secondary" className="h-auto max-w-full whitespace-normal" onClick={()=>pickTopic(id)}>{label}</Button>)}</div>
+            </details>
+          )}
           <div className="mt-4 flex flex-wrap items-center gap-2">
             <label htmlFor="autofill-filter" className="text-caption text-[var(--color-text-2)]">Show</label>
             <select id="autofill-filter" className="bq-input w-auto" value={view.show} onChange={(event) => {

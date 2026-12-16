@@ -10,6 +10,10 @@ const field = (label: string, overrides: Partial<TabField> = {}): TabField => ({
   ...overrides,
 });
 const keyed = (key: string, answer: string, items?: string[]): BankEntry => ({ id: key, question: key, answer, category: "OTHER", key, ...(items && { items }) });
+const rights = {education: [], work: [], rights: [
+  {country:"IN", authorized:true, now:false, future:false},
+  {country:"GB", authorized:false, now:true}, {country:"NL", future:true}, {country:"KR",authorized:false},
+]};
 const inAustin = [keyed("address-city", "Austin"), keyed("address-region", "TX"), keyed("address-country", "United States")];
 const ask = (label: string, bank: BankEntry[]) => generalAnswer(field(label), bank, undefined, null, []);
 
@@ -140,23 +144,23 @@ describe("more wordings from 92 form runs (2026-12-13)", () => {
   });
 });
 
-describe("work status for a job abroad, from the saved nationality (2026-12-13)", () => {
+describe("work status for a job abroad, from explicit country records (2026-12-13)", () => {
   const yesNo = [{ id: "y", label: "Yes" }, { id: "n", label: "No" }];
   const sponsor = field("Do you require sponsorship to work in the UK?", { kind: "select", options: yesNo });
   const allowed = field("Are you legally authorized to work in the country where this job is located?", { kind: "select", options: yesNo });
   const job = (location: string) => ({ title: "Engineer", company: "Acme", location }) as never;
   const indian = [keyed("nationality", "Indian")];
   it("needs sponsorship and isn't authorized abroad, but is at home", () => {
-    expect(buildReview([sponsor, allowed], indian, job("London, United Kingdom")).map((row) => row.proposed)).toEqual(["Yes", "No"]);
+    expect(buildReview([sponsor, allowed], indian, job("London, United Kingdom"), [], rights).map((row) => row.proposed)).toEqual(["Yes", "No"]);
     const here = field("Will you require visa sponsorship to work in this country?", { kind: "select", options: yesNo });
-    expect(buildReview([here, allowed], indian, job("Bengaluru, India")).map((row) => row.proposed)).toEqual(["No", "Yes"]);
+    expect(buildReview([here, allowed], indian, job("Bengaluru, India"), [], rights).map((row) => row.proposed)).toEqual(["No", "Yes"]);
   });
 
   it("reads the forms' own wordings for the job's country, and leaves another country's", () => {
     const dutch = field("Do you need visa sponsorship to work in the Netherlands (for now and in the future)?", { kind: "select", options: yesNo });
-    expect(buildReview([dutch], indian, job("Amsterdam, Netherlands"))[0]?.proposed).toBe("Yes");
+    expect(buildReview([dutch], indian, job("Amsterdam, Netherlands"), [], rights)[0]?.proposed).toBe("Yes");
     const permit = field("Do you currently hold a valid work permit/visa for Germany?", { kind: "select", options: yesNo });
-    expect(buildReview([permit], indian, job("Berlin, Germany"))[0]?.proposed).toBe("No");
+    expect(buildReview([permit], indian, job("Berlin, Germany"))[0]?.status).toBe("manual");
     expect(buildReview([sponsor], indian, job("Bengaluru, India"))[0]?.status).toBe("manual");
   });
 
@@ -169,7 +173,7 @@ describe("work status for a job abroad, from the saved nationality (2026-12-13)"
     const typed = field("Current visa status", { kind: "text" });
     expect(buildReview([typed], indian, job("London, United Kingdom"))[0]?.proposed ?? "").not.toMatch(/^(?:yes|no)$/i);
     const asks = field("Do you require visa sponsorship to work in the UK?", { kind: "text" });
-    expect(buildReview([asks], indian, job("London, United Kingdom"))[0]?.proposed).toBe("Yes");
+    expect(buildReview([asks], indian, job("London, United Kingdom"), [], rights)[0]?.proposed).toBe("Yes");
   });
 });
 
@@ -275,10 +279,10 @@ describe("third batch (2026-12-13)", () => {
   const job = (location: string) => ({ title: "Engineer", company: "Acme", location }) as never;
   it("reads the job's country from a city alone, a company suffix or a bracketed country", () => {
     const nl = field("Do you need visa sponsorship to work in the Netherlands (for now and in the future)?", { kind: "select", options: yesNo });
-    expect(buildReview([nl], indian, job("Amsterdam"))[0]?.proposed).toBe("Yes");
+    expect(buildReview([nl], indian, job("Amsterdam"), [], rights)[0]?.proposed).toBe("Yes");
     const uk = field("Will you now or in the future require sponsorship to work in the UK?", { kind: "select", options: yesNo });
-    expect(buildReview([uk], indian, job("London, United Kingdom - Deliveroo"))[0]?.proposed).toBe("Yes");
-    expect(buildReview([uk], indian, job("Cardiff, London or Remote (UK)"))[0]?.proposed).toBe("Yes");
+    expect(buildReview([uk], indian, job("London, United Kingdom - Deliveroo"), [], rights)[0]?.proposed).toBe("Yes");
+    expect(buildReview([uk], indian, job("Cardiff, London or Remote (UK)"), [], rights)[0]?.proposed).toBe("Yes");
   });
   it("offers the catch-all Yes of a visa list for an H-1B holder", () => {
     const bank = [keyed("visa-sponsorship", "Yes"), keyed("work-auth-status", "H-1B")];
@@ -541,10 +545,10 @@ describe("the last generic misses (2026-12-14)", () => {
     keyed("onsite-work", "Yes"), keyed("relocation-willing", "No"), keyed("nationality", "Indian")];
   const yesNo = (label: string) => field(label, { kind: "radio", options: [{ id: "y", label: "Yes" }, { id: "n", label: "No" }] });
 
-  it("answers work in a country the question names, from the saved nationality", () => {
-    expect(buildReview([yesNo("Are you legally authorized to work in South Korea?")], chicago)[0]?.proposed).toBe("No");
-    expect(buildReview([yesNo("Will you now or in the future require visa sponsorship to work in the Netherlands?")], chicago)[0]?.proposed).toBe("Yes");
-    expect(buildReview([yesNo("Are you legally authorized to work in India?")], chicago)[0]?.proposed).toBe("Yes");
+  it("answers work in a country the question names, from explicit country records", () => {
+    expect(buildReview([yesNo("Are you legally authorized to work in South Korea?")], chicago, null, [], rights)[0]?.proposed).toBe("No");
+    expect(buildReview([yesNo("Will you now or in the future require visa sponsorship to work in the Netherlands?")], chicago, null, [], rights)[0]?.proposed).toBe("Yes");
+    expect(buildReview([yesNo("Are you legally authorized to work in India?")], chicago, null, [], rights)[0]?.proposed).toBe("Yes");
     expect(buildReview([yesNo("Are you a citizen of Iran, Cuba, North Korea or Syria?")], chicago)[0]?.proposed ?? null).not.toBe("No");
   });
 
@@ -581,7 +585,7 @@ describe("a job's place with a two-letter country code (2026-12-14)", () => {
     const yesNo = [{ id: "y", label: "Yes" }, { id: "n", label: "No" }];
     const sponsor = field("Will you now or in the future require visa sponsorship to work in the Netherlands?", { kind: "select", options: yesNo });
     const job = (location: string) => ({ title: "Engineer", company: "Acme", location }) as never;
-    expect(buildReview([sponsor], [keyed("nationality", "Indian")], job("Amsterdam, NL"))[0]?.proposed).toBe("Yes");
+    expect(buildReview([sponsor], [keyed("nationality", "Indian")], job("Amsterdam, NL"), [], rights)[0]?.proposed).toBe("Yes");
     expect(buildReview([sponsor], [keyed("nationality", "Indian")], job("St. John's, NL"))[0]?.status).toBe("manual");
   });
 
@@ -590,9 +594,40 @@ describe("a job's place with a two-letter country code (2026-12-14)", () => {
     const india = field("Will you require visa sponsorship to work in India?", { kind: "select", options: yesNo });
     const job = (location: string) => ({ title: "Engineer", company: "Acme", location }) as never;
     const indian = [keyed("nationality", "Indian")];
-    expect(buildReview([india], indian, job("Hyderabad, IN"))[0]?.proposed).toBe("No");
+    expect(buildReview([india], indian, job("Hyderabad, IN"), [], rights)[0]?.proposed).toBe("No");
     // Indiana is the US: a question about India on a US job stays the BDE's (2026-12-13), as before.
     expect(buildReview([india], indian, job("Indianapolis, IN"))[0]?.status).toBe("manual");
     expect(buildReview([india], indian, job("Warsaw, IN"))[0]?.status).toBe("manual");
   });
+});
+
+it("never infers work rights from nationality, preserves partial and country-specific answers", () => {
+  const ask = (q: string) => buildReview([field(q)], [keyed("nationality","Indian")], null, [], rights)[0];
+  expect(ask("Are you legally authorized to work in Canada?")?.status).toBe("manual");
+  expect(ask("Do you require sponsorship now in the Netherlands?")?.status).toBe("manual");
+  expect(ask("Will you require sponsorship in the future in the Netherlands?")?.proposed).toBe("Yes");
+  expect(ask("Are you authorized to work in India or Canada?")?.status).toBe("manual");
+});
+
+it("uses explicit pay periods, office limits, strongest language and test scores", () => {
+  const facts = [keyed("office-days","3"),keyed("sat-score","1340"),keyed("strongest-language","Java")];
+  const history = {education:[],work:[],pay:[{country:"IN",currency:"INR",period:"Annual CTC",expected:1500000,current:1200000,fixed:1000000,variable:200000}]};
+  const run = (question:string) => buildReview([field(question)],facts,{company:"Example",title:"Engineer",location:"India"},[],history)[0]?.proposed;
+  expect(run("Expected CTC (LPA)")).toBe("15");
+  expect(run("Current CTC")).toBe("1200000");
+  expect(run("Current CTC split into fixed, variable and stocks")).toBeUndefined();
+  expect(run("Expected monthly salary")).toBeUndefined();
+  expect(run("Can you work five days in the office?")).toBe("No");
+  expect(run("What is your strongest coding language?")).toBe("Java");
+  expect(run("SAT Score")).toBe("1340");
+});
+
+it("uses local sponsorship rather than work eligibility for permit support", () => {
+  const job = {title:"Engineer", company:"Example", location:"Bangalore, IND"} as never;
+  const q = field("Do you now or in the future require a visa or right to work support?");
+  expect(buildReview([q], [keyed("visa-sponsorship","Yes")], job, [], rights)[0]?.proposed).toBe("No");
+  const selected = field("Do you have the right to work in any of the locations you selected?");
+  expect(buildReview([selected], [], job, [], rights)[0]?.proposed).toBeUndefined();
+  const other = field("If you selected Other please tell us how you found the role.");
+  expect(buildReview([other], [], job, [], rights)[0]?.isUnsaved).toBe(true);
 });

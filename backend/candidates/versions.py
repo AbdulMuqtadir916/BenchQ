@@ -357,15 +357,40 @@ def _family(db, candidate, row: Resume) -> list[Resume]:
     return [item for item in newest.values() if item.id != row.id]
 
 
+def load_country_rights(db, candidate):
+    """One stable owner across base switches, promotions and soft deletes. Only read
+    this reserved key, never expose the anchor resume or copy it into new versions."""
+    anchor = scoped(db, Resume, candidate.firm_id).filter(
+        Resume.candidate_id == candidate.id, Resume.category == "BASE"
+    ).order_by(Resume.created_at, Resume.id).first()
+    candidate._country_rights = (anchor.autofill or {}).get("country-rights") if anchor else None
+    return anchor
+
+
 def save_autofill(db, actor: User, candidate, row: Resume, change: dict, *, only_this: bool, today: date) -> int:
     """`change` (from `autofill.checked_change`) made to `row`'s autofill in place, with no new version (07 Q7), and,
     unless `only_this`, to the rest of its résumé that still answers as `row` did (`autofill.change`). One activity
     entry names the questions, never the answers. How many versions changed."""
     before = autofill.shown(candidate, row, today)
     changed = 0
+    ordinary = change
+    if "country-rights" in change["edit"]:
+        anchor = load_country_rights(db, candidate)
+        if anchor is None:
+            raise autofill.Refused("A base resume is required.")
+        rights = change["edit"]["country-rights"]
+        if rights != candidate._country_rights:
+            anchor.autofill = {**(anchor.autofill or {}), "country-rights": rights}
+            candidate._country_rights = rights
+            changed = 1
+        ordinary = {**change, "edit": {k: v for k, v in change["edit"].items() if k != "country-rights"}}
     for target in [row, *([] if only_this else _family(db, candidate, row))]:
-        entries = autofill.change(candidate, target, change, before, today, is_opened=target is row)
+        if not any(ordinary.values()):
+            break
+        entries = autofill.change(candidate, target, ordinary, before, today, is_opened=target is row)
         if entries is not None:
+            if "country-rights" in (target.autofill or {}):
+                entries["country-rights"] = target.autofill["country-rights"]
             target.autofill = entries
             changed += 1
     if changed:

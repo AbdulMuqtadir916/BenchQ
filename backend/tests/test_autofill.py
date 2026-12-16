@@ -662,3 +662,27 @@ def test_the_candidate_no_longer_carries_an_answer_bank(anonymous_client, test_d
     c = _candidate(anonymous_client, test_db, world)
     assert field not in anonymous_client.get(f"/api/firms/{world['firm'].id}/candidates/{c['id']}",
                                              headers=world["as"]["owner"]).json()
+
+
+def test_autofill_completes_only_missing_school_fields_and_adds_another():
+    from types import SimpleNamespace
+    version = SimpleNamespace(educations=[{"institution": "First College"}], autofill={})
+    before = autofill.shown({}, version, TODAY)
+
+    def save(rows):
+        change = autofill.checked_change({"education-history": rows}, [], {}, [])
+        return autofill.change({}, version, change, before, TODAY, is_opened=True)
+
+    with pytest.raises(autofill.Refused):
+        save([{"school": "Changed"}])
+    with pytest.raises(autofill.Refused):
+        save([])
+    with pytest.raises(autofill.Refused):
+        save([{"school": "First College", "grade": "9", "scale": "4"}])
+    rows = [{"school": "First College", "grade": "3.7", "scale": "4"}, {"school": "Second College"}]
+    version.autofill = save(rows)
+    result = {e["key"]: e["answer"] for e in autofill.merged({}, version, TODAY)}
+    assert result["education-history"] == rows
+    assert result["education-grade"] == "3.7"
+    assert version.educations == [{"institution": "First College"}]
+    assert save([rows[0], {"school": "Updated College"}])

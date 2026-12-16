@@ -332,7 +332,7 @@ const COMPANY_WORDS = /\b(inc|llc|ltd|limited|corp|corporation|co|company|techno
 
 /** A stance is read from the question's own clause: "an agreement that would restrict you" still asks "are you subject
  * to" (2026-12-14). */
-const RELATIVE_CLAUSE = /\b(?:that|which|who) (?:would|could|may|might|will|can)\b.*$/is;
+const RELATIVE_CLAUSE = /\b(?:that|which|who) (?:would|could|may|might|will|can)\b[\s\S]*$/i;
 /** "With a current or former employer" says which employer, not how the question stands. */
 const EMPLOYER_OF = /\b(?:current|former|previous|past|prior)(?: or (?:current|former|previous|past|prior))? employers?\b/g;
 const stanceOf = (text: string) => STANCES.find(([, pattern]) => pattern.test(text.replace(RELATIVE_CLAUSE, "").replace(EMPLOYER_OF, "employer")))?.[0] ?? null;

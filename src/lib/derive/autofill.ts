@@ -10,7 +10,7 @@ import type { AutofillAnswer, AutofillAnswerType, AutofillChange, AutofillEntry 
 export const isProfileIdentity = (entry: AutofillEntry) => entry.key === "full-name" || entry.key === "email";
 
 export const isEditable = (entry: AutofillEntry) =>
-  entry.type !== "entries" && !isProfileIdentity(entry) && entry.key !== "target-roles";
+  (entry.type !== "entries" || entry.key === "country-rights" || entry.key === "regional-pay" || entry.key === "education-history") && !isProfileIdentity(entry) && entry.key !== "target-roles";
 
 /** The editor's text for an answer: a list one item per line, yes/no as the choice's value. */
 export function draftOf(answer: AutofillAnswer | undefined): string {

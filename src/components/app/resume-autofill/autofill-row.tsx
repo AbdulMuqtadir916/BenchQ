@@ -93,12 +93,12 @@ export function AutofillRow({ entry, entries, canEdit, isSaving, onSave, onEditI
   const inSection = isSectionEditing && mayEdit && status !== "review" && !isSavedInSection && !onLocationEdit;
   const isEditing = isEditingHere || (isOpened && mayEdit) || inSection;
   const isHeldBySection = isSectionEditing && !isSavedInSection && (inSection || (Boolean(onLocationEdit) && isOpened));
-  const section = builderSectionOf(entry);
+  const section = mayEdit && entry.key === "education-history" ? null : builderSectionOf(entry);
   const source = sourceOf(entry, entries);
   const origin = originOf(entry);
   const label = labelOf(entry);
   // Where a resume answer comes from shows on hover, not as a tag on every question (v5 §6.3, decided 2026-12-08).
-  const fromTitle = origin === "resume" && source ? FROM[source] || undefined : undefined;
+  const fromTitle = entry.key === "country-rights" ? "Shared across this candidate’s resumes" : origin === "resume" && source ? FROM[source] || undefined : undefined;
   const canOpen = mayEdit && status !== "review";
   const shown = displayAnswer(entry.key, entry.answer);
   const location = isEditing && isLocationKey(entry.key) ? locationEntries(entries) : null;
@@ -183,7 +183,7 @@ export function AutofillRow({ entry, entries, canEdit, isSaving, onSave, onEditI
         <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
           {section ? (
             <Button size="sm" variant="ghost" onClick={() => onEditInBuilder(section)} title="Lists of jobs, schools, projects and awards are changed in the resume itself">
-              {canEdit ? "Edit in Builder" : "Open in Builder"}<ArrowUpRight size={14} aria-hidden />
+              {canEdit ? section === "education" ? "Review or add education in Builder" : "Edit in Builder" : "Open in Builder"}<ArrowUpRight size={14} aria-hidden />
             </Button>
           ) : null}
           {mayEdit && status === "review" ? (
@@ -247,13 +247,13 @@ export function RowEditor({ entry, reloads = 0, conflicted, isSaving, onSave, on
     }
     return onSave((onlyThis) => (shown.kind === "CUSTOM"
       ? { edit: {}, built: {}, reset: [], add: { [shown.question]: String(answer) }, remove: [], answered: { [shown.question]: shown.answer ?? null }, onlyThis }
-      : editChange(shown, answer, onlyThis)));
+      : editChange(shown, answer, shown.key === "education-history" || onlyThis)));
   };
   return (
-    <AnswerEditor question={shown.question} type={shown.type} initial={shown.answer} isSaving={isSaving} draftRow={draftRowOf(shown)}
+    <AnswerEditor question={shown.question} type={shown.type} initial={shown.answer} original={shown.kind === "EDITED" ? shown.built : shown.answer} isSaving={isSaving} draftRow={draftRowOf(shown)}
       blocked={conflicted || Boolean(review.latest)} conflict={review.latest &&
         <ConflictReview disabled={isSaving} onConfirm={review.confirm} onUseSaved={onCancel}>
-          <p className="break-words text-sm">{displayAnswer(review.latest.key, review.latest.answer) ?? "Blank"}</p>
+          <AnswerView answerKey={review.latest.key} answer={review.latest.answer} />
         </ConflictReview>}
       canClear={shown.kind === "EDITED" && shown.built == null}
       answerKey={shown.key} inSection={inSection}

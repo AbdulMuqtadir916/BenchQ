@@ -19,6 +19,9 @@ const currencies = supported ? Intl.supportedValuesOf("currency").map(value => (
 const CHOICES: Record<string, readonly string[]> = {
   ...ANSWER_SUGGESTIONS,
   nationality: countries,
+  "office-days": ["0","1","2","3","4","5","6","7"],
+  "time-zone": Intl.supportedValuesOf("timeZone"),
+  "preferred-zones": Intl.supportedValuesOf("timeZone"),
   "countries-to-work": countries,
   languages: ["Arabic", "Bengali", "Chinese", "English", "French", "German", "Gujarati", "Hindi", "Italian", "Japanese",
     "Kannada", "Korean", "Malayalam", "Marathi", "Portuguese", "Punjabi", "Russian", "Spanish", "Tamil", "Telugu", "Urdu"],

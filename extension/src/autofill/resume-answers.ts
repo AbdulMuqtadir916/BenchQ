@@ -21,7 +21,7 @@ import type { BankEntry } from "./types";
 
 const ISO_DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
 /** Lists whose items hold commas of their own. */
-const PLACE_LISTS = new Set(["preferred-locations"]);
+const PLACE_LISTS = new Set(["relocation-cities", "preferred-locations"]);
 const CATEGORIES: Record<string, string> = {
   "work-auth-status": "WORK_AUTH", "work-auth-expiry": "WORK_AUTH", "visa-sponsorship": "WORK_AUTH", "visa-transfer": "WORK_AUTH",
   [WORK_AUTHORIZED]: "WORK_AUTH", "pay-rate": "COMPENSATION", "floor-rate": "COMPENSATION", "start-date": "AVAILABILITY", "notice-period-days": "AVAILABILITY",
@@ -68,7 +68,7 @@ function workedOut(bank: BankEntry[]): BankEntry[] {
 }
 
 /** The résumé's schools and jobs, one record each in the résumé's order (#132): `education-history` and `work-history`. */
-export type HistoryRecords = { education: Record<string, unknown>[]; work: Record<string, unknown>[] };
+export type HistoryRecords = { pay?: Record<string, unknown>[]; rights?: Record<string, unknown>[]; education: Record<string, unknown>[]; work: Record<string, unknown>[] };
 
 export function historyOf(entries: unknown): HistoryRecords {
   const list = Array.isArray(entries) ? entries : [];
@@ -76,7 +76,9 @@ export function historyOf(entries: unknown): HistoryRecords {
     const answer = (list.find((entry) => (entry as { key?: unknown } | null)?.key === key) as { answer?: unknown } | undefined)?.answer;
     return Array.isArray(answer) ? answer.filter((item): item is Record<string, unknown> => typeof item === "object" && item !== null) : [];
   };
-  return { education: recordsOf("education-history"), work: recordsOf("work-history") };
+  const pay = recordsOf("regional-pay");
+  const rights = recordsOf("country-rights");
+  return { ...(pay.length ? {pay} : {}), ...(rights.length ? { rights } : {}), education: recordsOf("education-history"), work: recordsOf("work-history") };
 }
 
 /** The answers in `entries`, as the network gave them: anything that isn't a question with an answer is skipped, and a

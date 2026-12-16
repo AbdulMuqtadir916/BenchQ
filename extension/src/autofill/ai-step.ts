@@ -81,7 +81,8 @@ function educationEvidence(row: ReviewRow, records: readonly Record<string, unkn
     const { degree, field, graduation_date: graduation } = record;
     if (typeof degree !== "string" || typeof field !== "string" || typeof graduation !== "string"
       || /\b(?:expected|current|pursuing|candidate|ongoing|present|in progress|incomplete)\b/i.test(`${degree} ${graduation}`)) return null;
-    const attained = degreeLevel(degree);
+    if (record.status && record.status !== "Completed") return null;
+    const attained = degreeLevel(String(record.level || degree));
     const subject = normalize(field);
     return hasGraduated(graduation, today) && attained && subject ? { attained, subject } : null;
   });

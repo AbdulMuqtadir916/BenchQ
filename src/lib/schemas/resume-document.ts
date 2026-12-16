@@ -32,6 +32,7 @@ export const ResumeHeaderSchema = z.object({
 export type ResumeHeader = z.infer<typeof ResumeHeaderSchema>;
 
 export const ExperienceEntrySchema = z.object({
+  employmentType: z.string().optional(),
   id: z.string(),
   company: z.string(),
   title: z.string(),
@@ -49,7 +50,13 @@ export type ExperienceEntry = z.infer<typeof ExperienceEntrySchema>;
 export const SkillRowSchema = z.object({ id: z.string(), category: z.string(), items: z.string() });
 export type SkillRow = z.infer<typeof SkillRowSchema>;
 
+export const StudySchema = z.object({
+  level: z.string().optional(), major: z.string().optional(), minor: z.string().optional(),
+  start: z.string().optional(), status: z.string().optional(), grading: z.string().optional(),
+  scale: z.string().optional(), country: z.string().optional(), city: z.string().optional(), honors: z.string().optional(),
+});
 export const EducationEntrySchema = z.object({
+  study: StudySchema.optional(),
   id: z.string(),
   school: z.string(),
   degree: z.string(),

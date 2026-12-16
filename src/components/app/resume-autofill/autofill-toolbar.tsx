@@ -20,7 +20,7 @@ export function AutofillToolbar({ summary, versionNumber, isDirty }: AutofillToo
         <div className="min-w-0 max-w-2xl space-y-1">
           <h2 className="text-h2 text-[var(--color-text)]">Autofill answers</h2>
           <p className="text-body text-[var(--color-text-2)]">
-            Edit the answers BenchQ uses when completing application forms. Changes are saved to this resume version and override generated answers.
+            Edit the answers BenchQ uses when completing application forms. Work rights apply across this candidate’s resumes. Other answers follow your save scope.
           </p>
         </div>
         {versionNumber ? (
@@ -34,7 +34,7 @@ export function AutofillToolbar({ summary, versionNumber, isDirty }: AutofillToo
         <div className="flex items-baseline justify-between gap-3 text-sm text-[var(--color-text-2)]">
           <span>
             <span className="tabular text-body-strong text-[var(--color-text)]">{summary.answered}</span> of{" "}
-            <span className="text-mono-sm tabular">{summary.total}</span> questions complete
+            <span className="text-mono-sm tabular">{summary.total}</span> questions complete, excluding voluntary disclosures and test scores
           </span>
           <span>{summary.missing} remaining</span>
         </div>

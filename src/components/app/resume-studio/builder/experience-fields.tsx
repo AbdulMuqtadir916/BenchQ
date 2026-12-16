@@ -59,6 +59,13 @@ function ExperienceItem({ entry: e, controls }: { entry: ExperienceEntry; contro
           <div className="grid gap-3 sm:grid-cols-2">
             <TextField label="Company" value={e.company} onChange={(v) => a.patch("experience", e.id, { company: v })} />
             <TextField label="Title" value={e.title} onChange={(v) => a.patch("experience", e.id, { title: v })} />
+            <label className="text-caption">Employment type
+              <select className="bq-input mt-1 w-full" value={e.employmentType ?? ""}
+                onChange={ev => a.patch("experience",e.id,{employmentType:ev.target.value})}>
+                <option value="">Unspecified</option>
+                {["Full-time","Part-time","Contract","Internship","Freelance","Self-employed","Other"].map(t=><option key={t}>{t}</option>)}
+              </select>
+            </label>
             <TextField label="Location" value={e.location} onChange={(v) => a.patch("experience", e.id, { location: v })} placeholder="City, State or Remote" />
             <TextField label="Dates" value={e.dates} onChange={(v) => a.patch("experience", e.id, { dates: v })} placeholder="Jan 2022 – Present" />
           </div>

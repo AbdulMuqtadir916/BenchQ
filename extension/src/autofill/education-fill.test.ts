@@ -1,3 +1,4 @@
+import { optionFor as matchGrade } from "./options";
 import { describe, expect, it } from "vitest";
 import { answersFromResume } from "./resume-answers";
 import { buildReview } from "./review";
@@ -55,4 +56,23 @@ describe("a form's education questions", () => {
       ["Cumulative GPA", "ready", "3.8"],
     ]);
   });
+});
+
+it("keeps undergraduate and graduate grades separate and respects decimal ranges and scales", () => {
+  const history = {work: [], education: [{degree:"B.Tech", grade:"3.8", scale:"4", school:"North"},
+    {degree:"MBA", grade:"8.2/10", school:"South"}]};
+  const ask = (q:string, options:string[] = []) => buildReview([field(q, options.length
+    ? {kind:"select", options:options.map(label => ({id:label,label}))} : {})], [], null, [], history)[0]?.proposed;
+  expect(ask("GPA (Undergraduate)", ["3 to 3.49","3.5 to 4"])).toBe("3.5 to 4");
+  expect(ask("GPA (Graduate)")).toBe("8.2");
+  expect(ask("Graduate GPA on a 4-point scale")).toBeUndefined();
+  expect(ask("Undergraduate university")).toBe("North");
+  expect(ask("Doctorate GPA")).toBeUndefined();
+  expect(ask("Is your undergraduate GPA at least 3.9?")).toBe("No");
+});
+
+it("preserves decimal precision when a dynamic GPA list opens", () => {
+  const options = ["3.00","3.70","4.00"].map(label => ({id:label,label}));
+  expect(matchGrade("3.7", options)).toBe("3.70");
+  expect(matchGrade("3.75", options)).toBeNull();
 });

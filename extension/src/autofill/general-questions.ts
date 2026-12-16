@@ -272,6 +272,8 @@ export function generalAnswer(
   if (either?.[1] || relocate?.[1]) {
     const place = (either?.[1] ?? relocate?.[1])!;
     if (placeAnswer(place, (key) => saved(key)) === "Yes") return "Yes";
+    const destinations = bank.find(e => e.key === "relocation-cities");
+    if (destinations && inPreferred(place, destinations.items ?? destinations.answer.split(";"))) return "Yes";
     // A preferred location is where they'd go even when they won't relocate in general (2026-12-14).
     if (inPreferred(place, preferred)) return "Yes";
     const willing = canonical(saved("relocation-willing") ?? "");

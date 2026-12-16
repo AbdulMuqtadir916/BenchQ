@@ -166,6 +166,23 @@ QUESTIONS: dict[str, str] = {
     "salary-currency": "In which currency is your expected salary?",
     "salary-range-min": "What is the lowest annual salary you would accept?",
     "salary-range-max": "What is the highest annual salary you are looking for?",
+    "sat-score": "What is your SAT score?",
+    "act-score": "What is your ACT score?",
+    "gre-score": "What is your GRE score?",
+    "gmat-score": "What is your GMAT score?",
+    "ielts-score": "What is your IELTS score?",
+    "toefl-score": "What is your TOEFL score?",
+    "office-days": "How many days per week can you work in the office?",
+    "remote-location": "Where will you work remotely from?",
+    "relocation-cities": "Which cities will you relocate to?",
+    "commute-distance": "How far can you commute?",
+    "time-zone": "What is your current time zone?",
+    "preferred-zones": "Which time zones can you work in?",
+    "regional-pay": "Compensation by country",
+    "strongest-language": "What is your strongest programming language?",
+    "skill-proficiency": "Which skills have you used and at what proficiency?",
+    "skill-years": "How many years have you used each skill?",
+    "country-rights": "Work rights by country",
     "countries-to-work": "Which countries do you want to work in?",
     # Voluntary self-identification (decided 2026-11-11): the profile doesn't hold it, so it's never built; the BDE adds
     # the candidate's own answer on the Autofill screen, for that version. Never logged; the extension leaves these
@@ -225,6 +242,23 @@ ANSWER_TYPES: dict[str, str] = {
     "essential-functions": "boolean",
     "gender": "text", "pronouns": "text", "race": "text", "hispanic-latino": "text", "veteran-status": "text",
     "address-county": "text", "phone-type": "text", "salary-currency": "text", "salary-range-min": "number",
+    "sat-score": "number",
+    "act-score": "number",
+    "gre-score": "number",
+    "gmat-score": "number",
+    "ielts-score": "number",
+    "toefl-score": "number",
+    "office-days": "number",
+    "remote-location": "text",
+    "relocation-cities": "texts",
+    "commute-distance": "text",
+    "time-zone": "text",
+    "preferred-zones": "texts",
+    "regional-pay": "entries",
+    "strongest-language": "text",
+    "skill-proficiency": "texts",
+    "skill-years": "texts",
+    "country-rights": "entries",
     "salary-range-max": "number", "countries-to-work": "texts",
     "disability-status": "text", "sexual-orientation": "text", "transgender": "text", "lgbtq": "text",
     "military-service": "text",
@@ -539,9 +573,14 @@ def _answers(candidate, version, today: date) -> dict:
     jobs = dicts(v("experiences"))
     schools = dicts(v("educations"))
     latest = _latest_job(jobs)
-    school = _highest_school(schools)
+    def details(item):
+        return item["study"] if isinstance(item.get("study"), dict) else {}
+
+    school = _highest_school([s for s in schools if details(s).get("status") not in
+                              ("Studying", "Incomplete", "Discontinued")] or schools)
 
     answers = {
+        "country-rights": c("_country_rights"),
         "full-name": text(c("full_name")),
         "email": text(c("email")),
         # The résumé (this version's own text).
@@ -558,16 +597,17 @@ def _answers(candidate, version, today: date) -> dict:
         "current-company": text(latest.get("company")),
         "current-title": text(latest.get("job_title")),
         "work-history": _entries({
-            "company": text(j.get("company")), "title": text(j.get("job_title")), "location": text(j.get("location")),
+            "employment_type": text(j.get("employment_type")), "company": text(j.get("company")), "title": text(j.get("job_title")), "location": text(j.get("location")),
             "dates": text(j.get("dates")), "start": text(j.get("start")), "end": text(j.get("end")),
             "current": bool(j.get("current")), "bullets": _bullets(j)} for j in jobs if _is_job(j)),
         "education-degree": text(school.get("degree")),
-        "education-field": _field_of_study(school.get("degree")),
+        "education-field": text(details(school).get("major")) or _field_of_study(school.get("degree")),
         "education-school": text(school.get("institution")),
         "graduation-year": _graduation_year(school),
         "education-grade": text(school.get("grade")),
         "education-history": _entries({
-            "degree": text(e.get("degree")), "field": _field_of_study(e.get("degree")), "school": text(e.get("institution")),
+            **{k: text(details(e).get(k)) for k in ("level", "minor", "start", "status", "grading", "scale", "country", "city", "honors")},
+            "degree": text(e.get("degree")), "field": text(details(e).get("major")) or _field_of_study(e.get("degree")), "school": text(e.get("institution")),
             "graduation_date": text(e.get("graduation_date")), "grade": text(e.get("grade"))} for e in schools),
         "projects": _entries({
             "name": text(p.get("name")), "url": text(p.get("url")), "dates": text(p.get("dates")),
@@ -686,6 +726,13 @@ def merged(candidate, version, today: date | None = None, *, editor: bool = Fals
     built = _answers(candidate, version, today or date.today())
     entries = entries_of(version)
     edits, added = entries.get("edited", {}), entries.get("custom", [])
+    history = edits.get("education-history")
+    if history and _same(history["over"], built.get("education-history")) and history["answer"]:
+        first = history["answer"][0]
+        for key, column in (("education-degree", "degree"), ("education-school", "school"),
+                            ("education-field", "field"), ("education-grade", "grade")):
+            built[key] = built.get(key) or first.get(column)
+        built["graduation-year"] = built.get("graduation-year") or _graduation_year(first)
     out = []
     for key, question in QUESTIONS.items():
         # The education answers aren't listed on the Autofill screen: they come from the Education records (2026-12-10).
@@ -801,6 +848,59 @@ def _checked(key: str, answer, current: Mapping):
     kind = ANSWER_TYPES.get(key)
     if kind is None:
         raise Refused(f"No question has the key {key!r}.")
+    if key == "education-history":
+        fields = {"degree", "school", "field", "grade", "graduation_date", "level", "minor", "start",
+                  "status", "grading", "scale", "country", "city", "honors"}
+        if not isinstance(answer, list) or len(answer) > 30:
+            raise Refused("Check education records.")
+        for row in answer:
+            if not isinstance(row, dict) or not row or row.keys() - fields or any(
+                    not isinstance(v, str) or not v.strip() or len(v) > 500 for v in row.values()):
+                raise Refused("Check the fields in each education record.")
+        return answer
+    if key == "regional-pay":
+        if not isinstance(answer, list) or not 1 <= len(answer) <= 249:
+            raise Refused("Choose a country for compensation.")
+        seen = set()
+        amounts = ("minimum", "expected", "maximum", "current", "fixed", "variable")
+        for row in answer:
+            if not isinstance(row, dict) or row.keys() - {"country", "period", "currency", *amounts}:
+                raise Refused("Check the compensation fields.")
+            code = row.get("country")
+            if not isinstance(code, str) or not re.fullmatch("[A-Z]{2}", code) or code in seen:
+                raise Refused("Choose distinct countries.")
+            seen.add(code)
+            if not isinstance(row.get("currency"), str) or not re.fullmatch("[A-Z]{3}", row["currency"]) or \
+                    row.get("period") not in ("Annual", "Monthly", "Hourly", "Annual CTC"):
+                raise Refused("Choose a currency and pay period.")
+            values = [row[k] for k in amounts if k in row]
+            if not values or any(type(v) not in (int, float) or not 0 <= v <= 10**12 for v in values):
+                raise Refused("Enter valid compensation amounts.")
+            span = [row[k] for k in amounts[:3] if k in row]
+            if span != sorted(span):
+                raise Refused("Expected compensation must be within the range.")
+        return answer
+    if key == "country-rights":
+        if not isinstance(answer, list) or len(answer) > 249:
+            raise Refused("Choose up to 249 countries.")
+        seen = set()
+        flags = {"citizen", "authorized", "now", "future", "transfer", "unrestricted", "permanent"}
+        for item in answer:
+            if not isinstance(item, dict) or item.keys() - flags - {"country", "basis", "expiry"}:
+                raise Refused("Check the work authorization details.")
+            code = item.get("country")
+            if not isinstance(code, str) or not re.fullmatch("[A-Z]{2}", code) or code in seen:
+                raise Refused("Select a different country for each record.")
+            seen.add(code)
+            basis = item.get("basis", "")
+            if not isinstance(basis, str) or len(basis) > 120 or any(
+                    type(item[k]) is not bool for k in flags.intersection(item)):
+                raise Refused("Check the work authorization answers.")
+            if "expiry" in item:
+                _checked("work-auth-expiry", item["expiry"], current)
+                if item.get("permanent"):
+                    raise Refused("Choose an expiry date or no expiry.")
+        return answer
     if kind == "entries":
         raise Refused(f"{QUESTIONS[key]} Change it in the résumé itself.")
     if kind == "text" and isinstance(answer, str) and answer.strip() and len(answer) <= MAX_ANSWER:
@@ -812,6 +912,8 @@ def _checked(key: str, answer, current: Mapping):
         if items and len(items) <= MAX_ITEMS and all(len(item) <= MAX_ITEM for item in items):
             return items
     if kind == "number" and isinstance(answer, (int, float)) and not isinstance(answer, bool) and 0 <= answer < 10**7:
+        if key == "office-days" and (int(answer) != answer or answer > 7):
+            raise Refused("Choose zero to seven days.")
         if key == "hours-per-week" and (not 1 <= answer <= 80 or int(answer) != answer):
             raise Refused("Enter a whole number of hours from 1 to 80.")
         return _number(answer)
@@ -836,6 +938,8 @@ def checked_change(edit: Mapping, reset: list, add: Mapping, remove: list, *, cu
         raise Refused("Nothing to save.")
     edits = {key: _checked(key, answer, current or {}) for key, answer in edit.items()}
     for key in reset:
+        if key == "country-rights":
+            raise Refused("Remove countries individually in Work rights.")
         if key not in QUESTIONS:
             raise Refused(f"No question has the key {key!r}.")
         if key in edits:
@@ -915,6 +1019,22 @@ def change(candidate, version, change: dict, before: dict, today: date, *, is_op
         return is_opened or _same(now.get(slot), before.get(slot)) or (answers and now.get(slot) is None)
 
     for key, answer in change["edit"].items():
+        if key == "education-history":
+            original = built.get(key) or []
+            if not is_opened and not _same(original, before.get(key) or []):
+                continue
+            if len(answer) < len(original) or any(
+                    answer[i].get(k) != v for i, record in enumerate(original) for k, v in record.items()):
+                raise Refused("Existing resume education details cannot be changed here.")
+            if any(not r.get("school", "").strip() for r in answer[len(original):]):
+                raise Refused("Enter a school for each added education.")
+            for i, r in enumerate(answer):
+                if r.get("scale") and (i >= len(original) or original[i].get("scale") != r["scale"]):
+                    if not re.fullmatch(r"\d{1,3}(?:\.\d+)?", r["scale"]) or not 0 < float(r["scale"]) <= 100:
+                        raise Refused("Enter a valid grade scale.")
+                if r.get("scale") and re.fullmatch(r"\d+(?:\.\d+)?", r.get("grade", "")) and re.fullmatch(
+                        r"\d+(?:\.\d+)?", r["scale"]) and float(r["grade"]) > float(r["scale"]):
+                    raise Refused("The grade exceeds the scale.")
         if reaches(key, answers=True):
             if _same(answer, built.get(key)):
                 edits.pop(key, None)
