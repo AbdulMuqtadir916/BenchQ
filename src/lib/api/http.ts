@@ -136,6 +136,44 @@ async function request<T>(target: HttpTarget, method: string, path: string, sche
   return parsed.data;
 }
 
+/** A file the backend sends (a résumé as Word): its bytes, and the name the backend gives it, if any. */
+export interface FileDownload {
+  blob: Blob;
+  fileName: string | null;
+}
+
+/** The file name a Content-Disposition header gives: its UTF-8 `filename*`, else its plain `filename`. */
+export function fileNameOf(disposition: string | null): string | null {
+  if (!disposition) return null;
+  const encoded = /filename\*=UTF-8''([^;]+)/i.exec(disposition)?.[1];
+  if (encoded) {
+    try {
+      return decodeURIComponent(encoded.trim());
+    } catch {
+      // A malformed name: the plain one, else none.
+    }
+  }
+  return /filename="?([^";]+)"?/i.exec(disposition)?.[1]?.trim() || null;
+}
+
+async function requestFile(target: HttpTarget, path: string, options: Omit<RequestOptions, "body"> = {}): Promise<FileDownload> {
+  let response: Response;
+  try {
+    response = await fetch(`${target.baseUrl ?? ""}${buildUrl(path, options.query)}`, {
+      method: "GET",
+      credentials: "include",
+      cache: target.baseUrl ? "no-store" : undefined,
+      headers: target.headers && Object.keys(target.headers).length ? target.headers : undefined,
+      signal: options.signal,
+    });
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "AbortError") throw error;
+    throw new ApiError("Can't reach the BenchQ backend. Check that it is running.", "NETWORK", 0);
+  }
+  if (!response.ok) throw await toApiError(response);
+  return { blob: await response.blob(), fileName: fileNameOf(response.headers.get("Content-Disposition")) };
+}
+
 export function createHttp(target: HttpTarget = {}) {
   return {
     get: <T>(path: string, schema: ZodType<T>, options?: Omit<RequestOptions, "body">) => request(target, "GET", path, schema, options),
@@ -145,6 +183,8 @@ export function createHttp(target: HttpTarget = {}) {
     patch: <T>(path: string, schema: ZodType<T>, options?: RequestOptions) => request(target, "PATCH", path, schema, options),
     put: <T>(path: string, schema: ZodType<T>, options?: RequestOptions) => request(target, "PUT", path, schema, options),
     delete: <T>(path: string, schema: ZodType<T>, options?: Omit<RequestOptions, "body">) => request(target, "DELETE", path, schema, options),
+    /** A file, not JSON (a résumé as Word, 2026-12-10). */
+    file: (path: string, options?: Omit<RequestOptions, "body">) => requestFile(target, path, options),
   };
 }
 

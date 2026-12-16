@@ -124,9 +124,13 @@ describe("fieldTypeFor", () => {
     expect(fieldTypeFor(field(label))).toBe(type);
   });
 
+  it("reads School name as the school, never as the candidate's name (2026-12-13)", () => {
+    expect(fieldTypeFor(field("School name"))).toBe("education-school");
+  });
+
   it.each([
     "Referrer email", "Manager's phone number", "Emergency contact first name", "State your reason for leaving",
-    "Country of citizenship", "City of birth", "School name", "Why this city?",
+    "Country of citizenship", "City of birth", "Why this city?",
     "Years of experience with Java",
   ])("leaves %s alone", (label) => {
     expect(fieldTypeFor(field(label))).toBeNull();

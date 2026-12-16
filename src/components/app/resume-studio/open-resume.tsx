@@ -17,6 +17,7 @@ import { isNotFoundError } from "@/lib/api/client";
 import { useRouteAccess } from "@/lib/routes/use-route-access";
 import { isInScope } from "@/lib/routes/scope";
 import { useHref } from "@/lib/routes/use-href";
+import { AutofillSkeleton } from "@/components/app/resume-autofill/autofill-skeleton";
 import { ResumeStudio } from "./resume-studio";
 import { StudioFrame, StudioSkeleton } from "./studio-states";
 import { useStudio, type StudioMode } from "./studio-store";
@@ -104,7 +105,8 @@ export function OpenResume({ id, initialMode, isAutofill = false }: { id: string
   if (loadedId !== id) {
     return (
       <StudioFrame onClose={close}>
-        <StudioSkeleton />
+        {/* Opened on the Autofill tab, it loads in the tab's shape, not the résumé's (2026-12-10). */}
+        {isAutofill ? <AutofillSkeleton /> : <StudioSkeleton />}
       </StudioFrame>
     );
   }

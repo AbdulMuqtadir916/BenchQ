@@ -1,22 +1,86 @@
-import { generalAnswer } from "./general-questions";
+import { CITY_COUNTRY, generalAnswer } from "./general-questions";
 import { skillAnswer, type SkillFact } from "./skills";
 import type { HistoryRecords } from "./resume-answers";
 import { bankForType, closestBankEntry, indexBankByType } from "../engine/bank";
 import { classifyField } from "../engine/classify";
 import { manualOnlyReason, type EngineFieldType } from "../engine/field-types";
 import { countryNamed } from "./countries";
-import { asksForCode, derivedAnswer, countryIn, isoDate, phoneWays, shaped, withHomeCode } from "./derive";
-import { asksForSelfRating, employerMatch, fieldTypeFor, matchBank, sameAsk } from "./match";
+import {
+  asksForCode,
+  derivedAnswer,
+  countryIn,
+  isoDate,
+  noticeDays,
+  phoneWays,
+  shaped,
+  shortOfYears,
+  startAfterPassed,
+  withHomeCode,
+} from "./derive";
+import {
+  asksForSelfRating,
+  employerMatch,
+  fieldTypeFor,
+  matchBank,
+  sameAsk,
+} from "./match";
 import { neverFillReason, staysOutOfSavedForm } from "./never-fill";
-import { AGREE_WORDINGS, agreeingOption, formDefaultKind, initialsOf, isBareDate, isSignature,
-  optingOutOption, todayFor, type DefaultKind } from "./form-defaults";
-import { authorizedIn, sponsorshipIn, sponsorshipWordsIn, statusAnswer, statusOptionFor } from "./authorization";
-import { locationOption, numberIn, optionFor, pickOneReason, polarity } from "./options";
+import {
+  AGREE_WORDINGS,
+  agreeingOption,
+  asksForToday,
+  consentKeyOf,
+  formDefaultKind,
+  isBareDate,
+  isConsentStatement,
+  isSignature,
+  isSignedOnPage,
+  optingOutOption,
+  todayFor,
+} from "./form-defaults";
+import { scopedExperienceAnswer } from "./scoped-experience";
+import { numericRequirement } from "./route-operation";
+import { educationWording } from "./education-question";
+import {
+  ambiguousVeteranLabel,
+  asksMilitaryService,
+  declinesMilitaryService,
+  isCampaignBadgeVeteran,
+  isDeclineLabel,
+  isProtectedOption,
+  militaryWordings,
+  protectedSign,
+  servedSign,
+  yesNoOptions,
+} from "./military";
+import {
+  authorizedIn,
+  sponsorshipIn,
+  sponsorshipWordsIn,
+  statusAnswer,
+  statusOptionFor,
+} from "./authorization";
+import {
+  locationOption,
+  noticeOptionFor,
+  numberIn,
+  optionFor,
+  pickOneReason,
+  polarity,
+} from "./options";
 import { payUnitClash } from "./pay";
 import { similarity } from "../engine/universal-ai-autofill/signals";
 import { racePartsFor, withHispanic } from "./race";
 import { canonical, normalize, questionOf } from "./text";
-import type { BankEntry, FieldKind, FieldOption, FieldWrite, JobSummary, ReviewRow, TabField } from "./types";
+import type {
+  BankEntry,
+  FieldKind,
+  FieldOption,
+  FieldWrite,
+  JobSummary,
+  ReviewRow,
+  TabField,
+} from "./types";
 
 const CHECKED = "Checked";
 const UNCHECKED = "Not checked";
@@ -24,33 +88,70 @@ const PHONE_LIKE = /^\+?[\d\s().-]{7,}$/;
 const LIST_SEPARATOR = /\s*(?:[,;/]|\band\b)\s*/;
 const NO_OPTION = "This answer doesn't match one option. Pick one yourself.";
 const NO_ANSWER = "No answer in the bank.";
-const TEXT_KINDS = new Set<FieldKind>(["text", "email", "tel", "url", "textarea"]);
+const TEXT_KINDS = new Set<FieldKind>([
+  "text",
+  "email",
+  "tel",
+  "url",
+  "textarea",
+]);
 const YES_OR_NO = /^(yes|no)\.?$/i;
 /** A question that wants more than a yes or no, which a saved "Yes" can't answer: "How long is your commute?" */
-const OPEN_TEXT = /^(how|what|which|where|when|why|who|whom|describe|explain|list|tell us|please (describe|explain|list|specify|provide|share))\b/;
+const OPEN_TEXT =
+  /^(how|what|which|where|when|why|who|whom|describe|explain|list|tell us|please (describe|explain|list|specify|provide|share))\b/;
 /** Sections about someone else: a reference's, a referrer's or an emergency contact's name isn't the candidate's. */
-const SOMEONE_ELSES_SECTION = /\b(emergency contact|next of kin|references?|referee|referred by|referrer|referral (details|information|contact)|(manager|supervisor)s? (name|contact|details|information)|spouse|guardian)\b/;
+const SOMEONE_ELSES_SECTION =
+  /\b(emergency contact|next of kin|references?|referee|referred by|referrer|referral (details|information|contact)|(manager|supervisor)s? (name|contact|details|information)|spouse|guardian)\b/;
 /** A field whose own label is about someone else, with no section to say so: "Next of kin mobile", "Emergency contact
  * phone", "Reference's email", "Spouse name" (#148's review). */
-const SOMEONE_ELSES_LABEL = /\b(emergency|next of kin|kin|references?|referee|referred by|referrer|spouse|guardian|parent|father|mother|(manager|supervisor|recruiter)s?)\b/;
+const SOMEONE_ELSES_LABEL =
+  /\b(emergency|next of kin|kin|references?|referee|referred by|referrer|spouse|guardian|parent|father|mother|(manager|supervisor|recruiter)s?)\b/;
 const PERSON_KINDS = new Set<EngineFieldType>([
-  "full-name", "first-name", "last-name", "middle-name", "preferred-name", "email", "phone", "phone-country-code",
-  "address-line1", "address-line2", "address-city", "address-region", "address-postal", "address-country", "city-state",
-  "current-company", "current-title", "linkedin-url", "github-url", "portfolio-url", "website",
+  "full-name",
+  "first-name",
+  "last-name",
+  "middle-name",
+  "preferred-name",
+  "email",
+  "phone",
+  "phone-country-code",
+  "address-line1",
+  "address-line2",
+  "address-city",
+  "address-region",
+  "address-postal",
+  "address-country",
+  "city-state",
+  "current-company",
+  "current-title",
+  "linkedin-url",
+  "github-url",
+  "portfolio-url",
+  "website",
 ]);
 /** A question about someone else (a reference's "Company"): never the candidate's answer, never a repeat of the
  * candidate's own question, and no slot among the candidate's schools or jobs (PR #140's review). */
 const isSomeoneElses = (field: TabField) => {
   const type = typeOf(field);
-  return Boolean(type && PERSON_KINDS.has(type))
-    && (SOMEONE_ELSES_SECTION.test(normalize(field.clues.sectionHeading)) || SOMEONE_ELSES_LABEL.test(normalize(questionOf(field.label))));
+  return (
+    Boolean(type && PERSON_KINDS.has(type)) &&
+    (SOMEONE_ELSES_SECTION.test(normalize(field.clues.sectionHeading)) ||
+      SOMEONE_ELSES_LABEL.test(normalize(questionOf(field.label))))
+  );
 };
 /** A block of work or education history, where a start date is that entry's, not when the candidate can start. */
 const HISTORY_SECTION = /\b(experience|education|employment|work history)\b/;
 /** Words that mark one entry of a question asked again for another: "Employer 2", "Other phone", "Previous employer". */
-const ENTRY_MARKER = /\b(\d+|first|second|third|other|another|alternate|alternative|secondary|additional|previous|former|prior|past|current|present|primary|most recent|latest)\b/g;
-const REPEATED = "This asks the same thing again, for another entry, so it's yours to fill.";
-const CHOICE_KINDS = new Set<FieldKind>(["select", "radio", "combobox", "checkbox"]);
+const ENTRY_MARKER =
+  /\b(\d+|first|second|third|other|another|alternate|alternative|secondary|additional|previous|former|prior|past|current|present|primary|most recent|latest)\b/g;
+const REPEATED =
+  "This asks the same thing again, for another entry, so it's yours to fill.";
+const CHOICE_KINDS = new Set<FieldKind>([
+  "select",
+  "radio",
+  "combobox",
+  "checkbox",
+]);
 const MAX_SUGGESTIONS = 3;
 /** How alike a saved question's wording must be (bigram likeness, 0 to 1) to be offered: unrelated questions score up
  * to about 0.3, the same question asked another way from about 0.43 ("Are you open to relocation?" and "Willing to
@@ -59,22 +160,52 @@ const MIN_SUGGESTION_SCORE = 0.4;
 
 type Fit = { write: FieldWrite; proposed: string } | { reason: string };
 type Base = Pick<ReviewRow, "key" | "field" | "isUnsaved">;
-type Job = Pick<JobSummary, "title" | "company">;
+type Job = Pick<JobSummary, "title" | "company" | "location">;
 
-const noOption = (answer: string, options: FieldOption[]): Fit => ({ reason: pickOneReason(answer, options) ?? NO_OPTION });
+/** Whether the job is outside the US: none of the places its location lists is in the US, and its location or title
+ * names another country or region. */
+function isOutsideUs(job: Job | null | undefined): boolean {
+  const places = (job?.location ?? "").split(/[;|/]| or /).map((place) => place.trim()).filter(Boolean);
+  if (places.some((place) => countryIn(place) === "United States" || /\b(usa?|united states)\b/i.test(place))) return false;
+  if (places.some((place) => countryIn(place))) return true;
+  // A city alone or a place with a company after it ("Amsterdam", "London, United Kingdom - Deliveroo"), 2026-12-13.
+  const country = job?.location ? placeCountry(job.location) : null;
+  if (country) return canonical(country) !== "united states";
+  return /\b(emea|apac|latam|europe|united kingdom|uk|germany|india|canada|singapore|australia)\b/i.test(`${job?.title ?? ""} ${job?.location ?? ""}`);
+}
+
+const asksHourly = (label: string) => /\b(hourly|per hour)\b/.test(canonical(label))
+  && !/\b(annual|annually|yearly|per year|per annum)\b/.test(canonical(label));
+
+/** Whether a question names the United States itself: "US" in capitals, as "work for us" doesn't. */
+const namesTheUs = (label: string) => /\bUSA?\b|\bU\.S\./.test(label) || /\bunited states\b/i.test(label);
+
+const noOption = (answer: string, options: FieldOption[]): Fit => ({
+  reason: pickOneReason(answer, options) ?? NO_OPTION,
+});
 
 /** "Email and Text Message" in a group of checkboxes: the options it names, all of them or none. */
-function checkboxOptions(value: string, options: FieldOption[], items?: string[]): string[] {
+function checkboxOptions(
+  value: string,
+  options: FieldOption[],
+  items?: string[],
+): string[] {
   if (items) {
-    const ids = items.map(item => optionFor(item, options));
-    return ids.every((id): id is string => id !== null) ? [...new Set(ids)] : [];
+    const ids = items.map((item) => optionFor(item, options));
+    return ids.every((id): id is string => id !== null)
+      ? [...new Set(ids)]
+      : [];
   }
   const named = options.find(({ label }) => label === value);
   // A race list's options carry slashes ("Black / of African … descent"), so its answer splits on commas and "and".
-  const parts = racePartsFor(value, options) ?? value.split(LIST_SEPARATOR).filter(Boolean);
-  if (named || parts.length < 2) return [named?.id ?? optionFor(parts[0] ?? value, options)].filter((id) => id !== null);
+  const parts =
+    racePartsFor(value, options) ?? value.split(LIST_SEPARATOR).filter(Boolean);
+  if (named || parts.length < 2)
+    return [named?.id ?? optionFor(parts[0] ?? value, options)].filter(
+      (id) => id !== null,
+    );
   const ids = parts.map((part) => optionFor(part, options));
-  return ids.every(Boolean) ? ids as string[] : [];
+  return ids.every(Boolean) ? (ids as string[]) : [];
 }
 
 /** How an answer goes into this kind of control, or why the BDE has to do it. Nothing is cut to fit. */
@@ -83,44 +214,78 @@ function fit(field: TabField, answer: string, items?: string[]): Fit {
   switch (field.kind) {
     case "select":
     case "radio": {
-      const location = isLocationChoice(field) ? locationOption(value, field.options) : null;
+      const location = isLocationChoice(field)
+        ? locationOption(value, field.options)
+        : null;
       const optionId = location ? location.id : optionFor(value, field.options);
       const option = field.options.find(({ id }) => id === optionId);
-      return option ? { write: { type: "option", optionId: option.id }, proposed: option.label }
-        : location ? { reason: location.reason } : noOption(value, field.options);
+      // A list of countries for "Where do you live?": the saved place's country (2026-12-13).
+      const country = !option && location ? countryIn(value) : null;
+      const byCountry = country ? field.options.find(({ id, label }) => id === optionFor(country, field.options) && !label.includes(",")) : undefined;
+      const picked = option ?? byCountry;
+      return picked
+        ? {
+            write: { type: "option", optionId: picked.id },
+            proposed: picked.label,
+          }
+        : location
+          ? { reason: location.reason }
+          : noOption(value, field.options);
     }
     case "checkbox": {
       if (field.options.length === 0) {
         const sign = polarity(value);
         if (!sign) return { reason: "This answer isn't a yes or no." };
-        return { write: { type: "check", checked: sign === "yes" }, proposed: sign === "yes" ? CHECKED : UNCHECKED };
+        return {
+          write: { type: "check", checked: sign === "yes" },
+          proposed: sign === "yes" ? CHECKED : UNCHECKED,
+        };
       }
       const optionIds = checkboxOptions(value, field.options, items);
       if (optionIds.length === 0) return noOption(value, field.options);
-      const proposed = field.options.filter(({ id }) => optionIds.includes(id)).map(({ label }) => label).join(", ");
+      const proposed = field.options
+        .filter(({ id }) => optionIds.includes(id))
+        .map(({ label }) => label)
+        .join(", ");
       return { write: { type: "check", checked: true, optionIds }, proposed };
     }
     case "number": {
-      const number = typeOf(field) === "address-postal" && /^\d+$/.test(value) ? value : numberIn(value);
-      return number === null ? { reason: "This form wants a number." } : { write: { type: "text", value: number }, proposed: number };
+      const number =
+        typeOf(field) === "address-postal" && /^\d+$/.test(value)
+          ? value
+          : numberIn(value);
+      return number === null
+        ? { reason: "This form wants a number." }
+        : { write: { type: "text", value: number }, proposed: number };
     }
     case "month": {
-      const month = /^\d{4}-(?:0[1-9]|1[0-2])$/.test(value) ? value : isoDate(value)?.slice(0, 7);
-      return month ? { write: { type: "text", value: month }, proposed: month } : { reason: "This form wants a month and year." };
+      const month = /^\d{4}-(?:0[1-9]|1[0-2])$/.test(value)
+        ? value
+        : isoDate(value)?.slice(0, 7);
+      return month
+        ? { write: { type: "text", value: month }, proposed: month }
+        : { reason: "This form wants a month and year." };
     }
     case "date": {
       const date = isoDate(value);
-      return date ? { write: { type: "text", value: date }, proposed: date } : { reason: "This form wants a date." };
+      return date
+        ? { write: { type: "text", value: date }, proposed: date }
+        : { reason: "This form wants a date." };
     }
     case "combobox":
-      return { write: { type: "choice", value, ...(items ? { items } : {}) }, proposed: value };
+      return {
+        write: { type: "choice", value, ...(items ? { items } : {}) },
+        proposed: value,
+      };
     case "text":
     case "email":
     case "tel":
     case "url":
     case "textarea":
       if (field.maxLength !== null && value.length > field.maxLength) {
-        return { reason: `The answer is ${value.length} characters; this field allows ${field.maxLength}.` };
+        return {
+          reason: `The answer is ${value.length} characters; this field allows ${field.maxLength}.`,
+        };
       }
       return { write: { type: "text", value }, proposed: value };
     default:
@@ -143,17 +308,32 @@ function dropdownHolds(current: string, proposed: string): boolean {
 
 /** Whether a field holds a phone number with every digit of `proposed`'s, its calling code too: a field whose label
  * asks for the code isn't done while it holds the number without it (#148's review). */
-const holdsWholeNumber = (current: string, proposed: string) => current.replace(/\D/g, "").endsWith(proposed.replace(/\D/g, ""));
+const holdsWholeNumber = (current: string, proposed: string) =>
+  current.replace(/\D/g, "").endsWith(proposed.replace(/\D/g, ""));
 
 /** A box showing only its dial code, as ADP's Mobile Number starts with "+1": no number is on it yet. */
 const DIAL_CODE_ONLY = /^\+\d{1,4}$/;
 
 function holdsAnswer(field: TabField, proposed: string): boolean {
   const { current, kind, label } = field;
-  if (kind === "combobox" && current && (isLocationChoice(field)
-    ? locationOption(proposed, [{ id: "shown", label: current }]).id !== null : dropdownHolds(current, proposed))) return true;
-  if (DIAL_CODE_ONLY.test(current.trim()) && proposed.replace(/\D/g, "").length > current.replace(/\D/g, "").length) return false;
-  if (current.trim() === proposed.trim() || (proposed === UNCHECKED && current === "")) return true;
+  if (
+    kind === "combobox" &&
+    current &&
+    (isLocationChoice(field)
+      ? locationOption(proposed, [{ id: "shown", label: current }]).id !== null
+      : dropdownHolds(current, proposed))
+  )
+    return true;
+  if (
+    DIAL_CODE_ONLY.test(current.trim()) &&
+    proposed.replace(/\D/g, "").length > current.replace(/\D/g, "").length
+  )
+    return false;
+  if (
+    current.trim() === proposed.trim() ||
+    (proposed === UNCHECKED && current === "")
+  )
+    return true;
   if (!PHONE_LIKE.test(proposed) || !samePhone(current, proposed)) return false;
   // With or without its "+": a digits-only "919876543210" is the code and the number too (#148's review).
   return !asksForCode(label) || holdsWholeNumber(current, proposed);
@@ -165,14 +345,32 @@ export const isLocationChoice = (field: TabField) => {
 };
 
 function rowFor(base: Base, answer: string, source?: BankEntry): ReviewRow {
-  const fitted = fit(base.field, answer, source?.answer === answer ? source.items : undefined);
-  if ("reason" in fitted) return { ...base, status: "manual", reason: fitted.reason, proposed: answer, source };
+  const fitted = fit(
+    base.field,
+    answer,
+    source?.answer === answer ? source.items : undefined,
+  );
+  if ("reason" in fitted)
+    return {
+      ...base,
+      status: "manual",
+      reason: fitted.reason,
+      proposed: answer,
+      source,
+    };
   const status = holdsAnswer(base.field, fitted.proposed) ? "same" : "ready";
-  return { ...base, status, write: fitted.write, proposed: fitted.proposed, source };
+  return {
+    ...base,
+    status,
+    write: fitted.write,
+    proposed: fitted.proposed,
+    source,
+  };
 }
 
 /** A label that wants the number with its code, for a number saved without one and no home country to give it. */
-const NEEDS_CODE = "This field wants the number with its country code, and the saved number has none.";
+const NEEDS_CODE =
+  "This field wants the number with its country code, and the saved number has none.";
 
 /** A phone number's row: written the way the field wants it (`phoneWays`), with the other ways along, which the page
  * tries in turn when the form refuses the first (#148). The number as saved goes last when `answer` rewrote it (a home
@@ -180,74 +378,157 @@ const NEEDS_CODE = "This field wants the number with its country code, and the s
  * that wants the code, for a number that has none, is the BDE's (#148's review). */
 function phoneRow(base: Base, entry: BankEntry, answer: string): ReviewRow {
   const ways = phoneWays(answer, base.field);
-  if (ways.length === 0) return { ...base, status: "manual", reason: NEEDS_CODE, proposed: entry.answer, source: entry };
+  if (ways.length === 0)
+    return {
+      ...base,
+      status: "manual",
+      reason: NEEDS_CODE,
+      proposed: entry.answer,
+      source: entry,
+    };
   const row = rowFor(base, ways[0]!, entry);
   if (row.write?.type !== "text") return row;
   const written = row.write.value;
   const saved = entry.answer.trim();
-  const asSaved = asksForCode(base.field.label) || saved === answer.trim() ? [] : [saved];
-  const also = [...new Set([...ways, ...asSaved])].filter((way) => way !== written);
+  const asSaved =
+    asksForCode(base.field.label) || saved === answer.trim() ? [] : [saved];
+  const also = [...new Set([...ways, ...asSaved])].filter(
+    (way) => way !== written,
+  );
   return also.length > 0 ? { ...row, write: { ...row.write, also } } : row;
 }
 
-function fromBank(base: Base, entry: BankEntry, type: EngineFieldType | null, answer = entry.answer): ReviewRow {
+function fromBank(
+  base: Base,
+  entry: BankEntry,
+  type: EngineFieldType | null,
+  answer = entry.answer,
+): ReviewRow {
   if (type === "phone") return phoneRow(base, entry, answer);
   const row = rowFor(base, shaped(type, answer, base.field), entry);
   // A "location" dropdown can be a list of countries.
-  const country = type === "city-state" && row.status === "manual" && base.field.options.length > 0 ? countryIn(entry.answer) : null;
+  const country =
+    type === "city-state" &&
+    row.status === "manual" &&
+    base.field.options.length > 0
+      ? countryIn(entry.answer)
+      : null;
   const retried = country ? rowFor(base, country, entry) : null;
   // Only options that are the country itself, under any of its names ("United States, USA"), from a list or boxes.
   // "Toronto, Canada" is a city, so a saved Ottawa stays for review.
   const write = retried?.write;
-  const ids = !write ? [] : "optionIds" in write ? write.optionIds ?? [] : "optionId" in write ? [write.optionId] : [];
+  const ids = !write
+    ? []
+    : "optionIds" in write
+      ? (write.optionIds ?? [])
+      : "optionId" in write
+        ? [write.optionId]
+        : [];
   const picked = base.field.options.filter((option) => ids.includes(option.id));
-  const isTheCountry = (label: string) => label.split(",").every((part) => countryNamed(part.trim()) === country);
-  return retried && retried.status !== "manual" && picked.length > 0 && picked.every((option) => isTheCountry(option.label)) ? retried : row;
+  const isTheCountry = (label: string) =>
+    label.split(",").every((part) => countryNamed(part.trim()) === country);
+  return retried &&
+    retried.status !== "manual" &&
+    picked.length > 0 &&
+    picked.every((option) => isTheCountry(option.label))
+    ? retried
+    : row;
 }
 
 /** Saved answers that disagree. A dropdown can still settle it: when the answers that fit its options all fit the same
  * one, like "Asian" on a form whose options mix race with Hispanic origin, that's the answer. */
-function tied(base: Base, entries: BankEntry[], type: EngineFieldType | null, answerOf = (entry: BankEntry) => entry.answer): ReviewRow {
+function tied(
+  base: Base,
+  entries: BankEntry[],
+  type: EngineFieldType | null,
+  answerOf = (entry: BankEntry) => entry.answer,
+): ReviewRow {
   const { field } = base;
   if (field.options.length > 0 && field.kind !== "checkbox") {
-    const fitting = entries.map((entry) => ({ entry, id: optionFor(shaped(type, answerOf(entry), field), field.options) }))
+    const fitting = entries
+      .map((entry) => ({
+        entry,
+        id: optionFor(shaped(type, answerOf(entry), field), field.options),
+      }))
       .filter(({ id }) => id !== null);
-    if (fitting.length > 0 && new Set(fitting.map(({ id }) => id)).size === 1) return fromBank(base, fitting[0]!.entry, type, answerOf(fitting[0]!.entry));
+    if (fitting.length > 0 && new Set(fitting.map(({ id }) => id)).size === 1)
+      return fromBank(
+        base,
+        fitting[0]!.entry,
+        type,
+        answerOf(fitting[0]!.entry),
+      );
   }
   // Each answer once, by what it says: "Yes" and "yes." are one answer, and one answer is no tie.
   const byMeaning = new Map<string, BankEntry>();
-  entries.forEach((entry) => { if (!byMeaning.has(normalize(entry.answer))) byMeaning.set(normalize(entry.answer), entry); });
+  entries.forEach((entry) => {
+    if (!byMeaning.has(normalize(entry.answer)))
+      byMeaning.set(normalize(entry.answer), entry);
+  });
   const distinct = [...byMeaning.values()];
-  if (distinct.length === 1) return fromBank(base, distinct[0]!, type, answerOf(distinct[0]!));
-  return { ...base, status: "manual", reason: "More than one saved answer fits.", alternatives: distinct.map(({ answer }) => answer.trim()) };
+  if (distinct.length === 1)
+    return fromBank(base, distinct[0]!, type, answerOf(distinct[0]!));
+  return {
+    ...base,
+    status: "manual",
+    reason: "More than one saved answer fits.",
+    alternatives: distinct.map(({ answer }) => answer.trim()),
+  };
 }
 
 /** The candidate's own screening answers closest in wording to a question nothing answered, for the BDE to use with a
  * click (Q26). Only for a question, a choice or a label that asks, never a plain field like "Middle name", and never for
  * a field of a kind BenchQ knows, whose answer would have matched already. */
-function suggestionsFor(field: TabField, label: string, type: EngineFieldType | null, { bank, byType }: Review): BankEntry[] | undefined {
-  if (type || !(CHOICE_KINDS.has(field.kind) || /\?\s*$/.test(field.label.trim()))) return undefined;
+function suggestionsFor(
+  field: TabField,
+  label: string,
+  type: EngineFieldType | null,
+  { bank, byType }: Review,
+): BankEntry[] | undefined {
+  if (
+    type ||
+    !(CHOICE_KINDS.has(field.kind) || /\?\s*$/.test(field.label.trim()))
+  )
+    return undefined;
   const typed = new Set([...byType.values()].flat());
   // Only questions worded near enough to this one: any two long questions share some letters, so the closest of
   // unrelated ones ("Remote" for an ETL question) would turn up otherwise.
-  const closest = bank.filter((entry) => !typed.has(entry))
-    .map((entry) => ({ entry, score: similarity(label, questionOf(entry.question)) }))
+  const closest = bank
+    .filter((entry) => !typed.has(entry))
+    .map((entry) => ({
+      entry,
+      score: similarity(label, questionOf(entry.question)),
+    }))
     .filter(({ score }) => score >= MIN_SUGGESTION_SCORE)
-    .sort((left, right) => right.score - left.score).slice(0, MAX_SUGGESTIONS).map(({ entry }) => entry);
+    .sort((left, right) => right.score - left.score)
+    .slice(0, MAX_SUGGESTIONS)
+    .map(({ entry }) => entry);
   return closest.length > 0 ? closest : undefined;
 }
 
 /** The row a suggestion the BDE picked makes: ready to fill, or why the answer doesn't fit this field. */
-const recordText = (value: unknown) => (typeof value === "string" ? value.trim() : "");
+const recordText = (value: unknown) =>
+  typeof value === "string" ? value.trim() : "";
 
 /** Which value of a school or job record a field of a history block takes. */
-const FROM_RECORD: Partial<Record<string, [keyof HistoryRecords, (record: Record<string, unknown>) => string]>> = {
-  "education-field": ["education", record => recordText(record.field)],
-  "job-location": ["work", record => recordText(record.location)],
+const FROM_RECORD: Partial<
+  Record<
+    string,
+    [keyof HistoryRecords, (record: Record<string, unknown>) => string]
+  >
+> = {
+  "education-field": ["education", (record) => recordText(record.field)],
+  "job-location": ["work", (record) => recordText(record.location)],
   "education-school": ["education", (record) => recordText(record.school)],
   "education-degree": ["education", (record) => recordText(record.degree)],
   // The last year of a range ("2013 – 2017"), as the backend's graduation year reads it.
-  "graduation-year": ["education", (record) => recordText(record.graduation_date).match(/\b(?:19|20)\d{2}\b/g)?.at(-1) ?? ""],
+  "graduation-year": [
+    "education",
+    (record) =>
+      recordText(record.graduation_date)
+        .match(/\b(?:19|20)\d{2}\b/g)
+        ?.at(-1) ?? "",
+  ],
   "current-company": ["work", (record) => recordText(record.company)],
   "current-title": ["work", (record) => recordText(record.title)],
 };
@@ -256,12 +537,17 @@ const REPEATS_ON_FORM = "This question appears more than once on the form.";
 
 /** A row a school or job record may answer: one the review would fill, or held back only because its question repeats
  * (as a repeated block's questions do). A row held back for any other reason keeps that decision. */
-const takesRecord = (row: ReviewRow) => row.status === "ready" || row.status === "same"
-  || (row.status === "manual" && (row.reason === REPEATS_ON_FORM || row.reason === REPEATED));
+const takesRecord = (row: ReviewRow) =>
+  row.status === "ready" ||
+  row.status === "same" ||
+  (row.status === "manual" &&
+    (row.reason === REPEATS_ON_FORM || row.reason === REPEATED));
 
-const sameText = (left: string, right: string) => left.trim().toLowerCase() === right.trim().toLowerCase();
+const sameText = (left: string, right: string) =>
+  left.trim().toLowerCase() === right.trim().toLowerCase();
 
-const OTHER_ENTRY = "This block's other answers are from another entry on the résumé.";
+const OTHER_ENTRY =
+  "This block's other answers are from another entry on the résumé.";
 
 /** A form that repeats a school or job block (or grew one with "Add another", #132) asks for the next school or job in
  * each. The first block keeps the school or job it was given or already holds; the next blocks take the résumé's other
@@ -269,32 +555,55 @@ const OTHER_ENTRY = "This block's other answers are from another entry on the r�
  * one the review would fill from another record than the one its block picked is left to the BDE. */
 function historyType(field: TabField) {
   const label = canonical(questionOf(field.label));
-  if (/^(major|field of study|specialization|discipline)$/.test(label)) return "education-field";
-  if (/^(job location|employer location)$/.test(label) || (/^(city|location)$/.test(label)
-    && /\b(work history|employment|work experience)\b/.test(canonical(field.clues.sectionHeading)))) return "job-location";
+  if (/^(major|field of study|specialization|discipline)$/.test(label))
+    return "education-field";
+  if (
+    /^(job location|employer location)$/.test(label) ||
+    (/^(city|location)$/.test(label) &&
+      /\b(work history|employment|work experience)\b/.test(
+        canonical(field.clues.sectionHeading),
+      ))
+  )
+    return "job-location";
   return typeOf(field);
 }
 
-export function withHistory(rows: ReviewRow[], history: HistoryRecords): ReviewRow[] {
+export function withHistory(
+  rows: ReviewRow[],
+  history: HistoryRecords,
+): ReviewRow[] {
   // Each kind's records in the order the blocks take them: the one the first block holds or was given, then the rest.
-  const anchors = new Map<keyof HistoryRecords, { type: string; value: string }>();
+  const anchors = new Map<
+    keyof HistoryRecords,
+    { type: string; value: string }
+  >();
   for (const row of rows) {
     const type = historyType(row.field);
     const from = type ? FROM_RECORD[type] : undefined;
     const value = row.proposed || row.field.current;
-    if (type && from && takesRecord(row) && value && !anchors.has(from[0])) anchors.set(from[0], { type, value });
+    if (type && from && takesRecord(row) && value && !anchors.has(from[0]))
+      anchors.set(from[0], { type, value });
   }
   // The record the first block's anchor picked, by kind: the block's other answers must be that record's too.
-  const picked = new Map<keyof HistoryRecords, { type: string; record: Record<string, unknown> }>();
+  const picked = new Map<
+    keyof HistoryRecords,
+    { type: string; record: Record<string, unknown> }
+  >();
   const ordered = new Map<keyof HistoryRecords, Record<string, unknown>[]>();
   const recordsOf = (kind: keyof HistoryRecords) => {
     const known = ordered.get(kind);
     if (known) return known;
     const records = history[kind];
     const anchor = anchors.get(kind);
-    const at = anchor ? records.findIndex((record) => sameText(FROM_RECORD[anchor.type]![1](record), anchor.value)) : -1;
-    if (anchor && at >= 0) picked.set(kind, { type: anchor.type, record: records[at]! });
-    const next = at > 0 ? [records[at]!, ...records.filter((_, n) => n !== at)] : records;
+    const at = anchor
+      ? records.findIndex((record) =>
+          sameText(FROM_RECORD[anchor.type]![1](record), anchor.value),
+        )
+      : -1;
+    if (anchor && at >= 0)
+      picked.set(kind, { type: anchor.type, record: records[at]! });
+    const next =
+      at > 0 ? [records[at]!, ...records.filter((_, n) => n !== at)] : records;
     ordered.set(kind, next);
     return next;
   };
@@ -309,12 +618,19 @@ export function withHistory(rows: ReviewRow[], history: HistoryRecords): ReviewR
     return type && from ? { type, from } : null;
   });
   const byQuestion = new Set<keyof HistoryRecords>();
-  for (const kind of new Set(asked.flatMap((one) => (one ? [one.from[0]] : [])))) {
-    const order = asked.flatMap((one) => (one?.from[0] === kind ? [one.type] : []));
+  for (const kind of new Set(
+    asked.flatMap((one) => (one ? [one.from[0]] : [])),
+  )) {
+    const order = asked.flatMap((one) =>
+      one?.from[0] === kind ? [one.type] : [],
+    );
     const runs = order.filter((type, n) => n === 0 || order[n - 1] !== type);
     if (new Set(runs).size === runs.length) byQuestion.add(kind);
   }
-  const blocks = new Map<keyof HistoryRecords, { index: number; asked: Set<string> }>();
+  const blocks = new Map<
+    keyof HistoryRecords,
+    { index: number; asked: Set<string> }
+  >();
   const counts = new Map<string, number>();
   return rows.map((row, n) => {
     const one = asked[n];
@@ -334,150 +650,485 @@ export function withHistory(rows: ReviewRow[], history: HistoryRecords): ReviewR
       index = block.index;
     }
     const recordOnly = type === "education-field" || type === "job-location";
-    if (!takesRecord(row) && !(recordOnly && row.status === "manual" && row.reason === NO_ANSWER)) return row;
+    if (
+      !takesRecord(row) &&
+      !(recordOnly && row.status === "manual" && row.reason === NO_ANSWER)
+    )
+      return row;
     const base = { key: row.key, field: row.field, isUnsaved: row.isUnsaved };
     if (index === 0 && !recordOnly && row.status !== "manual") {
       recordsOf(from[0]);
       const pick = picked.get(from[0]);
-      const theirs = pick && pick.type !== type && row.status === "ready" ? from[1](pick.record) : "";
+      const theirs =
+        pick && pick.type !== type && row.status === "ready"
+          ? from[1](pick.record)
+          : "";
       const kept = row.proposed || row.field.current;
-      return theirs && kept && !sameText(theirs, kept) ? { ...base, status: "manual", reason: OTHER_ENTRY } : row;
+      return theirs && kept && !sameText(theirs, kept)
+        ? { ...base, status: "manual", reason: OTHER_ENTRY }
+        : row;
     }
     const record = recordsOf(from[0])[index];
     const value = record ? from[1](record) : "";
-    return value ? rowFor(base, value) : { ...base, status: "manual", reason: "The résumé has no entry for this block." };
+    return value
+      ? rowFor(base, value)
+      : {
+          ...base,
+          status: "manual",
+          reason: "The résumé has no entry for this block.",
+        };
   });
 }
 
-export function suggestedRow({ key, field, isUnsaved }: ReviewRow, entry: BankEntry): ReviewRow {
+export function suggestedRow(
+  { key, field, isUnsaved }: ReviewRow,
+  entry: BankEntry,
+): ReviewRow {
   return rowFor({ key, field, isUnsaved }, entry.answer, entry);
 }
 
 /** Whether a saved answer found by kind or by close wording answers this field: a screening question asks the same
  * thing (`sameAsk`), pay comes in the unit the field wants, and a bare yes or no doesn't go into an open question. */
-function answersField(type: EngineFieldType | null, field: TabField, question: string, entry: BankEntry, job: Job | null, savedCurrency: string | null = null): boolean {
-  if (type && !sameAsk(type, question, entry.question, job?.company ?? null)) return false;
+function answersField(
+  type: EngineFieldType | null,
+  field: TabField,
+  question: string,
+  entry: BankEntry,
+  job: Job | null,
+  savedCurrency: string | null = null,
+): boolean {
+  if (type && !sameAsk(type, question, entry.question, job?.company ?? null))
+    return false;
   // The whole label, which says the unit: "Expected salary (USD per year)".
-  if (payUnitClash(type, field.label, entry.answer, false, savedCurrency)) return false;
-  return !(TEXT_KINDS.has(field.kind) && YES_OR_NO.test(entry.answer.trim()) && OPEN_TEXT.test(canonical(question)));
+  if (payUnitClash(type, field.label, entry.answer, false, savedCurrency))
+    return false;
+  return !(
+    TEXT_KINDS.has(field.kind) &&
+    YES_OR_NO.test(entry.answer.trim()) &&
+    OPEN_TEXT.test(canonical(question))
+  );
 }
 
-type Review = { history?: HistoryRecords; skills: SkillFact[]; bank: BankEntry[]; byType: Map<EngineFieldType, BankEntry[]>; job: Job | null };
+type Review = {
+  history?: HistoryRecords;
+  skills: SkillFact[];
+  bank: BankEntry[];
+  byType: Map<EngineFieldType, BankEntry[]>;
+  job: Job | null;
+};
 type Saved = (wanted: EngineFieldType) => BankEntry | undefined;
 
-const STATUS_TYPES = new Set<EngineFieldType>(["work-authorization", "visa-sponsorship", "visa-type"]);
+const STATUS_TYPES = new Set<EngineFieldType>([
+  "work-authorization",
+  "visa-sponsorship",
+  "visa-type",
+]);
 
 /** The self-ID question about protected veterans (VEVRAA): only it takes the saved veteran answer. "Are you a veteran?",
  * military service and veteran preference ask something else, so the BDE answers them (plan v4, PR 2). A short label
  * still counts when its options name protected veterans. */
-const PROTECTED_VETERAN = /\b(protected veterans?|veterans? status|veteran classifications?|vevraa)\b/;
-const NOT_VETERAN_SELF_ID = /\b(preference|served|military|spouse|dependent)\b/;
+const PROTECTED_VETERAN =
+  /\b(protected veterans?|veteran classifications?|vevraa)\b/;
+const NOT_VETERAN_SELF_ID = /\b(preference|spouse|dependent)\b/;
 /** The saved "ever convicted of a crime" answers conviction questions only: a criminal record, arrests, charges,
  * probation, sealed or expunged records, pleas, deferred adjudication, juvenile and traffic matters go to the BDE
  * (plan v4, PR 2; Appendix C). */
 const CONVICTION = /\b(convicted|convictions?|felony|felonies)\b/;
-const WIDER_THAN_CONVICTION = /\b(arrest\w*|charged|charges?|pending|probation|parole|sealed|expunged|pleaded|pled|plea|no contest|nolo|deferred|adjudicat\w*|juvenile|traffic|record)\b/;
-const isConvictionQuestion = (wording: string) => CONVICTION.test(wording) && !WIDER_THAN_CONVICTION.test(wording);
-const isVeteranSelfId = (wording: string, options: readonly FieldOption[]) => !NOT_VETERAN_SELF_ID.test(wording)
-  && (PROTECTED_VETERAN.test(wording) || options.some(({ label }) => /\bprotected veteran/i.test(label)));
+const WIDER_THAN_CONVICTION =
+  /\b(arrest\w*|charged|charges?|pending|probation|parole|sealed|expunged|pleaded|pled|plea|no contest|nolo|deferred|adjudicat\w*|juvenile|traffic|record)\b/;
+const isConvictionQuestion = (wording: string) =>
+  CONVICTION.test(wording) && !WIDER_THAN_CONVICTION.test(wording);
+const isVeteranSelfId = (wording: string, options: readonly FieldOption[]) =>
+  !NOT_VETERAN_SELF_ID.test(wording) &&
+  (PROTECTED_VETERAN.test(wording) ||
+    (ambiguousVeteranLabel(wording) && options.some(({ label }) => /\bprotected veteran/i.test(label))));
+
+/** "Are you a veteran?" asks whether service has ended; other military questions ("Have you served?", "Military service
+ * status") whether there was any. */
+const BARE_VETERAN = /^are you (?:a )?veteran$/;
+
+/** A military status saved as the veteran answer counts as the military one; the campaign-badge class is both. */
+const isServiceStatus = (answer: string) => militaryWordings(answer) !== undefined && !isCampaignBadgeVeteran(answer);
+/** A saved Military service answer: BenchQ's own question since 2026-12-10, or the one a BDE added in its words before. */
+const isMilitaryEntry = (entry: BankEntry) =>
+  entry.key === "military-service" || (!entry.key && asksMilitaryService(entry.question));
+/** Saved military service with no saved protected-veteran status (2026-12-10): never served is "not a protected
+ * veteran"; any other service doesn't say whether the candidate is one, so the BDE answers it. */
+const SERVICE_ONLY = "The saved military service doesn't say whether the candidate is a protected veteran. Choose here, or save Veteran status in BenchQ.";
+function notProtectedOption(options: readonly FieldOption[]): FieldOption | undefined {
+  const no = options.filter(({ label }) => isProtectedOption(label) && protectedSign(label) === "no");
+  return no.length === 1 ? no[0] : undefined;
+}
+
+/** A short "Veteran status" can ask either thing (2026-12-10). The protected-veteran answer and the military-service
+ * answer are each tried on the form's options, and the one that names an option fills it; two that name different
+ * options stay with the BDE. A Yes/No list is filled only when both readings of the question give the same answer:
+ * Yes for a protected veteran, No for someone who never served. */
+function eitherVeteranRow(
+  base: Base,
+  { bank, byType }: Review,
+  type: EngineFieldType | null,
+): ReviewRow {
+  const { field } = base;
+  const manual = (reason = NO_ANSWER): ReviewRow => ({ ...base, status: "manual", reason });
+  if (!field.options.length || !CHOICE_KINDS.has(field.kind)) return manual();
+  const wording = canonical(questionOf(field.label));
+  const exact = bank.find((entry) => !entry.key && canonical(entry.question) === wording);
+  if (exact) return fromBank(base, exact, type);
+  const typed = (byType.get("eeo-veteran") ?? []).filter((entry) => entry.key || !asksMilitaryService(entry.question));
+  const protectedEntry = typed.length === 1 && !isServiceStatus(typed[0]!.answer) ? typed[0] : undefined;
+  const services = [
+    ...bank.filter(isMilitaryEntry),
+    ...typed.filter((entry) => entry.key && isServiceStatus(entry.answer)),
+  ].filter((entry) => militaryWordings(entry.answer) || declinesMilitaryService(entry.answer));
+  if (new Set(services.map((entry) => militaryWordings(entry.answer)?.[0] ?? "decline")).size > 1)
+    return manual("The saved military service answers disagree. Choose one here.");
+  const serviceEntry = services[0];
+  const pick = (entry: BankEntry | undefined, fits: (label: string) => boolean) => {
+    const id = entry ? optionFor(entry.answer, field.options) : null;
+    const option = field.options.find((item) => item.id === id);
+    return option && fits(option.label) ? option : undefined;
+  };
+  // Each answer may only name an option about its own thing: "I am not a protected veteran" isn't "No military service".
+  const fromProtected = pick(protectedEntry, (label) => isProtectedOption(label) || isDeclineLabel(label));
+  const fromService = pick(serviceEntry, (label) => militaryWordings(label) !== undefined || isDeclineLabel(label));
+  if (fromProtected && fromService && fromProtected !== fromService)
+    return manual("The saved protected-veteran and military answers point to different options. Choose one here.");
+  if (fromProtected) return rowFor(base, fromProtected.label, protectedEntry);
+  if (fromService) return rowFor(base, fromService.label, serviceEntry);
+  if (!protectedEntry && serviceEntry && field.options.some(({ label }) => isProtectedOption(label))) {
+    const option = servedSign(serviceEntry.answer, false) === "no" ? notProtectedOption(field.options) : undefined;
+    return option ? rowFor(base, option.label, serviceEntry) : manual(SERVICE_ONLY);
+  }
+  const yesNo = yesNoOptions(field.options);
+  if (!yesNo) return manual();
+  const isProtected = protectedEntry ? protectedSign(protectedEntry.answer) : null;
+  const served = serviceEntry ? servedSign(serviceEntry.answer, true) : null;
+  const asProtected = isProtected ?? (served === "no" ? "no" : null);
+  const asService = served ?? (isProtected === "yes" ? "yes" : null);
+  if (!asProtected || asProtected !== asService) return manual();
+  return rowFor(base, (asProtected === "yes" ? yesNo.yes : yesNo.no).label, serviceEntry ?? protectedEntry);
+}
 
 /** A race answer with the saved Hispanic answer added, when the form can ask both in one list: one that offers a
  * Hispanic option, or a dropdown whose options show only when it opens. */
 function raceAnswer(field: TabField, race: string, saved: Saved): string {
-  const asksBoth = field.kind === "combobox" || field.options.some(({ label }) => /\b(hispanic|latin[oaxe])\b/.test(canonical(label)));
+  const asksBoth =
+    field.kind === "combobox" ||
+    field.options.some(({ label }) =>
+      /\b(hispanic|latin[oaxe])\b/.test(canonical(label)),
+    );
   return asksBoth ? withHispanic(race, saved("eeo-hispanic")?.answer) : race;
 }
 
 /** The status the candidate's saved authorization and sponsorship answers come to, however they're worded. */
-function workStatus(saved: Saved): { answer: string; source: BankEntry } | null {
+function workStatus(
+  saved: Saved,
+): { answer: string; source: BankEntry } | null {
   const auth = saved("work-authorization");
   if (!auth) return null;
   const sponsor = saved("visa-sponsorship");
   const answer = statusAnswer({
     authorized: authorizedIn(auth.answer),
-    needsSponsorship: sponsor ? sponsorshipIn(sponsor.answer) : sponsorshipWordsIn(auth.answer),
+    needsSponsorship: sponsor
+      ? sponsorshipIn(sponsor.answer)
+      : sponsorshipWordsIn(auth.answer),
   });
   return answer ? { answer, source: auth } : null;
 }
 
 /** A status list ("I am authorized … but will require sponsorship") the saved answer didn't settle gets the status the
  * candidate's answers come to; a dropdown asking about status tries it when its options show. */
-function withStatus(row: ReviewRow, type: EngineFieldType | null, status: ReturnType<typeof workStatus>): ReviewRow {
+function withStatus(
+  row: ReviewRow,
+  type: EngineFieldType | null,
+  status: ReturnType<typeof workStatus>,
+): ReviewRow {
   if (!status) return row;
   const { field } = row;
-  if (field.kind === "combobox" && row.write?.type === "choice" && type && STATUS_TYPES.has(type)) {
+  if (
+    field.kind === "combobox" &&
+    row.write?.type === "choice" &&
+    type &&
+    STATUS_TYPES.has(type)
+  ) {
     return { ...row, write: { ...row.write, also: [status.answer] } };
   }
-  if (row.status !== "manual" || row.alternatives || field.options.length === 0 || !statusOptionFor(status.answer, field.options)) return row;
-  const fitted = rowFor({ key: row.key, field, isUnsaved: row.isUnsaved }, status.answer, status.source);
+  if (
+    row.status !== "manual" ||
+    row.alternatives ||
+    field.options.length === 0 ||
+    !statusOptionFor(status.answer, field.options)
+  )
+    return row;
+  const fitted = rowFor(
+    { key: row.key, field, isUnsaved: row.isUnsaved },
+    status.answer,
+    status.source,
+  );
   return fitted.status === "manual" ? row : fitted;
+}
+
+/** An H-1B holder's sponsorship Yes holds now as well: a new employer must file a transfer petition. Any other status's
+ * Yes (OPT, CPT, H4 EAD, TN) may be future only, so it stays with the BDE (v5 §3, decided 2026-12-08). */
+const isH1bHolder = (bank: readonly BankEntry[]) =>
+  /^h ?1 ?b\b/.test(
+    canonical(
+      bank.find((entry) => entry.key === "work-auth-status")?.answer ?? "",
+    ),
+  );
+
+/** The saved sponsorship answer a question the AI routed may take, by the scope it read (v5 §2–3, decided 2026-12-08):
+ * about now or in the future, the saved answer; about now, a saved No, or an H-1B holder's saved Yes; anything else
+ * (another status's Yes, an unclear scope) is left for the BDE. The AI never sees the status or the answer. */
+export function sponsorshipFor(
+  bank: readonly BankEntry[],
+  scope: string | undefined,
+): BankEntry | undefined {
+  const combined = bank.find((entry) => entry.key === "visa-sponsorship");
+  if (!combined || (scope !== "now" && scope !== "now_or_future"))
+    return undefined;
+  if (scope === "now_or_future") return combined;
+  const needs = sponsorshipIn(combined.answer);
+  return needs === false || (needs === true && isH1bHolder(bank))
+    ? combined
+    : undefined;
 }
 
 /** The bank's exact question first, then entries the engine says ask for the same thing, then what those entries hold
  * inside them, then a close wording. Matching reads the question without its examples and notes; the row keeps the
  * form's whole label. */
-function reviewField(scanned: Base, repeated: boolean, review: Review, besideSignature = false): ReviewRow {
+function reviewField(
+  scanned: Base,
+  repeated: boolean,
+  review: Review,
+): ReviewRow {
   const saved: Saved = (wanted) => {
     const entries = bankForType(review.byType, wanted);
     return entries.length === 1 ? entries[0] : undefined;
   };
-  const core = reviewCore(scanned, repeated, review, saved, besideSignature);
+  const core = reviewCore(scanned, repeated, review, saved);
+  const row = core.status === "manual" && core.reason === NO_ANSWER && !core.source ? lateConsent(scanned) ?? core : core;
   const wording = canonical(questionOf(scanned.field.label));
-  const row = core.status === "manual" && core.reason === NO_ANSWER && !core.source
-    ? lateDefault(scanned, saved, besideSignature) ?? core : core;
   if (row.status !== "blocked" && /\bsponsorship\b/.test(wording)) {
-    const present = /\b(now|currently|current|today|presently|at present)\b/.test(wording);
+    // "Do you require sponsorship, or will you require it in the future?" asks about now as well (2026-12-11).
+    const present =
+      /\b(now|currently|current|today|presently|at present|at this time)\b/.test(
+        wording,
+      ) || /\b(?:do|are) you\b.*\bor\b.*\b(?:will|would) you\b/.test(wording);
     const future = /\b(future|later|eventually)\b/.test(wording);
     if (present !== future) {
-      const specific = review.bank.find(entry => !entry.key && canonical(entry.question) === wording);
+      const specific = review.bank.find(
+        (entry) => !entry.key && canonical(entry.question) === wording,
+      );
       if (specific) return rowFor(scanned, specific.answer, specific);
       // Only an unconditional No to the combined question settles either time period independently.
-      const combined = review.bank.find(entry => entry.key === "visa-sponsorship");
-      if (row.source?.key === "visa-sponsorship" && combined && sponsorshipIn(combined.answer) === false) return row;
+      const combined = review.bank.find(
+        (entry) => entry.key === "visa-sponsorship",
+      );
+      const needs = combined ? sponsorshipIn(combined.answer) : null;
+      // An H-1B holder needs sponsorship now and for every later extension or transfer, so the saved Yes holds for a
+      // question about the future alone too (approved by the user, 2026-12-13). Other statuses' Yes stays with the BDE.
+      const holdsNow = needs === true && isH1bHolder(review.bank);
+      if (
+        row.source?.key === "visa-sponsorship" &&
+        (needs === false || holdsNow)
+      )
+        return row;
       return { ...scanned, status: "manual", reason: NO_ANSWER };
     }
   }
-  if (row.status !== "blocked" && row.source?.key === "veteran-status" && !isVeteranSelfId(wording, scanned.field.options)) {
-    return { ...scanned, status: "manual", reason: NO_ANSWER };
+  // A military question and a short "Veteran status" were settled in the core, from both saved answers (2026-12-10).
+  if (
+    row.status !== "blocked" &&
+    row.source?.key === "veteran-status" &&
+    !asksMilitaryService(wording) &&
+    !ambiguousVeteranLabel(wording) &&
+    !isVeteranSelfId(wording, scanned.field.options)
+  ) {
+    return {
+      ...scanned,
+      status: "manual",
+      isUnsaved: true,
+      reason: NO_ANSWER,
+    };
   }
-  if (row.status !== "blocked" && row.source?.key === "criminal-history" && !isConvictionQuestion(wording)) {
+  if (
+    row.source?.key === "veteran-status" &&
+    /\brecently separated veteran\b/.test(canonical(row.source.answer))
+  ) {
+    return {
+      ...scanned,
+      status: "manual",
+      isUnsaved: true,
+      reason:
+        "Confirm the current veteran classification on the employer’s form.",
+    };
+  }
+  if (
+    row.status !== "blocked" &&
+    row.source?.key === "criminal-history" &&
+    !isConvictionQuestion(wording)
+  ) {
     return { ...scanned, status: "manual", reason: NO_ANSWER };
   }
   // The résumé outranks a saved No: a candidate who worked for this company says so, and a near name is the BDE's
   // (plan Appendix C; the review of v4, §5).
   if (row.status !== "blocked" && typeOf(scanned.field) === "former-employee") {
-    const employers = (review.history?.work ?? []).map(({ company }) => (typeof company === "string" ? company : ""));
+    const employers = (review.history?.work ?? []).map(({ company }) =>
+      typeof company === "string" ? company : "",
+    );
     const employer = employerMatch(review.job?.company ?? null, employers);
-    if (employer === "same") return rowFor(scanned, "Yes", review.bank.find(({ key }) => key === "work-history"));
-    if (employer === "near") return { ...scanned, status: "manual", reason: NO_ANSWER };
+    if (employer === "same")
+      return rowFor(
+        scanned,
+        "Yes",
+        review.bank.find(({ key }) => key === "work-history"),
+      );
+    if (employer === "near")
+      return { ...scanned, status: "manual", reason: NO_ANSWER };
   }
-  return row.status === "blocked" ? row : withStatus(row, typeOf(scanned.field), workStatus(saved));
+  return row.status === "blocked"
+    ? row
+    : withStatus(row, typeOf(scanned.field), workStatus(saved));
 }
 
 /** A city list whose options carry the state ("Dallas, TX"): the saved city with the saved state, when that's one of
- * them (the second review's verified bugs, 2026-12-04). Otherwise the city as saved. */
+ * them (the second review's verified bugs, 2026-12-04), or when the box hasn't shown any yet. Otherwise the city as
+ * saved. */
 function cityInList(field: TabField, city: string, saved: Saved): string {
   const region = saved("address-region")?.answer.trim();
-  if (!region || field.options.length === 0 || optionFor(city, field.options)) return city;
+  if (!region) return city;
   const both = `${city.trim()}, ${region}`;
+  // A type-to-search box shows no options until it's typed in: the state picks among its cities (2026-12-11).
+  if (field.options.length === 0)
+    return field.kind === "combobox" && !city.includes(",") ? both : city;
+  if (optionFor(city, field.options)) return city;
   return optionFor(both, field.options) ? both : city;
 }
 
+/** "How did you hear" on a list that doesn't offer the job's board: its "Other" (2026-12-13). */
+function referralAnswer(field: TabField, answer: string): string {
+  if (field.options.length === 0 || optionFor(answer, field.options)) return answer;
+  const other = field.options.filter(({ label }) => /^others?\b/.test(canonical(label)));
+  return other.length === 1 ? other[0]!.label : answer;
+}
+
+const DEMONYMS: Record<string, string> = { indian: "India", american: "United States", british: "United Kingdom", canadian: "Canada",
+  german: "Germany", french: "France", dutch: "Netherlands", irish: "Ireland", spanish: "Spain", italian: "Italy", polish: "Poland",
+  portuguese: "Portugal", emirati: "United Arab Emirates", saudi: "Saudi Arabia", pakistani: "Pakistan", bangladeshi: "Bangladesh",
+  nepali: "Nepal", "sri lankan": "Sri Lanka", chinese: "China", filipino: "Philippines", mexican: "Mexico", australian: "Australia",
+  singaporean: "Singapore" };
+const EU = new Set(["austria", "belgium", "bulgaria", "croatia", "cyprus", "czechia", "czech republic", "denmark", "estonia", "finland",
+  "france", "germany", "greece", "hungary", "ireland", "italy", "latvia", "lithuania", "luxembourg", "malta", "netherlands", "poland",
+  "portugal", "romania", "slovakia", "slovenia", "spain", "sweden"]);
+
+const ABROAD_ASK = /\b(?:authori[sz]ed|eligible|permitted|entitled) to work\b|\bright to work\b|\bwork permit\b|\bsponsorship\b|\bvisa\b/;
+const ODD_SCOPE = /\b(?:spouse|partner|dependants?|dependents?|which visa|what visa|type of visa|kind of visa|without sponsorship|not require|doesn t require|does not require|please say|please specify)\b/;
+const SPONSOR_ASK = /\b(?:require|need|requires|needs)\b.*\b(?:sponsorship|sponsor|visa|work permit)\b/;
+const COUNTRY_WORDS: [RegExp, string][] = [
+  [/\b(?:uk|united kingdom|great britain|britain|england)\b/, "united kingdom"], [/\b(?:netherlands|holland)\b/, "netherlands"],
+  [/\bgermany\b/, "germany"], [/\bfrance\b/, "france"], [/\bireland\b/, "ireland"], [/\bspain\b/, "spain"], [/\bcanada\b/, "canada"],
+  [/\bindia\b/, "india"], [/\b(?:uae|united arab emirates)\b/, "united arab emirates"], [/\b(?:saudi arabia|ksa)\b/, "saudi arabia"],
+  [/\bqatar\b/, "qatar"], [/\bsingapore\b/, "singapore"], [/\baustralia\b/, "australia"], [/\bpoland\b/, "poland"],
+  [/\bportugal\b/, "portugal"], [/\bsweden\b/, "sweden"], [/\bswitzerland\b/, "switzerland"],
+  // More countries a question names (2026-12-14).
+  [/\b(?:south korea|(?<!north )korea)\b/, "south korea"], [/\bjapan\b/, "japan"], [/\bchina\b/, "china"], [/\bhong kong\b/, "hong kong"],
+  [/\bisrael\b/, "israel"], [/\bitaly\b/, "italy"], [/\bbelgium\b/, "belgium"], [/\baustria\b/, "austria"], [/\bdenmark\b/, "denmark"],
+  [/\bnorway\b/, "norway"], [/\bfinland\b/, "finland"], [/\b(?:czechia|czech republic)\b/, "czechia"], [/\bestonia\b/, "estonia"],
+  [/\bromania\b/, "romania"], [/\bgreece\b/, "greece"], [/\bluxembourg\b/, "luxembourg"], [/\bbrazil\b/, "brazil"], [/\bmexico\b/, "mexico"],
+  [/\bnew zealand\b/, "new zealand"], [/\bsouth africa\b/, "south africa"], [/\bphilippines\b/, "philippines"], [/\bmalaysia\b/, "malaysia"],
+  [/\bindonesia\b/, "indonesia"], [/\bvietnam\b/, "vietnam"], [/\bkuwait\b/, "kuwait"], [/\bbahrain\b/, "bahrain"], [/\boman\b/, "oman"],
+];
+
+const REGION_NAMES = new Intl.DisplayNames(["en"], { type: "region" });
+/** A two-letter country code's English name ("NL" is "Netherlands"), or "" for none. */
+function regionName(code: string): string {
+  try {
+    return REGION_NAMES.of(code.toUpperCase()) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+/** The country of a job's place: as `countryIn` reads it, else after a company suffix is cut ("London, United Kingdom -
+ * Deliveroo"), else from a city alone ("Amsterdam"), else a country named anywhere ("Remote (UK)") (2026-12-13). */
+function placeCountry(location: string): string | null {
+  const places = location.split(/[;|/]| or /).map((place) => place.trim()).filter(Boolean);
+  for (const place of places) {
+    // "Amsterdam, NL": a known city with its own country's two-letter code is that country, never Newfoundland and
+    // Labrador (2026-12-14).
+    const [city, code, ...more] = place.replace(/\s+-\s+.*$/, "").split(",").map((part) => part.trim());
+    const cityCountry = CITY_COUNTRY[canonical(city ?? "")];
+    if (cityCountry && code && !more.length && /^[A-Za-z]{2}$/.test(code) && canonical(regionName(code)) === canonical(cityCountry)) return cityCountry;
+  }
+  for (const place of places) {
+    const direct = countryIn(place) ?? countryIn(place.replace(/\s+-\s+.*$/, ""));
+    if (direct) return direct;
+  }
+  for (const place of places) {
+    const city = canonical(place.replace(/\s+-\s+.*$/, "").split(",")[0] ?? "");
+    if (CITY_COUNTRY[city]) return CITY_COUNTRY[city]!;
+  }
+  const words = canonical(location);
+  return COUNTRY_WORDS.find(([pattern]) => pattern.test(words))?.[1] ?? null;
+}
+
+/** The abroad answer on the field: a Yes or No, or the list's one option that says it. */
+/** A question its words answer Yes or No ("Will you require sponsorship…?"), and one that asks what or which. */
+const YES_NO_ASK = /^(?:do|does|did|are|is|am|will|would|can|could|have|has|had|may|might|should|shall)\b|\byes\s*(?:\/|or)\s*no\b/;
+const ASKS_WHAT = /^(?:what|which|please (?:state|specify|provide|describe|list|share|mention|indicate))\b|\b(?:status|type|category)\b/;
+
+function abroadRow(scanned: Base, kind: string, job: Job | null, bank: BankEntry[], country?: string): ReviewRow | null {
+  const abroad = abroadAnswer(kind, job, bank, country);
+  if (!abroad) return null;
+  const { options } = scanned.field;
+  // A text box that asks what the status is takes no Yes or No: "What is your current visa status?" on a job abroad is
+  // the BDE's (Sigma, London, 2026-12-14). A yes-or-no question in a text box still takes one.
+  const asked = canonical(questionOf(scanned.field.label));
+  if (!options.length && (scanned.field.kind === "text" || scanned.field.kind === "textarea") && ASKS_WHAT.test(asked) && !YES_NO_ASK.test(asked)) return null;
+  const option = options.filter(({ label }) => polarity(label) === (abroad === "Yes" ? "yes" : "no"));
+  return !options.length || option.length === 1 ? rowFor(scanned, option[0]?.label ?? abroad) : null;
+}
+
+/** Work status for a job in another country, from the candidate's saved nationality (2026-12-13): a national of that
+ * country, or an EU national for a job in the EU, is authorized and needs no sponsorship; anyone else isn't and does.
+ * Null when the job's country or the nationality isn't known: the BDE answers. */
+function abroadAnswer(type: string, job: Job | null, bank: BankEntry[], country?: string): "Yes" | "No" | null {
+  const where = country ?? placeCountry((job as { location?: string | null } | null)?.location ?? "");
+  const nationality = String(bank.find((entry) => entry.key === "nationality")?.answer ?? "").trim();
+  const home = DEMONYMS[canonical(nationality)] ?? (nationality ? countryIn(nationality) : null);
+  if (!where || !home) return null;
+  const [a, b] = [canonical(where), canonical(home)];
+  const allowed = a === b || (EU.has(a) && EU.has(b));
+  return type === "work-authorization" ? (allowed ? "Yes" : "No") : allowed ? "No" : "Yes";
+}
+
 /** What a field asks, as the engine names it: the type its answer is matched by. */
-export const typeOf =(field: TabField) => typeIn({ ...field, label: questionOf(field.label) });
+export const typeOf = (field: TabField) =>
+  typeIn({ ...field, label: questionOf(field.label) });
 
 /** A short pattern can catch part of a longer label that asks something else: "Certification name" isn't the
  * candidate's name, "Vaccination status statement" only has "nation" inside a word, "Shift availability" isn't a start
  * date, and a family member who's a public official isn't a relative at the company. Such a label gets no type, so the
  * BDE answers it (plan v4, PR 2). */
 const NOT_THE_TYPE: Partial<Record<EngineFieldType, RegExp>> = {
-  "full-name": /\b(certification|certificate|licen[cs]e|school|university|college|institution|company|employer|organi[sz]ation|business|reference|referr\w*|manager|supervisor|project|course|program|product|team|emergency|spouse|parent|guardian|recruiter|agency|account)\b.*\bname\b|\bname of (?:the |your )?(?!candidate|applicant)\w+/,
-  "address-country": /^(?!.*\b(country|countries|nation|nationality|citizenship)\b)/,
-  "start-date": /\b(shifts?|schedules?|hours|weekends?|days of the week|time of day|evenings?|nights?)\b/,
-  "relative-at-company": /\b(public|government|foreign|political\w*) (officials?|office|figures?)\b|\bpolitically exposed\b/,
+  "full-name":
+    /\b(certification|certificate|licen[cs]e|school|university|college|institution|company|employer|organi[sz]ation|business|reference|referr\w*|manager|supervisor|project|course|program|product|team|emergency|spouse|parent|guardian|recruiter|agency|account)\b.*\bname\b|\bname of (?:the |your )?(?!candidate|applicant)\w+/,
+  "address-country":
+    /^(?!.*\b(country|countries|nation|nationality|citizenship)\b)/,
+  "start-date":
+    /\b(shifts?|schedules?|hours|weekends?|days of the week|time of day|evenings?|nights?)\b/,
+  "relative-at-company":
+    /\b(public|government|foreign|political\w*) (officials?|office|figures?)\b|\bpolitically exposed\b/,
+  // The saved answer is the candidate's own government work: a question about their family is the BDE's (2026-12-11).
+  "government-work": /\b(family|relatives?|household|spouse|parents?|siblings?|children)\b/,
   // "Phone type" asks Mobile, Home or Work, and "Currency" a currency: never the number itself (2026-12-07).
   phone: /\b(phone|number|device) type\b|\btype of (phone|number)\b/,
-  "salary-expectation": /\bcurrency\b/,
+  // A month, or a currency or unit named ("in INR (Lakhs per annum)"), isn't the saved yearly amount (2026-12-14).
+  // "CTC" is India's word for pay, in rupees, unless the label says dollars (2026-12-14).
+  "salary-expectation": /\bcurrency\b|\bmonthly\b|\bper month\b|\b(?:inr|rs|rupees?|lakhs?|lacs?|lpa|crores?|eur|euros?|gbp|aed|sar|sgd|cad|aud|chf)\b|\bctc\b(?!.*\b(?:usd|us dollars?)\b)/,
+  "current-pay": /\bcurrency\b|\bmonthly\b|\bper month\b|\b(?:inr|rs|rupees?|lakhs?|lacs?|lpa|crores?|eur|euros?|gbp|aed|sar|sgd|cad|aud|chf)\b|\bctc\b(?!.*\b(?:usd|us dollars?)\b)/,
 };
 function typeIn(asked: TabField): EngineFieldType | null {
   const type = fieldTypeFor(asked) ?? classifyField(asked);
@@ -485,115 +1136,382 @@ function typeIn(asked: TabField): EngineFieldType | null {
   return notIt && notIt.test(canonical(asked.label)) ? null : type;
 }
 
-/** A form default (plan v4, PR 10), or null when the field doesn't take one. */
-function defaultRow(base: Base, kind: DefaultKind, asked: TabField, saved: Saved): ReviewRow | null {
+/** A consent agreed to, or an opt-in left as the form shows it (unticked, or its "No"), or null when the field takes
+ * neither (decided 2026-12-10, as plan v4's PR 10 had it). */
+function consentRow(base: Base, kind: "consent" | "opt-in"): ReviewRow | null {
   const { field } = base;
   const asDefault = (row: ReviewRow): ReviewRow | null => (row.status === "manual" ? null : { ...row, isDefault: true });
-  if (kind === "signature" || kind === "initials") {
-    if (!TEXT_KINDS.has(field.kind)) return null;
-    const full = saved("full-name");
-    const name = full ? { answer: full.answer.trim(), source: full } : derivedAnswer("full-name", asked, saved);
-    if (!name) return { ...base, status: "manual", reason: NO_ANSWER };
-    return asDefault(rowFor(base, kind === "initials" ? initialsOf(name.answer) : name.answer, name.source));
-  }
-  if (kind === "sign-date") return field.kind === "date" || TEXT_KINDS.has(field.kind) ? asDefault(rowFor(base, todayFor(field))) : null;
   const agrees = kind === "consent";
   if (field.kind === "checkbox" && field.options.length === 0) return asDefault(rowFor(base, agrees ? "Yes" : "No"));
   if (field.kind === "combobox") {
-    return agrees ? { ...base, status: "ready", write: { type: "choice", value: AGREE_WORDINGS[0]!, also: AGREE_WORDINGS.slice(1) },
+    return agrees ? { ...base, status: "ready", write: { type: "choice", value: AGREE_WORDINGS[0]!, also: AGREE_WORDINGS.slice(1), agree: true },
       proposed: AGREE_WORDINGS[0], isDefault: true } : null;
   }
   // An opt-in's boxes stay as the form shows them, unticked.
   if (field.kind === "checkbox" && !agrees) return field.current.trim() ? null : { ...base, status: "same", proposed: UNCHECKED, isDefault: true };
   const option = agrees ? agreeingOption(field.options) : optingOutOption(field.options);
+  // A group of boxes that are each a consent ("By clicking this box … you consent to our Applicant Privacy Statement")
+  // has every box ticked, as a single consent box is (2026-12-14). One that opts in or refuses leaves it to the BDE.
+  if (!option && agrees && field.kind === "checkbox" && field.options.every(({ label }) => isConsentStatement(label))) {
+    const proposed = field.options.map(({ label }) => label).join(", ");
+    return { ...base, status: holdsAnswer(field, proposed) ? "same" : "ready", proposed, isDefault: true,
+      write: { type: "check", checked: true, optionIds: field.options.map(({ id }) => id) } };
+  }
   return option ? asDefault(rowFor(base, option.label)) : null;
 }
 
-/** What the rules left without an answer, when it's a form default's: a consent the candidate saved no answer to ("Do
- * you consent to a background check?"). Self-ID has no default: only the candidate's saved answers fill it, "I don't
- * wish to answer" among them, and a question with none goes to the BDE (decided 2026-12-07). */
-function lateDefault(scanned: Base, saved: Saved, besideSignature: boolean): ReviewRow | null {
-  const { field } = scanned;
-  const asked: TabField = { ...field, label: questionOf(field.label) };
-  const kind = formDefaultKind(field, besideSignature, typeIn(asked));
-  return kind ? defaultRow(scanned, kind, asked, saved) : null;
+/** A consent or opt-in's default for a field the rules left without an answer ("Do you consent to a background
+ * check?" with no saved answer). */
+function lateConsent(scanned: Base): ReviewRow | null {
+  const asked: TabField = { ...scanned.field, label: questionOf(scanned.field.label) };
+  const kind = formDefaultKind(scanned.field, false, typeIn(asked));
+  return kind === "consent" || kind === "opt-in" ? consentRow(scanned, kind) : null;
 }
 
-function reviewCore(scanned: Base, repeated: boolean, { bank, byType, job, skills, history }: Review, saved: Saved, besideSignature = false): ReviewRow {
+function reviewCore(
+  scanned: Base,
+  repeated: boolean,
+  { bank, byType, job, skills, history }: Review,
+  saved: Saved,
+): ReviewRow {
   const { field } = scanned;
   const asked: TabField = { ...field, label: questionOf(field.label) };
-  const type = typeIn(asked);
+  const found = typeIn(asked);
+  // "Salary expectations (hourly rate)" asks the hourly rate, which BenchQ keeps apart from the yearly salary: read
+  // from the whole label, as the note in brackets says it.
+  const type = found === "salary-expectation" && asksHourly(field.label) ? "pay-rate" : found;
   const blocked = neverFillReason(field) ?? (type && manualOnlyReason(type));
-  if (blocked) return { ...scanned, status: "blocked", reason: blocked, isUnsaved: staysOutOfSavedForm(blocked) };
+  if (blocked)
+    return {
+      ...scanned,
+      status: "blocked",
+      reason: blocked,
+      isUnsaved: staysOutOfSavedForm(blocked),
+    };
+  if (asksForToday(asked)) return rowFor(scanned, todayFor(asked));
+  // A work question that names one other country ("…authorized to work in South Korea?", "…sponsorship to work in the
+  // Netherlands?") is answered for that country from the saved nationality when the job's place isn't known or is that
+  // country (2026-12-14). Another country than the job's stays the BDE's (2026-12-13).
+  if (!namesTheUs(asked.label)) {
+    const words = canonical(asked.label);
+    const named = [...new Set(COUNTRY_WORDS.filter(([pattern]) => pattern.test(words)).map(([, name]) => name))];
+    const jobCountry = placeCountry((job as { location?: string | null } | null)?.location ?? "");
+    if (named.length === 1 && (!jobCountry || canonical(jobCountry) === named[0]) && ABROAD_ASK.test(words) && !ODD_SCOPE.test(words)) {
+      const row = abroadRow(scanned, SPONSOR_ASK.test(words) ? "visa-sponsorship" : "work-authorization", job, bank, named[0]);
+      if (row) return row;
+    }
+  }
+  // The saved answers about work and sponsorship are about the US: a job elsewhere is the BDE's (2026-12-11).
+  if ((type === "work-authorization" || type === "visa-sponsorship") && isOutsideUs(job) && !namesTheUs(asked.label))
+    return abroadRow(scanned, type, job, bank)
+      ?? { ...scanned, status: "manual", reason: "This job isn't in the US, and the saved answer is about US work." };
+  // The same asked in words the matcher keeps apart ("Do you require sponsorship to work in the UK?"): only for a job
+  // abroad, and only when the question names no country but the job's (2026-12-13).
+  if (isOutsideUs(job) && !namesTheUs(asked.label)) {
+    const words = canonical(asked.label);
+    const where = canonical(placeCountry((job as { location?: string | null } | null)?.location ?? "") ?? "");
+    if (where && ABROAD_ASK.test(words) && !ODD_SCOPE.test(words) && COUNTRY_WORDS.every(([pattern, name]) => !pattern.test(words) || name === where)) {
+      const row = abroadRow(scanned, SPONSOR_ASK.test(words) ? "visa-sponsorship" : "work-authorization", job, bank);
+      if (row) return row;
+    }
+  }
   // Self-identification (the EEO questions, pronouns) is never kept in the form saved with an application (docs/02 §8.1).
-  const base = type?.startsWith("eeo-") || type === "pronouns" ? { ...scanned, isUnsaved: true } : scanned;
-  const manual = (reason: string): ReviewRow => ({ ...base, status: "manual", reason });
+  const base =
+    type?.startsWith("eeo-") ||
+    type === "pronouns" ||
+    ambiguousVeteranLabel(asked.label)
+      ? { ...scanned, isUnsaved: true }
+      : scanned;
+  const manual = (reason: string): ReviewRow => ({
+    ...base,
+    status: "manual",
+    reason,
+  });
+  const unanswered = (): ReviewRow => ({ ...manual(NO_ANSWER), resolution: "missing_answer" });
   const wording = canonical(asked.label);
-  // Consents, signatures and the signing date take their defaults before any saved answer, which could only be another
-  // question's ("Disclosure and authorization" isn't the work authorization), unless the candidate saved this very
-  // question, or it's the background check, a known question.
-  const defaultKind = formDefaultKind(field, besideSignature, type);
-  if (defaultKind && type !== "background-check" && !bank.some((entry) => canonical(entry.question) === wording)) {
-    const row = defaultRow(base, defaultKind, asked, saved);
+  // Consents and opt-ins take their defaults before any saved answer, which could only be another question's
+  // ("Disclosure and authorization" isn't the work authorization), unless the candidate saved this very question, or
+  // it's the background check, a known question (2026-12-10, as plan v4's PR 10 had it).
+  const defaultKind = formDefaultKind(field, false, type);
+  // The candidate's own choice for this kind of consent (texts, WhatsApp, future openings…), saved on the Autofill
+  // screen, comes before the default (2026-12-13).
+  if (defaultKind === "consent" || defaultKind === "opt-in" || (CHOICE_KINDS.has(field.kind) || field.kind === "checkbox")) {
+    const consentKey = consentKeyOf(field);
+    const choice = consentKey ? bank.find((entry) => entry.key === consentKey && polarity(entry.answer)) : undefined;
+    if (choice) {
+      const yes = polarity(choice.answer) === "yes";
+      const option = field.options.length ? (yes ? agreeingOption(field.options) : optingOutOption(field.options)) : undefined;
+      return rowFor(base, option?.label ?? (yes ? "Yes" : "No"), choice);
+    }
+  }
+  if ((defaultKind === "consent" || defaultKind === "opt-in") && type !== "background-check"
+    && !bank.some((entry) => canonical(entry.question) === wording)) {
+    const row = consentRow(base, defaultKind);
     if (row) return row;
   }
-  const narrative = bank.find(entry => (entry.key === "why-this-role" || entry.key === "describe-project")
-    && canonical(entry.question) === wording);
-  if (narrative) return { ...manual("Review this saved answer for the current job."), suggestions: [narrative] };
-  const scoped = /\b(certification name|vaccination status|public official|compact or multistate|veterans? preference|secondary nationality|export control|shift availability|which shifts|weekends? (and|or) (evenings?|holidays?)|willing to undergo a security clearance investigation|may we contact (your )?(current|present|previous|former) (employer|supervisor|manager))\b/.test(wording)
-    || /\?\s*[^?]*\b(only|unless|provided|if|within|except)\b/i.test(asked.label);
-  if (/^(are you (?:a )?(?:us |u s )?citizen or (?:a )?(?:lawful |legal )?permanent resident)$/.test(wording)) {
+  // Whether the candidate holds a degree comes from the résumé's Education records alone, never a saved answer
+  // (2026-12-10): `educationFill` answers it from them after the review.
+  if (educationWording(field.label)) return unanswered();
+  if (ambiguousVeteranLabel(asked.label) && !asksMilitaryService(asked.label))
+    return eitherVeteranRow({ ...base, isUnsaved: true }, { bank, byType, job, skills, ...(history ? { history } : {}) }, type);
+  if (asksMilitaryService(asked.label)) {
+    const privateField = { ...base, isUnsaved: true };
+    const claims = bank.filter(
+      (entry) =>
+        isMilitaryEntry(entry) ||
+        (entry.key === "veteran-status" &&
+          (Boolean(militaryWordings(entry.answer)) ||
+            declinesMilitaryService(entry.answer))),
+    );
+
+    const exact = claims.find(
+      (entry) => !entry.key && canonical(entry.question) === wording,
+    );
+
+    const service = claims.find((entry) => entry.key === "military-service") ?? claims.find(
+      (entry) =>
+        !entry.key &&
+        /^(?:what is your )?military (?:service )?status$/.test(
+          canonical(entry.question),
+        ),
+    );
+
+    const keyed = claims.find((entry) => entry.key === "veteran-status");
+
+    const source = exact ?? service ?? (keyed && !isCampaignBadgeVeteran(keyed.answer) ? keyed : undefined);
+    const claim = (entry: BankEntry) =>
+      militaryWordings(entry.answer)?.[0] ?? canonical(entry.answer);
+    const protectedStatus = saved("eeo-veteran");
+    if (protectedStatus && isCampaignBadgeVeteran(protectedStatus.answer)) {
+      if (source && claim(source) === "no military service") {
+        return {
+          ...privateField,
+          status: "manual",
+          reason:
+            "The saved military and protected-veteran answers conflict. Review both in BenchQ.",
+        };
+      }
+      if (!source) {
+        // Only the standalone equivalent is supported here. The combined Vietnam option needs separate evidence.
+        const labels = militaryWordings(protectedStatus.answer);
+        const options = field.options.filter(({ label }) =>
+          labels?.includes(canonical(label)),
+        );
+        return options.length === 1
+          ? rowFor(privateField, options[0]!.label)
+          : {
+              ...privateField,
+              status: "manual",
+              reason:
+                "Choose the option that matches the candidate’s saved military status.",
+            };
+      }
+    }
+    if (!source || claims.some((entry) => !entry.key && claim(entry) !== claim(source))) {
+      return {
+        ...privateField,
+        status: "manual",
+        reason:
+          "Save the candidate’s military service status in BenchQ or choose it here.",
+      };
+    }
+    if (source === exact) return fromBank(privateField, source, type);
+    // A Yes/No question takes what the saved status means for it: any service is Yes to "Have you served?", only service
+    // that has ended to "Are you a veteran?", and never served is No to both (2026-12-10).
+    const yesNo = CHOICE_KINDS.has(field.kind) ? yesNoOptions(field.options) : null;
+    if (yesNo) {
+      const isDecline = declinesMilitaryService(source.answer);
+      const sign = isDecline ? null : servedSign(source.answer, BARE_VETERAN.test(wording));
+      const option = isDecline ? yesNo.decline : sign === "yes" ? yesNo.yes : sign === "no" ? yesNo.no : undefined;
+      return option ? rowFor(privateField, option.label, source) : { ...privateField, status: "manual", reason: NO_ANSWER };
+    }
+    // An explicit status answers a status list.
+    if (
+      field.options.length > 0 &&
+      CHOICE_KINDS.has(field.kind) &&
+      (militaryWordings(source.answer) || declinesMilitaryService(source.answer))
+    )
+      return fromBank(privateField, source, type);
+    return { ...privateField, status: "manual", reason: NO_ANSWER };
+  }
+  if (isVeteranSelfId(wording, field.options) && !ambiguousVeteranLabel(asked.label)
+    && !(byType.get("eeo-veteran") ?? []).some((entry) => !isServiceStatus(entry.answer))) {
+    const service = bank.find(isMilitaryEntry) ?? bank.find((entry) => entry.key === "veteran-status" && isServiceStatus(entry.answer));
+    if (service && CHOICE_KINDS.has(field.kind) && field.options.length > 0) {
+      const privateField = { ...base, isUnsaved: true };
+      const option = servedSign(service.answer, false) === "no"
+        ? notProtectedOption(field.options) ?? yesNoOptions(field.options)?.no : undefined;
+      return option ? rowFor(privateField, option.label, service) : { ...privateField, status: "manual", reason: SERVICE_ONLY };
+    }
+  }
+  const narrative = bank.find(
+    (entry) =>
+      (entry.key === "why-this-role" || entry.key === "describe-project") &&
+      canonical(entry.question) === wording,
+  );
+  if (narrative)
+    return {
+      ...manual("Review this saved answer for the current job."),
+      suggestions: [narrative],
+    };
+  const scoped =
+    /\b(certification name|vaccination status|public official|compact or multistate|veterans? preference|secondary nationality|export control|shift availability|which shifts|weekends? (and|or) (evenings?|holidays?)|willing to undergo a security clearance investigation|may we contact (your )?(current|present|previous|former) (employer|supervisor|manager))\b/.test(
+      wording,
+    ) ||
+    /\?\s*[^?]*\b(only|unless|provided|if|within|except)\b/i.test(asked.label);
+  if (
+    /^(are you (?:a )?(?:us |u s )?citizen or (?:a )?(?:lawful |legal )?permanent resident)$/.test(
+      wording,
+    )
+  ) {
     const source = saved("visa-type");
     const status = canonical(source?.answer ?? "");
-    return source && /^(usc|us citizen|green card(?: holder)?|(?:lawful )?permanent resident|gc)$/.test(status)
-      ? rowFor(base, "Yes", source) : manual(NO_ANSWER);
+    return source &&
+      /^(usc|us citizen|green card(?: holder)?|(?:lawful )?permanent resident|gc)$/.test(
+        status,
+      )
+      ? rowFor(base, "Yes", source)
+      : unanswered();
+  }
+  const experience = scopedExperienceAnswer(field.label, history?.work ?? []);
+  if (experience !== undefined) {
+    const exact = bank.filter(
+      (entry) =>
+        !entry.key && canonical(entry.question) === canonical(field.label),
+    );
+    if (exact.length === 1) return rowFor(base, exact[0]!.answer, exact[0]);
+    return experience === null ? unanswered() : rowFor(base, experience);
   }
   const skill = skillAnswer(asked.label, skills);
   if (skill !== undefined) {
-    const exact = bank.find(entry => entry.question.trim().toLowerCase() === asked.label.trim().toLowerCase());
+    const exact = bank.find(
+      (entry) =>
+        entry.question.trim().toLowerCase() ===
+        asked.label.trim().toLowerCase(),
+    );
     if (exact) return rowFor(base, exact.answer, exact);
-    return skill === null ? manual(NO_ANSWER) : rowFor(base, skill);
+    return skill === null ? unanswered() : rowFor(base, skill);
+  }
+  // "Which position(s) are you applying for?": the job's own title (2026-12-13).
+  if (job?.title && /^(?:which|what) (?:position|role|job)(?: s)? (?:are you applying for|do you want to apply for)$/.test(canonical(questionOf(field.label)))) {
+    const title = canonical(job.title);
+    const same = field.options.filter(({ label }) => canonical(label) === title);
+    if (!field.options.length) return rowFor(base, job.title);
+    if (same.length === 1) return rowFor(base, same[0]!.label);
   }
   const general = generalAnswer(asked, bank, history, job?.company, skills);
   if (general !== undefined) {
-    const exact = bank.find(entry => canonical(entry.question) === wording);
-    return exact ? rowFor(base, exact.answer, exact) : general === null ? manual(NO_ANSWER) : rowFor(base, general);
+    const exact = bank.find((entry) => canonical(entry.question) === wording);
+    return exact
+      ? rowFor(base, exact.answer, exact)
+      : general === null
+        ? unanswered()
+        : rowFor(base, general);
+  }
+  const hours = bank.filter((entry) => entry.key === "hours-per-week");
+  const hoursSource =
+    new Set(hours.map((entry) => entry.answer)).size === 1
+      ? hours[0]
+      : undefined;
+  for (const [source, unit] of [
+    [saved("years-experience"), "years"],
+    [hoursSource, "hours"],
+  ] as const) {
+    const comparison = numericRequirement(asked.label, source, unit);
+    if (comparison === undefined) continue;
+    const exact = bank.filter(
+      (entry) => !entry.key && canonical(entry.question) === wording,
+    );
+    if (exact.length === 1) return rowFor(base, exact[0]!.answer, exact[0]);
+    return comparison === null
+      ? unanswered()
+      : rowFor(base, comparison ? "Yes" : "No", source);
   }
   if (scoped) {
-    const exact = bank.filter(entry => canonical(entry.question) === wording);
-    return exact.length === 1 ? rowFor(base, exact[0]!.answer, exact[0]) : manual(NO_ANSWER);
+    const exact = bank.filter((entry) => canonical(entry.question) === wording);
+    return exact.length === 1
+      ? rowFor(base, exact[0]!.answer, exact[0])
+      : unanswered();
   }
-  if (asksForSelfRating(asked.label)) return manual("This asks for a self-rating, so it's yours to answer.");
-  if (field.kind === "custom") return manual("BenchQ can't fill this kind of control yet.");
+  if (asksForSelfRating(asked.label))
+    return manual("This asks for a self-rating, so it's yours to answer.");
+  if (field.kind === "custom")
+    return manual("BenchQ can't fill this kind of control yet.");
   if (!field.label && !type) return manual("This field has no label.");
   // Whose answer it is comes before a repeat: two "Company" fields under References are the references' employers,
   // and a repeat's reason would let `withHistory` give them the candidate's (the PR 129 review, finding 1).
   const section = normalize(field.clues.sectionHeading);
-  if (type && PERSON_KINDS.has(type) && SOMEONE_ELSES_SECTION.test(section)) return manual("This section asks about someone else, so it's yours to fill.");
+  if (type && PERSON_KINDS.has(type) && SOMEONE_ELSES_SECTION.test(section))
+    return manual(
+      "This section asks about someone else, so it's yours to fill.",
+    );
   // The question itself, without its examples: "Job title (e.g. Engineering Manager)" is the candidate's.
-  if (type && PERSON_KINDS.has(type) && SOMEONE_ELSES_LABEL.test(normalize(asked.label))) return manual("This asks about someone else, so it's yours to fill.");
-  if (type === "start-date" && HISTORY_SECTION.test(section)) return manual("This date belongs to an entry in the candidate's history.");
+  if (
+    type &&
+    PERSON_KINDS.has(type) &&
+    SOMEONE_ELSES_LABEL.test(normalize(asked.label))
+  )
+    return manual("This asks about someone else, so it's yours to fill.");
+  if (type === "start-date" && HISTORY_SECTION.test(section))
+    return manual("This date belongs to an entry in the candidate's history.");
   // Forms often ask a self-ID question twice, in their own survey and the EEO section. The answer is the same.
-  if (repeated && !type?.startsWith("eeo-")) return manual("This question appears more than once on the form.");
+  if (repeated && !type?.startsWith("eeo-"))
+    return manual("This question appears more than once on the form.");
   // The job applied for is the linked job, whatever the bank says.
-  if (type === "job-applied") return job?.title ? rowFor(base, job.title) : manual(NO_ANSWER);
+  if (type === "job-applied")
+    return job?.title ? rowFor(base, job.title) : unanswered();
+  if (type === "phone-country-code") {
+    const code = derivedAnswer(type, asked, saved);
+    return code ? rowFor(base, code.answer, code.source) : unanswered();
+  }
 
   // The currency a bare pay number is in: the candidate's saved one (2026-12-07), else US dollars (`payUnitClash`).
-  const savedCurrency = bank.find((entry) => entry.key === "salary-currency")?.answer ?? null;
-  const answers = (entry: BankEntry) => answersField(type, field, asked.label, entry, job, savedCurrency);
+  const savedCurrency =
+    bank.find((entry) => entry.key === "salary-currency")?.answer ?? null;
+  const answers = (entry: BankEntry) =>
+    answersField(type, field, asked.label, entry, job, savedCurrency);
   // A race answer brings the saved Hispanic one along, for forms that ask both in one list. A phone number saved without
   // its code gets the home country's where the field wants the whole number.
-  const answerOf = (entry: BankEntry) => (type === "eeo-race" ? raceAnswer(field, entry.answer, saved)
-    : type === "phone" ? withHomeCode(entry.answer, field, saved)
-    : type === "address-city" ? cityInList(field, entry.answer, saved) : entry.answer);
-  const fromSaved = (entry: BankEntry) => fromBank(base, entry, type, answerOf(entry));
-  const match = matchBank(asked.label, bank);
+  const answerOf = (entry: BankEntry) =>
+    type === "eeo-race"
+      ? raceAnswer(field, entry.answer, saved)
+      : type === "phone"
+        ? withHomeCode(entry.answer, field, saved)
+        : type === "address-city"
+          ? cityInList(field, entry.answer, saved)
+          : type === "referral-source"
+            ? referralAnswer(field, entry.answer)
+            : entry.answer;
+  const fromSaved = (entry: BankEntry) =>
+    fromBank(base, entry, type, answerOf(entry));
+  const later = type === "start-date" ? startAfterPassed(saved) : null;
+  if (later) return rowFor(base, later.answer, later.source);
+  let match = matchBank(asked.label, bank);
+  // Fixed answers that tie are settled by the very wording, small words too ("Expected salary from" is the range's low
+  // end), then by the one that answers what the field asks: "Expected salary" is the expected salary, not the range's
+  // ends, which only share its words (2026-12-11). Saved questions that tie are still the BDE's choice.
+  if (match.status === "tie" && match.entries.every((entry) => entry.key)) {
+    const wording = canonical(questionOf(asked.label));
+    const exact = match.entries.filter((entry) => canonical(questionOf(entry.question)) === wording);
+    const own = type ? match.entries.filter((entry) => byType.get(type)?.includes(entry)) : [];
+    const settled = exact.length === 1 ? exact : own;
+    if (settled.length === 1) match = { status: "match", entry: settled[0]! };
+    else if (!exact.length && !own.length && type && byType.get(type)?.length) match = { status: "none" };
+  }
   // The same words can still want another kind of answer: "Do you live in the US?" isn't "Where do you live?". Then the
   // other ways get their turn, and the saved answer shows only if none of them has one.
   let fallback: ReviewRow | null = null;
   if (match.status === "match") {
-    const clash = payUnitClash(type, field.label, match.entry.answer, true, savedCurrency);
-    const row = clash ? { ...manual(clash), proposed: match.entry.answer, source: match.entry } : fromSaved(match.entry);
+    const clash = payUnitClash(
+      type,
+      field.label,
+      match.entry.answer,
+      true,
+      savedCurrency,
+    );
+    const row = clash
+      ? { ...manual(clash), proposed: match.entry.answer, source: match.entry }
+      : fromSaved(match.entry);
     if (row.status !== "manual" || !type) return row;
     fallback = row;
   }
@@ -604,16 +1522,52 @@ function reviewCore(scanned: Base, repeated: boolean, { bank, byType, job, skill
   const derived = type ? derivedAnswer(type, asked, saved) : null;
   // A place the bank's other answers make goes as a saved one does: a state's code for a two-letter box, and a
   // "location" list of countries takes the country.
-  if (derived?.source && (type === "city-state" || type === "address-region")) return fromBank(base, derived.source, type, derived.answer);
-  if (derived) return rowFor(base, type === "middle-name" ? shaped(type, derived.answer, asked) : derived.answer, derived.source);
+  if (derived?.source && (type === "city-state" || type === "address-region"))
+    return fromBank(base, derived.source, type, derived.answer);
+  if (derived)
+    return rowFor(
+      base,
+      type === "middle-name"
+        ? shaped(type, derived.answer, asked)
+        : derived.answer,
+      derived.source,
+    );
   if (fallback) return fallback;
+  // Too few years in total is too few in any line of work: that "No" is certain, so it comes before a close wording.
+  const short = shortOfYears(asked, saved);
+  if (short) return rowFor(base, short.answer, short.source);
   const entry = closestBankEntry(asked.label, bank, answers);
   if (entry && answers(entry)) return fromSaved(entry);
   // Pay saved in another unit: shown, but never converted.
-  const otherUnit = type ? (byType.get(type) ?? []).find((saved) => payUnitClash(type, field.label, saved.answer, false, savedCurrency)) : undefined;
-  if (otherUnit) return { ...manual(payUnitClash(type, field.label, otherUnit.answer, false, savedCurrency)!), proposed: otherUnit.answer, source: otherUnit };
-  const suggestions = suggestionsFor(field, asked.label, type, { bank, byType, job, skills, history });
-  return suggestions ? { ...manual(NO_ANSWER), suggestions } : manual(NO_ANSWER);
+  const otherUnit = type
+    ? (byType.get(type) ?? []).find((saved) =>
+        payUnitClash(type, field.label, saved.answer, false, savedCurrency),
+      )
+    : undefined;
+  if (otherUnit)
+    return {
+      ...manual(
+        payUnitClash(
+          type,
+          field.label,
+          otherUnit.answer,
+          false,
+          savedCurrency,
+        )!,
+      ),
+      proposed: otherUnit.answer,
+      source: otherUnit,
+    };
+  const suggestions = suggestionsFor(field, asked.label, type, {
+    bank,
+    byType,
+    job,
+    skills,
+    history,
+  });
+  return suggestions
+    ? { ...unanswered(), suggestions }
+    : unanswered();
 }
 
 /** "Employer 2" after "Employer 1", "Other phone" after "Phone": the same question again, for another entry, with the
@@ -622,44 +1576,228 @@ function reviewCore(scanned: Base, repeated: boolean, { bank, byType, job, skill
 function handBackRepeats(rows: ReviewRow[]): ReviewRow[] {
   const answered = new Set<string>();
   return rows.map((row) => {
-    if (!row.source || !row.proposed || row.isUnsaved || (row.status !== "ready" && row.status !== "same")) return row;
-    const asked = normalize(row.field.label).replace(ENTRY_MARKER, " ").replace(/\s+/g, " ").trim();
+    if (
+      !row.source ||
+      !row.proposed ||
+      row.isUnsaved ||
+      (row.status !== "ready" && row.status !== "same")
+    )
+      return row;
+    const asked = normalize(row.field.label)
+      .replace(ENTRY_MARKER, " ")
+      .replace(/\s+/g, " ")
+      .trim();
     if (!asked) return row;
     const repeat = `${row.field.frameId}:${row.field.formId ?? ""}:${row.source.id}\u0000${normalize(row.proposed)}\u0000${asked}`;
     if (!answered.has(repeat)) {
       answered.add(repeat);
       return row;
     }
-    return row.status === "ready" ? { ...row, status: "manual", reason: REPEATED, write: undefined } : row;
+    return row.status === "ready"
+      ? { ...row, status: "manual", reason: REPEATED, write: undefined }
+      : row;
   });
 }
 
 /** A bare "Date" right before or after a signature, in the same frame: the signing date. */
 const besideSignature = (fields: TabField[], position: number) => {
   const field = fields[position]!;
-  return isBareDate(field) && [fields[position - 1], fields[position + 1]]
-    .some((next) => next !== undefined && next.frameId === field.frameId && isSignature(next));
+  return (
+    isBareDate(field) &&
+    [fields[position - 1], fields[position + 1]].some(
+      (next) =>
+        next !== undefined &&
+        next.frameId === field.frameId &&
+        isSignature(next),
+    )
+  );
 };
 
 /** One row per scanned field, in the form's order. `key` survives a rescan, so what a tab remembers about a field does.
  * `job` is the linked job, which answers "Position applied for" and names the company a question is about. */
-export function buildReview(fields: TabField[], bank: BankEntry[], job: Job | null = null, skills: SkillFact[] = [], history?: HistoryRecords): ReviewRow[] {
-  const review: Review = { history, skills, bank, byType: indexBankByType(bank), job };
+export function buildReview(
+  fields: TabField[],
+  bank: BankEntry[],
+  job: Job | null = null,
+  skills: SkillFact[] = [],
+  history?: HistoryRecords,
+): ReviewRow[] {
+  const review: Review = {
+    history,
+    skills,
+    bank,
+    byType: indexBankByType(bank),
+    job,
+  };
   // A question about someone else is that person's: it doesn't make the candidate's own "Company" a repeat, whose saved
   // answer would then be held back.
-  const questionKey = (field: TabField) => `${field.frameId}:${field.formId ?? ""}:${normalize(field.label)}`;
+  const questionKey = (field: TabField) =>
+    `${field.frameId}:${field.formId ?? ""}:${normalize(field.label)}`;
   const counts = new Map<string, number>();
-  for (const field of fields) {
-    if (isSomeoneElses(field)) continue;
+  // A currency list beside an amount under the same label (Keka's "Expected Salary" list in INR, 2026-12-13): not a second
+  // ask of the question. Only a currency list, and only beside a field of its own label.
+  const currencyList = fields.map(isCurrencyList);
+  const amountKeys = new Set(fields.filter((_, i) => !currencyList[i]).map(questionKey));
+  const isUnit = (i: number) => Boolean(currencyList[i]) && amountKeys.has(questionKey(fields[i]!));
+  const unitCurrency = new Map<string, string>();
+  fields.forEach((field, i) => {
+    if (isUnit(i) && /^[A-Z]{3}$/.test(field.current.trim())) unitCurrency.set(questionKey(field), field.current.trim());
+  });
+  const savedCurrency = (bank.find((entry) => entry.key === "salary-currency")?.answer ?? "USD").trim().toUpperCase().slice(0, 3);
+  for (const [i, field] of fields.entries()) {
+    if (isSomeoneElses(field) || isUnit(i)) continue;
     const label = questionKey(field);
     counts.set(label, (counts.get(label) ?? 0) + 1);
   }
   const seen = new Map<string, number>();
-  return handBackRepeats(fields.map((field, position) => {
-    const label = normalize(field.label);
-    const index = seen.get(label) ?? 0;
-    seen.set(label, index + 1);
-    const key = `${field.frameId}:${field.kind}:${label}:${index}`;
-    return reviewField({ key, field }, Boolean(label) && (counts.get(questionKey(field)) ?? 0) > 1, review, besideSignature(fields, position));
-  }));
+  return withSpecify(notApplicable(handBackRepeats(
+    fields.map((field, position) => {
+      const label = normalize(field.label);
+      const index = seen.get(label) ?? 0;
+      seen.set(label, index + 1);
+      const key = `${field.frameId}:${field.kind}:${label}:${index}`;
+      const signingDate = besideSignature(fields, position);
+      // A signature, initials and the signing date stay with the BDE; a consent and an opt-in take their default in
+      // the review (2026-12-10).
+      if (
+        field.requiresOnPage ||
+        isSignedOnPage(formDefaultKind(field, signingDate, typeOf(field)))
+      ) {
+        return {
+          key,
+          field: { ...field, requiresOnPage: true },
+          status: field.current.trim() ? "kept" : "manual",
+          reason: "Complete this field directly on the employer’s form.",
+        };
+      }
+      // The unit list itself: kept as the form set it, else the saved currency when the list offers it.
+      if (isUnit(position)) {
+        if (field.current.trim()) return { key, field, status: "kept" as const };
+        const option = field.options.find(({ label: text }) => text.trim().toUpperCase().startsWith(savedCurrency));
+        return option ? rowFor({ key, field }, option.label)
+          : { key, field, status: "manual" as const, reason: "Pick the currency or period the form asks for." };
+      }
+      const row = reviewField(
+        { key, field },
+        Boolean(label) && (counts.get(questionKey(field)) ?? 0) > 1,
+        review,
+      );
+      const fallbackRow = withFallbacks(row, bank);
+      const unit = unitCurrency.get(questionKey(field));
+      return unit && unit !== savedCurrency && fallbackRow.status === "ready"
+        ? { key, field, status: "manual" as const, reason: `The form asks for this in ${unit}; the saved amount is in ${savedCurrency}.` }
+        : fallbackRow;
+    }),
+  )), bank);
+}
+
+/** After a list where BenchQ picked "Other" for a school it doesn't name, the "please specify" box gets the school
+ * (2026-12-13). Only the next field, only when it's an empty text box asking to specify. */
+function withSpecify(rows: ReviewRow[], bank: readonly BankEntry[]): ReviewRow[] {
+  const school = bank.find((entry) => entry.key === "education-school")?.answer?.trim();
+  if (!school) return rows;
+  return rows.map((row, index) => {
+    const before = rows[index - 1];
+    const picked = before?.status === "ready" ? canonical(before.proposed ?? "") : "";
+    const asksSpecify = /\b(?:if other|other please specify|please specify|not listed|if not listed|specify other|other university|other school|other institution)\b/.test(canonical(row.field.label));
+    return before && typeOf(before.field) === "education-school" && /\bother\b/.test(picked) && row.status === "manual"
+      && !row.field.current.trim() && (row.field.kind === "text" || row.field.kind === "textarea") && asksSpecify
+      ? rowFor({ key: row.key, field: row.field }, school) : row;
+  });
+}
+
+/** A candidate who never served: the saved military service says so. */
+const neverServed = (bank: readonly BankEntry[]) => /\b(?:no military service|never served|not (?:served|a veteran))\b|^no$/.test(
+  canonical(bank.find((entry) => entry.key === "military-service")?.answer ?? ""));
+
+/** Other wordings a dropdown that loads its options only when opened is tried with, after the answer (2026-12-13): "Other"
+ * for where the candidate found the job when the list has no job-board option; "No, I am not a veteran" for a candidate
+ * who never served, as lists without a protected-veteran option say it; a list's Other for a school it doesn't name. On a
+ * list whose options are known, the same wordings pick its one matching option. */
+function withFallbacks(row: ReviewRow, bank: readonly BankEntry[]): ReviewRow {
+  const type = typeOf(row.field);
+  // A notice period in days on a list of periods ("Immediate | 30 days | 60 days"): the bucket that covers it; a list
+  // the page loads on opening gets the days, and the page picks the same way (2026-12-14).
+  if (type === "notice-period" && !row.field.current.trim()) {
+    // Saved as a number of days, or as the bank words it ("15 days", "2 weeks", "Immediately").
+    const saved = String(bank.find((entry) => entry.key === "notice-period-days")?.answer ?? "").trim();
+    const days = /^\d+$/.test(saved) ? Number(saved) : noticeDays(saved);
+    if (days !== null && Number.isFinite(days) && days >= 0) {
+      const option = row.status === "manual" && row.field.options.length ? noticeOptionFor(days, row.field.options) : undefined;
+      if (option) return rowFor({ key: row.key, field: row.field }, option.label);
+      if (row.write?.type === "choice" && !row.field.options.length) return { ...row, write: { ...row.write, days } };
+    }
+  }
+  // A work-status list that doesn't name the candidate's visa ("US citizen | LPR Status | Other", "(f) Other (please
+  // explain)") takes its Other; one that loads its options on opening is tried with Other after the visa (2026-12-14).
+  if (type && STATUS_TYPES.has(type) && !row.field.current.trim()) {
+    const status = canonical(bank.find((entry) => entry.key === "work-auth-status")?.answer ?? "");
+    const onVisa = Boolean(status) && !/\b(?:us citizen|usc|citizen|green card|gc|permanent resident|lpr)\b/.test(status);
+    const others = row.field.options.filter(({ label }) => /^(?:[a-z0-9] )?others?\b/.test(canonical(label)));
+    if (onVisa && row.status === "manual" && others.length === 1) return rowFor({ key: row.key, field: row.field }, others[0]!.label);
+    if (onVisa && row.status === "ready" && row.write?.type === "choice" && !row.field.options.length && canonical(row.write.value) === status) {
+      const write = row.write;
+      return { ...row, write: { ...write, also: [...new Set([...(write.also ?? []), "Other"])] } };
+    }
+  }
+  // A required list whose one option acknowledges ("Massachusetts Notification: Acknowledge/Confirm") leaves nothing to
+  // choose: it's acknowledged (2026-12-14).
+  if (row.status === "manual" && row.field.required && row.field.options.length === 1 && !row.field.current.trim()
+    && agreeingOption(row.field.options)) {
+    return { ...rowFor({ key: row.key, field: row.field }, row.field.options[0]!.label), isDefault: true };
+  }
+  const extra = type === "referral-source" ? ["Other", "Others"]
+    : type === "eeo-veteran" && neverServed(bank) && /\bprotected veteran\b/.test(canonical(bank.find((entry) => entry.key === "veteran-status")?.answer ?? ""))
+        && (row.status !== "ready" || /\bprotected veteran\b/.test(canonical(row.write?.type === "choice" ? row.write.value : row.proposed ?? "")))
+      ? ["No, I am not a veteran", "I am not a veteran"]
+    : type === "education-school" ? ["Other", "Others", "0 - Other", "Other (Specify)", "Not listed"]
+    // A visa list that names other visas ("Yes, EU Blue Card", "Yes, F-1 OPT"): an H-1B holder's Yes is its catch-all.
+    : type === "visa-sponsorship" && isH1bHolder(bank) && row.status === "ready" && polarity(row.proposed ?? "") === "yes"
+      ? ["Yes, but not one of the visas listed here", "Yes, other", "Yes - other"] : [];
+  if (!extra.length) return row;
+  if (row.status === "ready" && row.write?.type === "choice") {
+    const write = row.write;
+    const also = [...new Set([...(write.also ?? []), ...extra])].filter((value) => value !== write.value);
+    return { ...row, write: { ...write, also } };
+  }
+  // A veteran list that loads only when opened, for a candidate who never served: the saved answer, then its wordings.
+  if (type === "eeo-veteran" && row.status === "manual" && !row.field.options.length && !row.field.current.trim()
+    && (row.field.kind === "combobox" || row.field.kind === "select")) {
+    const saved = bank.find((entry) => entry.key === "veteran-status")?.answer;
+    const filled = saved ? rowFor({ key: row.key, field: row.field }, saved) : null;
+    return filled?.write?.type === "choice" ? { ...filled, write: { ...filled.write, also: extra } } : row;
+  }
+  if (row.status !== "manual" || !row.field.options.length || row.field.current.trim()) return row;
+  const picks = extra.map((wording) => optionFor(wording, row.field.options)).filter((id): id is string => Boolean(id));
+  const option = row.field.options.find(({ id }) => id === picks[0]);
+  return option ? rowFor({ key: row.key, field: row.field }, option.label) : row;
+}
+
+const CURRENCIES = new Set(("USD INR EUR GBP AED SAR QAR KWD BHD OMR CAD AUD SGD JPY CNY CHF NZD ZAR SEK NOK DKK PLN MXN BRL HKD")
+  .split(" "));
+
+/** A list of currencies: named so in its own markup, or only currency codes as options ("INR", "USD"). Pay-period lists
+ * are left as they were. */
+function isCurrencyList(field: TabField): boolean {
+  if (field.kind !== "select" && field.kind !== "combobox") return false;
+  if (/(?:^|[._-])currency(?:$|[._-])/i.test(`${field.clues.name} ${field.clues.id}`)) return true;
+  return field.options.length > 1 && field.options.every(({ label }) => CURRENCIES.has(label.trim().slice(0, 3).toUpperCase())
+    && /^[A-Z]{3}(?:\b|$)/.test(label.trim()));
+}
+
+/** A follow-up that only applies after a Yes: "If yes, …", "Please confirm whether the official mentioned above …". */
+const AFTER_YES = /^(?:if (?:yes|so)\b|if you answered yes\b|please (?:confirm|explain|specify|describe|provide)\b.*\b(?:above|previous)\b)/;
+
+/** A required follow-up whose question was answered No gets "N/A" (2026-12-13). */
+function notApplicable(rows: ReviewRow[]): ReviewRow[] {
+  const isFollowUp = (row: ReviewRow) => AFTER_YES.test(canonical(questionOf(row.field.label)));
+  return rows.map((row, index) => {
+    const { field } = row;
+    if (row.status !== "manual" || !field.required || field.current.trim() || !(field.kind === "text" || field.kind === "textarea") || !isFollowUp(row)) return row;
+    let parent = index - 1;
+    while (parent >= 0 && isFollowUp(rows[parent]!)) parent -= 1;
+    const before = rows[parent];
+    const answer = before ? (before.status === "ready" ? before.proposed ?? "" : before.field.current) : "";
+    return answer && polarity(answer) === "no" ? rowFor({ key: row.key, field }, "N/A") : row;
+  });
 }

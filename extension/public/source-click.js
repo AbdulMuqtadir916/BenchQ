@@ -20,4 +20,19 @@
     chrome.runtime.sendMessage({ type: "source-click", url: link.href, jobId: link.dataset.benchqJob, candidateId })
       .then((opened) => { if (!opened) fallback(); }, fallback);
   }, true);
+  function reportPreview(frame) {
+    if (!chrome.runtime.id || !(frame instanceof HTMLIFrameElement) || !frame.dataset.benchqLinkedinPreview) return;
+    const postingId = frame.dataset.benchqLinkedinPreview;
+    chrome.runtime.sendMessage({ type: "linkedin-preview-loaded", postingId, url: frame.src })
+      .then((result) => {
+        // What the capture did, for BenchQ's page to show once BenchQ confirms it (2026-12-10): never text to show.
+        if (!result || typeof result !== "object" || !["saved", "unread", "failed"].includes(result.outcome)) return;
+        window.postMessage({ type: "benchq-linkedin-description", postingId, outcome: result.outcome,
+          status: typeof result.status === "number" ? result.status : null }, location.origin);
+      })
+      .catch(() => undefined);
+  }
+  document.addEventListener("load", (event) => reportPreview(event.target), true);
+  // Installation also attaches this script to BenchQ tabs that already have a loaded preview.
+  document.querySelectorAll("iframe[data-benchq-linkedin-preview]").forEach(reportPreview);
 })();

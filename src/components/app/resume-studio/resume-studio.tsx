@@ -16,10 +16,12 @@ import { stepTemplate } from "./templates";
 import { useStudio, type StudioTab } from "./studio-store";
 import { ConfirmDialog } from "@/components/app/confirm-dialog";
 import { AutofillTab } from "@/components/app/resume-autofill/autofill-tab";
-import { hasUnsavedAnswers } from "@/components/app/resume-autofill/use-unsaved-answers";
+import { hasUnsavedAnswers, isSavingAllAnswers } from "@/components/app/resume-autofill/use-unsaved-answers";
 import type { ResumeSectionKey } from "@/lib/schemas/resume-document";
 import { normalizeProfileLink } from "@/lib/resume-doc/profile-link";
 import { resumeFileName } from "@/lib/derive/resume-name";
+import { describeError } from "@/lib/api/error-text";
+import { useDownloadWord } from "@/lib/hooks/use-resumes";
 
 /** True when a key press belongs to a text field rather than to the studio. */
 function isTyping(target: EventTarget | null): boolean {
@@ -66,11 +68,27 @@ export function ResumeStudio({ name, subtitle, canEdit, onClose, onSave, isSavin
     if (id) lastShown = { id, at: Date.now() };
   }, []);
   const exporter = usePrintExport(doc, resumeFileName(name));
+  // Word is made by the backend from the saved version, in the design on show (which no save keeps).
+  const word = useDownloadWord();
+  function exportWord() {
+    const { doc: shown, isDirty, notify } = useStudio.getState();
+    if (!shown) return;
+    // A new draft has no saved version, and the editor can't save one yet.
+    if (!hrefs) return notify("Word is made from a saved résumé, and this new draft isn't one yet.", "info");
+    if (isDirty) return notify("Save first: the Word file is made from the saved version.", "info");
+    word.mutate({ candidateId: shown.candidateId, versionId: shown.resumeId, templateId: shown.templateId, fallbackName: resumeFileName(name) }, {
+      onError: (error) => {
+        const text = describeError(error, { fallback: "BenchQ couldn't make the Word file. Try again." });
+        notify(text.message, "danger", text.reference);
+      },
+    });
+  }
   const [isConfirmingClose, setConfirmingClose] = useState(false);
   // Leaving the Autofill tab (another tab, Close, Esc) drops an answer being written there, which isn't the document's,
   // so the discard check below can't see it: ask first, then leave.
   const [leaveAnswer, setLeaveAnswer] = useState<(() => void) | null>(null);
   const leaveAutofill = useCallback((leave: () => void) => {
+    if (isAutofill && isSavingAllAnswers()) return;
     if (isAutofill && hasUnsavedAnswers()) setLeaveAnswer(() => leave);
     else leave();
   }, [isAutofill]);
@@ -107,6 +125,8 @@ export function ResumeStudio({ name, subtitle, canEdit, onClose, onSave, isSavin
     function onKey(e: KeyboardEvent) {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
         e.preventDefault();
+        // On Autofill, ⌘S is its footer's Save changes, which makes no resume version (v5 §6, decided 2026-12-08).
+        if (isAutofill) return;
         if (canEdit && onSave && !hasInvalidLinks && !isSaving && useStudio.getState().isDirty) saveDocument();
         return;
       }
@@ -125,6 +145,15 @@ export function ResumeStudio({ name, subtitle, canEdit, onClose, onSave, isSavin
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [close, canEdit, onSave, saveDocument, hasInvalidLinks, isSaving, isAutofill]);
+
+  useEffect(() => {
+    if (!isAutofill) return;
+    const warn = (event: BeforeUnloadEvent) => {
+      if (hasUnsavedAnswers() || isSavingAllAnswers()) event.preventDefault();
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [isAutofill]);
 
   if (!doc) return null;
   const isEditable = canEdit && mode === "view";
@@ -150,6 +179,8 @@ export function ResumeStudio({ name, subtitle, canEdit, onClose, onSave, isSavin
         isSaveBlocked={hasInvalidLinks}
         onClose={close}
         onExport={exporter.print}
+        onExportWord={exportWord}
+        isExportingWord={word.isPending}
         tab={tab}
         onTab={selectTab}
         hasAutofill={Boolean(hrefs)}
@@ -176,7 +207,7 @@ export function ResumeStudio({ name, subtitle, canEdit, onClose, onSave, isSavin
         )}
       </div>
 
-      <StatusBar doc={doc} showWords={!isAutofill} />
+      {!isAutofill && <StatusBar doc={doc} />}
       {!isAutofill && (isEditable || (canEdit && mode === "build")) ? <SelectionToolbar scopeRef={rootRef} /> : null}
       {exporter.portal}
       <ConfirmDialog open={isConfirmingClose} title="Discard unsaved changes?" confirmLabel="Discard" tone="danger" cancelLabel="Keep editing"

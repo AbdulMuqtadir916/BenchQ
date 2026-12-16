@@ -555,7 +555,7 @@ first, so nothing overlaps. Labels fold into their icons as the window narrows (
 1024px, the tabs and Save on a phone). The Autofill tab keeps Save and drops Tailor and Export, which act on the page.
 
 ```
-┌ ✕ │ Base [Base]   [ Builder | Viewer | Autofill answers ]   Unsaved changes [Save]  [Export PDF]                  ┐
+┌ ✕ │ Base [Base]   [ Builder | Viewer | Autofill answers ]   Unsaved changes [Save]  [Export ▾]                    ┐
 ├──────────────────────────────┬─────────────────────────────────────────────────────────────────┤
 │ ▸ Header                     │ Template ‹ Classic Serif ▾ ›   − Fit · 91% +   2 pages · Letter  │
 │ ▸ Summary                    │ ┌─────────────────────────────┐                                 │
@@ -588,7 +588,9 @@ first, so nothing overlaps. Labels fold into their icons as the window narrows (
   this resume's own content. The page is always white in both themes — it is the printed document.
 - **AI output** — a rewrite from the selection toolbar flashes the text it changed. The studio doesn't tailor: a
   tailoring starts from a job (§5, tailoring part 3 Q2).
-- **Export PDF** prints a clean copy of the page through the browser's print dialog.
+- **Export** opens a menu (arrows, Home / End, Esc). **Export PDF** prints a clean copy of the page through the browser's
+  print dialog. **Export Word** downloads the saved version as an editable `.docx` in the design on show (docs/02 §8.2);
+  with unsaved edits, or on a new draft, the status bar says why not yet.
 
 **Export.** Any résumé that is not deleted can be exported (no claim states, no export block).
 
@@ -626,12 +628,15 @@ application forms from this version, every question once, by topic:
   the list scrolls.
 
 Each answer is edited in the control its type takes: a line, a box (the summary, the user's own questions), one item per
-line for a list, a number, a date, Yes/No. A change is saved to this version only, never to the résumé's other
+line for a list, a number, a date, Yes/No. A card's **Edit section** opens every answer in it the user may change at once
+(no edit control on each answer, 2026-12-10); the footer's **Save changes** saves them and **Cancel** closes the section.
+There the name and email show disabled, with "Name and email are managed by the candidate profile." Degree, field of
+study, school, graduation year and GPA aren't listed: they come from the Education records (2026-12-10). A change is saved to this version only, never to the résumé's other
 versions (decided 2026-11-11; the save sends `only_this`). A save's outcome shows in the studio's status bar; a 409 (an answer changed meanwhile) shows a note with **Reload**. With unsaved résumé edits, a note says the
 answers come from the last saved version. Editing follows `canChangeResume`; a viewer and a support view read, with "You
-can view these answers. The candidate's BDE changes them." Keyboard: `J`/`K` move through the questions, `Enter` edits
-the focused one, `Enter` saves a one-line answer and `Ctrl+Enter` a box, `/` searches, `Esc` cancels an edit (focus goes
-back to its row) and, outside one, closes the studio. States: a skeleton in the tab's shape while it loads, an error with
+can view these answers. The candidate's BDE changes them." Keyboard: `J`/`K` move through the questions, `Enter` opens
+the focused one's section for editing, `Enter` saves a one-line answer and `Ctrl+Enter` a box, `/` searches, `Esc` cancels an edit (in an open section it
+puts the answer back; elsewhere focus goes back to its row) and, outside one, closes the studio. States: a skeleton in the tab's shape while it loads, an error with
 retry, not-found for a missing version or one outside the user's scope, an empty filter or search ("Every question has
 an answer.", "No question matches …" with **Show every question**), and "No questions of your own yet." for an empty
 **Your questions**.

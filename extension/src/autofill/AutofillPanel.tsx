@@ -1,3 +1,4 @@
+import { isNewScreeningAnswer } from "./save-answer";
 import {
   useCallback,
   useEffect,
@@ -44,6 +45,7 @@ import JobDetails from "./JobDetails";
 import { savedJobFacts } from "./job-details";
 import { isThisJob, usePageJob } from "./use-page-job";
 import { usePosting } from "./use-posting";
+import { useKeepDescription } from "./use-keep-description";
 import MarkApplied from "./MarkApplied";
 import OutcomeNote from "./OutcomeNote";
 import ResumePicker from "./ResumePicker";
@@ -69,7 +71,7 @@ import {
 import { useResumes, type ApplicationContextStatus } from "./use-resumes";
 import TailorResume from "./TailorResume";
 import { useTailoring } from "./use-tailoring";
-import { fillContext, pendingPicks, type PendingFill } from "./pending-fill";
+import { fillContext, finishedPages, pendingPicks, type PendingFill } from "./pending-fill";
 
 type AutofillPanelProps = {
   connection: Connection;
@@ -300,6 +302,19 @@ export default function AutofillPanel({
   );
   // The job's page as the tab shows it now, for its details page: read as it opens, while the tab still shows the job.
   const pageJob = usePageJob(connection.tabId, isDetailsShown && !movedAway);
+  // A saved job BenchQ holds no description for keeps the one its page shows, for tailoring (2026-12-10).
+  useKeepDescription({
+    firmId,
+    userId: connection.userId,
+    candidateId: connection.candidateId,
+    postingId: applicationStatus === "ready" ? (details?.job_id ?? null) : null,
+    tabId: connection.tabId,
+    tabUrl,
+    job,
+    details,
+    isOnJob: !movedAway,
+    onSaved: retryPosting,
+  });
   const live = pageJob && isThisJob(pageJob, job, details) ? pageJob : null;
   const { resumes, pick, retry, refresh, refreshFailed, source } = useResumes({
     firmId,
@@ -341,6 +356,7 @@ export default function AutofillPanel({
     connection: reviewConnection,
     firmId,
     resumeId,
+    draftCompany: details?.company,
     fileName,
     pickedFile,
     coverLetterFile: letter.file,
@@ -403,6 +419,12 @@ export default function AutofillPanel({
   // to wait for until access is given, so the wait stays queued but no longer holds the panel, or Mark applied, busy.
   const isSelectionSyncing =
     pendingFill !== null && !(error && !scanning) && !state.needsAccess;
+  // A résumé picked since the last fill: its press puts this résumé's file in place of the one on the form (2026-12-10).
+  const [resumePick, setResumePick] = useState<{ context: string; resumeId: string } | null>(() => {
+    const queued = pendingPicks.get(context);
+    return queued?.isResumePick && queued.resumeId ? { context, resumeId: queued.resumeId } : null;
+  });
+  // While a picked résumé's answers load, the panel says so; once they're in, Autofill comes back (nothing fills by itself).
   const isResumeTransition = Boolean(pendingFill?.isResumePick && isSelectionSyncing && !movedAway && !needsConfirmation);
   const isRefillingResume = filling && isResumeTransition;
   if (isRefillingResume && isFieldsFolded) setIsFieldsFolded(false);
@@ -417,6 +439,7 @@ export default function AutofillPanel({
     (reviewedFor.fileId ?? null) === (pickedFile ? fileKey(pickedFile) : null) &&
     (reviewedFor.letterFileId ?? null) === (letter.file ? fileKey(letter.file) : null);
   const currentRows = reviewMatches ? rows : null;
+  const isNewResume = resumePick?.context === context && resumePick.resumeId === resumeId;
   const studioUrl = useCallback(
     (versionId: string) =>
       firmSlug ? resumeStudioUrl(firmSlug, versionId) : null,
@@ -428,9 +451,12 @@ export default function AutofillPanel({
       forgetOwnFile(connection.candidateId);
       setOwnFileError(null);
     }
+    // Picking a résumé neither fills nor clears the form (2026-12-10): the panel waits for its answers (the pick stays
+    // queued, so a panel rebuilt meanwhile waits too), then Autofill comes back, and its press fills with it.
     const next = { context, resumeId: id, isResumePick: true };
     pendingPicks.set(context, next);
     setPendingFill(next);
+    setResumePick({ context, resumeId: id });
     pick(id);
   };
   // A file picked while BenchQ's is on the form takes its place at once, as a résumé pick does (07 Q24): once the read
@@ -575,7 +601,9 @@ export default function AutofillPanel({
     const replace = explicitPick && existing && (existing.field.isAttachmentChip
       || (!existing.field.isGone && (isExternalResume || wanted.isCoverLetterSwap || existing.status !== "same")))
       ? kind : undefined;
+    // A résumé pick only waits for its answers: it fills nothing (2026-12-10).
     const fill =
+      !wanted.isResumePick &&
       !needsConfirmation &&
       rows?.length &&
       (fillCount > 0 || staleCount > 0 || wanted.isFileSwap || wanted.isCoverLetterSwap || canSwapAttachedResume || replace)
@@ -650,10 +678,24 @@ export default function AutofillPanel({
     return () => clearInterval(timer);
   }, [filling, isResumeTransition]);
   // Once nothing is left to fill, Mark applied is the next step, so it takes the main button.
+  const hasRunnableFields = fillCount > 0 || state.hasOptionWork || state.hasRouteWork;
+  // Back on a page it had finished (another tab picked, then this one): Autofill stays away while the page is read
+  // again, and comes back only if that review finds something to fill (2026-12-08).
+  const [wasFinished] = useState(() => finishedPages.has(context));
+  const [isFirstReview, setIsFirstReview] = useState(true);
+  if (isFirstReview && reviewMatches && rows !== null) setIsFirstReview(false);
+  const isRereadingFinished = wasFinished && isFirstReview && !filling && !error;
   const hasFillsLeft =
-    canReview && (filling || !reviewMatches || fillCount > 0 || rows === null);
+    canReview && !isRereadingFinished && (filling || !reviewMatches || hasRunnableFields || rows === null);
+  useEffect(() => {
+    if (!reviewMatches || rows === null || filling) return;
+    if (hasFillsLeft) finishedPages.delete(context);
+    else finishedPages.add(context);
+  }, [context, filling, hasFillsLeft, reviewMatches, rows]);
   const isComplete = reviewMatches && !isResumeTransition && !error && !hasFillsLeft && Boolean(outcome?.filled);
   const hasForm = currentRows !== null && currentRows.length > 0;
+  // A page BenchQ read and found nothing on it can fill (a form it can't reach, or none): the BDE fills it (2026-12-10).
+  const hasNoFields = currentRows !== null && currentRows.length === 0 && !state.needsAccess && !movedAway;
   // Simplify's flow: before a run, the big Autofill and the résumé, with only how many fields it fills; once a run has
   // filled the form, or there's nothing BenchQ can fill, the fields themselves, in a section that takes the room left.
   const stage = filling || isStartingAutofill
@@ -665,6 +707,8 @@ export default function AutofillPanel({
   // BenchQ only proposed doesn't.
   const emptyRequired = (currentRows ?? []).filter(needsRequiredAnswer);
   const toCheck = (currentRows ?? []).filter(row => row.needsOwnershipCheck);
+  const newAnswers = (currentRows ?? []).filter(isNewScreeningAnswer);
+  const [saveNew, setSaveNew] = useState(true);
   const unreadableForm = currentRows !== null && cannotVerifyForm(state, currentRows.some(({ field }) => !field.isGone));
   // Mark applied waits for the form on show to have every required field; once it has gone, or there's none, it doesn't.
   const requiredLeft =
@@ -685,6 +729,8 @@ export default function AutofillPanel({
       type: "confirm-host",
       tabId,
       host: state.confirmKey,
+      applicationId: connection.applicationId,
+      generation: connection.generation,
     });
   const apply = async () => {
     setApplyCheckFailed(false);
@@ -769,8 +815,10 @@ export default function AutofillPanel({
     ) : null;
   // A question about the tab comes first, in Autofill.
   const shown = isOpen ? view : "autofill";
-  const showAutofill = hasFillsLeft && !isResumeTransition;
-  const canStartAutofill = showAutofill && !isWorking && reviewMatches && !scanning && fillCount > 0 && !needsConfirmation;
+  const showAutofill = (hasFillsLeft || isNewResume) && !isResumeTransition;
+  // Résumés that couldn't be loaded aren't a candidate with none: no run, so the error and Try again stay in view.
+  const canStartAutofill = showAutofill && !isWorking && reviewMatches && !scanning && (hasRunnableFields || isNewResume) && !needsConfirmation
+    && resumes.status !== "error";
   const startAutofill = (keepFocus: boolean) => {
     if (!canStartAutofill || startingAutofill.current) return;
     startingAutofill.current = true;
@@ -778,9 +826,15 @@ export default function AutofillPanel({
     setView("autofill");
     setIsFieldsFolded(false);
     setIsStartingAutofill(true);
-    void Promise.resolve(autofill()).finally(() => {
+    const onForm = isNewResume ? rows?.find(({ field }) => field.kind === "file" && field.current && documentOf(field) === "resume") : undefined;
+    const replace = onForm && (onForm.field.isAttachmentChip
+      || (!onForm.field.isGone && (onForm.field.current !== state.attachedFile || onForm.status !== "same"))) ? "resume" as const : undefined;
+    void Promise.resolve(replace ? autofill("explicit-autofill", replace) : autofill("explicit-autofill")).finally(() => {
       startingAutofill.current = false;
-      if (panelLive.current) setIsStartingAutofill(false);
+      if (panelLive.current) {
+        setIsStartingAutofill(false);
+        setResumePick((now) => (now?.context === context ? null : now));
+      }
     });
   };
   const onShortcut = useEffectEvent((message: unknown, sender: { id?: string; tab?: ChromeTab }) => {
@@ -934,6 +988,14 @@ export default function AutofillPanel({
           onDisconnect={onCloseTab}
           onDetails={() => setIsDetailsShown(true)}
         />
+        {isOpen && reviewMatches && state.stopMatching && (
+          <div className="flex justify-end">
+            <button type="button" className={TEXT_BUTTON} onClick={state.stopMatching}>Stop AI matching</button>
+          </div>
+        )}
+        {isOpen && reviewMatches && state.routeNotice && (
+          <div role="status" className={MUTED_TEXT}>{state.routeNotice}</div>
+        )}
         {/* The expanded fields replace the pickers visually, keeping their choices mounted. */}
         <div data-slot="autofill-stage" className={STAGE}>
           {isOpen && (
@@ -1120,7 +1182,7 @@ export default function AutofillPanel({
                       ) : error ? (
                         "Autofill needs attention"
                       ) : !hasForm ? (
-                        "Autofill fields"
+                        hasNoFields ? "Fill this form manually" : "Autofill fields"
                       ) : (
                         <>
                           {emptyRequired.length ? (
@@ -1161,6 +1223,11 @@ export default function AutofillPanel({
                     )}
                   </button>
                 </h3>
+                {hasNoFields && !filling && !isStartingAutofill && (
+                  <p data-slot="no-fields" className="text-caption text-[var(--color-text-2)]">
+                    BenchQ couldn’t run Autofill on this page: it found no fields it can fill.
+                  </p>
+                )}
                 {!isResumeTransition && !filling && isSheetUp && hasForm && (
                   <FormProgress
                     rows={currentRows}
@@ -1292,6 +1359,11 @@ export default function AutofillPanel({
                   This resume has no answers BenchQ can fill yet.
                 </p>
               )}
+              {isOpen && hasForm && !state.bankEmpty && state.commonBlank > 0 && picked && (
+                <p data-slot="common-blank" className={MUTED_TEXT}>
+                  {state.commonBlank === 1 ? "1 question forms ask most has" : `${state.commonBlank} questions forms ask most have`} no answer for {candidateName.split(" ")[0]}. Add them on the Autofill screen.
+                </p>
+              )}
 
               {isOpen && step && !(isResumeTransition && state.isReplacingResume) && (
                 <p data-slot="autofill-step" role="status" className={STEP}>
@@ -1304,8 +1376,8 @@ export default function AutofillPanel({
               )}
               {isOpen &&
                 reviewMatches &&
-                outcome?.stopped &&
-                outcome !== dismissed && <OutcomeNote onDismiss={dismiss} />}
+                outcome?.reason &&
+                outcome !== dismissed && <OutcomeNote reason={outcome.reason} onDismiss={dismiss} />}
               {isOpen && state.undoNote && (
                 <p className={MUTED_TEXT} role="status">
                   {state.undoNote}
@@ -1316,13 +1388,19 @@ export default function AutofillPanel({
                 <ReviewList
                   key={JSON.stringify([connection.candidateId, resumeId, connection.tabId, connection.applicationId])}
                   onDraft={state.draft}
+                  onEditContextualDraft={state.editContextualDraft}
+                  onApplyContextualAnswer={(row) => void state.applyContextualAnswer(row)}
+                  onDiscardContextualAnswer={state.discardContextualAnswer}
+                  draftCompany={details?.company}
+                  draftScope={JSON.stringify([connection.generation, state.draftPage])}
                   rows={rest}
                   isFilling={filling}
                   onGoTo={goTo}
                   onReplace={(chosen) => void state.replace(chosen)}
                   onListOptions={state.listOptions}
                   onChoose={(row, label) => void state.choose(row, label)}
-                  onRetry={(row) => void state.retry(row)}
+                  keepsSeveral={state.keepsSeveral}
+                  onChooseSeveral={(row, labels) => void state.chooseSeveral(row, labels)}
                   onSuggest={(row, entry) => void state.fillWith(row, entry)}
                   onSave={state.saveAnswer}
                 />
@@ -1404,9 +1482,14 @@ export default function AutofillPanel({
             </div>)}
           </section>
         )}
-        {!movedAway && onApply && canApply && (!filling || isResumeTransition) && (
+        {!movedAway && onApply && canApply && (!filling || isResumeTransition) && (<>
+          {newAnswers.length > 0 && <label data-slot="save-new-answers" className="flex items-center gap-2 text-xs text-muted-foreground">
+            <input type="checkbox" checked={saveNew} onChange={(event) => setSaveNew(event.target.checked)} />
+            {`Save ${newAnswers.length === 1 ? "1 new answer" : `${newAnswers.length} new answers`} for ${candidateName.split(" ")[0] ?? candidateName}`}
+          </label>}
           <MarkApplied
             shortcutRef={markAppliedShortcut}
+            aiWritten={(currentRows ?? []).filter(row => row.contextualAnswer && row.field.current.trim()).length}
             isPrimary={isResumeTransition || !hasFillsLeft}
             isSaving={applying || isCollecting}
             isDisabled={
@@ -1421,9 +1504,13 @@ export default function AutofillPanel({
             jobLine={jobLine}
             requiredLeft={isResumeTransition ? 0 : requiredLeft}
             noteId="required-left"
-            onConfirm={() => void apply()}
+            onConfirm={() => void (async () => {
+              // New screening answers the BDE typed are kept for the candidate's next forms, unless unticked (2026-12-13).
+              if (saveNew) for (const row of newAnswers) await state.saveAnswer(row, false);
+              await apply();
+            })()}
           />
-        )}
+        </>)}
         {isApplied && applicationStatus === "ready" && (
           <button
             type="button"

@@ -3,9 +3,10 @@ import { act, useEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getResumeAnswers, getResumeFile, routeQuestions, saveResumeAnswers } from "../api";
+import { ROUTING_BUDGET_MS } from "./ai-step";
 import { fakeChrome, type FakeChrome } from "../test/fake-chrome";
 import { confirmationKey } from "./job-check";
-import { fileShownOnPage, fillChoice, fillField, flaggedFields, focusField, keepPageMemory, readTab, recallPageMemory, rejectedFields, removeDetectedAttachment, removeFileOnPage, scanTab, takeBackField, undoCount, undoFills, type TabScan } from "./tab-bridge";
+import { fileShownOnPage, fillChoice, fillField, flaggedFields, focusField, keepPageMemory, listChoices, probeChoices, readTab, recallPageMemory, rejectedFields, removeDetectedAttachment, removeFileOnPage, scanTab, takeBackField, undoCount, undoFills, type TabScan } from "./tab-bridge";
 import type { AppliedForm, Connection, FieldKind, FillResult, PageSignals, ResumeFile, TabField } from "./types";
 import { forgetOpenTabs, forgetTabs, useAutofill } from "./use-autofill";
 
@@ -13,7 +14,7 @@ vi.mock("../api", async (actual) => ({ ...await actual<typeof import("../api")>(
 vi.mock("./tab-bridge", () => ({
   scanTab: vi.fn(), readTab: vi.fn(), fillField: vi.fn(), fillChoice: vi.fn(), rejectedFields: vi.fn(), flaggedFields: vi.fn(), focusField: vi.fn(),
   undoFills: vi.fn(), undoCount: vi.fn(), takeBackField: vi.fn(), removeDetectedAttachment: vi.fn(), removeFileOnPage: vi.fn(), fileShownOnPage: vi.fn(),
-  keepPageMemory: vi.fn(), recallPageMemory: vi.fn(),
+  keepPageMemory: vi.fn(), recallPageMemory: vi.fn(), listChoices: vi.fn(), probeChoices: vi.fn(),
 }));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -30,6 +31,7 @@ const answers = [custom("Email", "priya@example.test"), custom("City", "Phoenix"
 const field = (id: string, label: string, kind: FieldKind = "text", current = ""): TabField => ({
   id, frameId: 0, pageUrl: "https://jobs.acme.test/1", kind, label, hints: "", autocomplete: "", required: false, current,
   options: [], maxLength: null, inAccountForm: false,
+  ...(kind === "combobox" ? { choiceMode: "load-on-open" as const } : {}),
   clues: { name: "", id: "", placeholder: "", ariaLabel: "", nearbyText: "", sectionHeading: "", className: "", dataAttrs: "" },
 });
 
@@ -78,10 +80,104 @@ const run = (action: () => Promise<void>) => act(async () => { await action(); }
 
 const statuses = () => hook.rows?.map(({ field: { id }, status }) => [id, status]);
 
+it("discovers an unanswered searchable dropdown without typing or calling AI", async () => {
+  const office = { ...field("office", "Which office would you join?", "combobox"), choiceMode: "search" as const };
+  vi.mocked(scanTab).mockResolvedValue(page([office], onSite));
+  vi.mocked(probeChoices).mockResolvedValue({ status: "open", options: [{ id: "1", label: "Boston" }, { id: "2", label: "Austin" }] });
+  await mount();
+  await run(() => hook.autofill("explicit-autofill"));
+  await run(() => hook.autofill("explicit-autofill"));
+  expect(probeChoices).toHaveBeenCalledExactlyOnceWith(7, 0, expect.objectContaining({ fieldId: "office", search: "" }));
+  expect(fillChoice).not.toHaveBeenCalled();
+  expect(routeQuestions).not.toHaveBeenCalled();
+});
+
+it.each(["select", "combobox"] as const)("answers a completed degree requirement through a %s with AI off", async (kind) => {
+  const label = "Do you have a Bachelor's degree in computer science or a quant educational field?";
+  const options = [{ id: "yes", label: "Yes" }, { id: "no", label: "No" }];
+  const degree = { ...field("degree", label, kind), ...(kind === "combobox" ? { choiceMode: "search" as const } : { options }) };
+  vi.mocked(getResumeAnswers).mockResolvedValue([{
+    key: "education-history", question: "Education", kind: "FIXED",
+    answer: [{ degree: "B.S.", field: "Computer Science", graduation_date: "2025" }],
+  }]);
+  vi.mocked(scanTab).mockResolvedValue(page([degree], onSite));
+  vi.mocked(probeChoices).mockResolvedValue({ status: "open", options });
+  await mount();
+  expect(kind === "select" ? hook.fillCount === 1 : hook.hasOptionWork).toBe(true);
+  await run(() => hook.autofill("explicit-autofill"));
+  if (kind === "select") expect(fillField).toHaveBeenCalledWith(7, 0, expect.objectContaining({
+    fieldId: "degree", write: { type: "option", optionId: "yes" },
+  }));
+  else {
+    expect(probeChoices).toHaveBeenCalledOnce();
+    expect(fillChoice).toHaveBeenCalledWith(7, 0, expect.objectContaining({ fieldId: "degree" }), "Yes", undefined, expect.any(Function));
+  }
+  expect(routeQuestions).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["I am not a protected veteran", "I am not a protected veteran", ["I am a protected veteran", "I am not a protected veteran"]],
+  ["Active reservist", "Active Reserve", ["Active Reserve", "Inactive Reserve", "Other Protected Veteran", "No military service"]],
+] as const)("uses the opened Veteran dropdown's scope for %s without AI, picking the form's wording", async (_saved, expected, labels) => {
+  const options = labels.map((label, id) => ({ label, id: String(id) }));
+  vi.mocked(getResumeAnswers).mockResolvedValue([
+    { key: "veteran-status", question: "What is your veteran status?", answer: "I am not a protected veteran", kind: "EDITED" },
+    { key: null, question: "What is your military service status?", answer: "Active reservist", kind: "CUSTOM" },
+  ]);
+  vi.mocked(scanTab).mockResolvedValue(page([{ ...field("veteran", "Veteran", "combobox"), choiceMode: "search" }], onSite));
+  vi.mocked(probeChoices).mockResolvedValue({ status: "open", options });
+  await mount();
+  expect(hook.fillCount).toBe(0);
+  expect(hook.hasOptionWork).toBe(true);
+  await run(() => hook.autofill("explicit-autofill"));
+  expect(probeChoices).toHaveBeenCalledOnce();
+  expect(fillChoice).toHaveBeenCalledWith(7, 0, expect.objectContaining({ fieldId: "veteran" }), expected, undefined, expect.any(Function));
+  expect(routeQuestions).not.toHaveBeenCalled();
+});
+
+it("matches the campaign-badge answer on the lazily loaded combined military dropdown", async () => {
+  const label = "Are you a veteran/have you served in the military?";
+  vi.mocked(getResumeAnswers).mockResolvedValue([{
+    key: "veteran-status", question: "What is your veteran status?", kind: "EDITED",
+    answer: "Active duty wartime or campaign badge veteran",
+  }]);
+  vi.mocked(scanTab).mockResolvedValue(page([{ ...field("service", label, "combobox"), choiceMode: "search" }], onSite));
+  vi.mocked(probeChoices).mockResolvedValue({ status: "open", options: [
+    { id: "v1", label: "Active Reserve" }, { id: "v2", label: "Other Protected Veteran" },
+    { id: "v3", label: "Vietnam Veteran and Other Protected Veteran" }, { id: "v4", label: "No military service" },
+  ] });
+  await mount();
+  expect(hook.hasOptionWork).toBe(true);
+  await run(() => hook.autofill("explicit-autofill"));
+  expect(fillChoice).toHaveBeenCalledWith(7, 0, expect.objectContaining({ fieldId: "service" }),
+    "Other Protected Veteran", undefined, expect.any(Function));
+  expect(routeQuestions).not.toHaveBeenCalled();
+});
+
+it("keeps an answer worked out from a dropdown's options after the résumé goes on (2026-12-11)", async () => {
+  const label = "Are you a veteran/have you served in the military?";
+  vi.mocked(getResumeAnswers).mockResolvedValue([
+    { key: "military-service", question: "What is your military service status?", kind: "EDITED", answer: "No military service" },
+  ]);
+  vi.mocked(scanTab).mockResolvedValue(page([
+    field("r", "Resume/CV", "file"), { ...field("service", label, "combobox"), choiceMode: "search" },
+  ], onSite));
+  vi.mocked(getResumeFile).mockResolvedValue({ mimeType: "application/pdf", data: "JVBERi0=", source: "uploaded" });
+  vi.mocked(probeChoices).mockResolvedValue({ status: "open", options: [
+    { id: "c0", label: "Active Reserve" }, { id: "c1", label: "No military service" },
+  ] });
+  await mount();
+  await run(() => hook.autofill("explicit-autofill"));
+  expect(fillField).toHaveBeenCalledWith(7, 0, expect.objectContaining({ fieldId: "r" }));
+  expect(fillChoice).toHaveBeenCalledExactlyOnceWith(7, 0, expect.objectContaining({ fieldId: "service" }),
+    "No military service", undefined, expect.any(Function));
+});
+
 beforeEach(() => {
   fake = fakeChrome();
   vi.stubGlobal("chrome", fake);
   vi.mocked(getResumeAnswers).mockResolvedValue(answers);
+  vi.mocked(routeQuestions).mockReset();
   vi.mocked(getResumeFile).mockResolvedValue(null);
   vi.mocked(saveResumeAnswers).mockResolvedValue({});
   vi.mocked(scanTab).mockResolvedValue(page([field("a", "Email"), field("b", "City")], onSite));
@@ -95,6 +191,11 @@ beforeEach(() => {
   vi.mocked(readTab).mockResolvedValue({ values: new Map(), moved: false });
   vi.mocked(removeFileOnPage).mockResolvedValue(false);
   vi.mocked(fileShownOnPage).mockResolvedValue(false);
+  vi.mocked(listChoices).mockResolvedValue(null);
+  vi.mocked(probeChoices).mockImplementation(async (...args) => {
+    const labels = await listChoices(...args);
+    return labels ? { status: "open", options: labels.map((label, i) => ({ id: String(i), label })) } : { status: "empty" };
+  });
   // The page's own script holds the panel's memory of it, as a message to the page carries it.
   const pageMemory = new Map<string, unknown>();
   vi.mocked(keepPageMemory).mockImplementation(async (tabId, key, memory) => { pageMemory.set(`${tabId}|${key}`, JSON.parse(JSON.stringify(memory))); });
@@ -109,6 +210,50 @@ afterEach(async () => {
 describe("the AI step of an Autofill run (plan v4)", () => {
   const employer = { question: "Current company", answer: "Globex", kind: "EDITED", key: "current-company", built: null };
 
+  it("uses one contextual batch: a checked suggestion fills on its own, a draft waits for the BDE (2026-12-10)", async () => {
+    vi.mocked(getResumeAnswers).mockImplementation(async (_firm, _candidate, _resume, onSkills) => {
+      onSkills?.([], { routing: true, drafts: true, contextual: true, context_revision: "fixture-1" });
+      return [...answers, employer];
+    });
+    vi.mocked(scanTab).mockImplementation(async () => page([
+      field("project", "Describe a recent engineering project", "textarea"),
+      field("office", "Which office would you join?", "combobox", vi.mocked(fillChoice).mock.calls.length ? "Austin" : ""),
+      field("existing", "Which working hours are suitable?", "text", "Already selected"),
+      field("edited", "What kind of projects interest you?"),
+    ], onSite));
+    vi.mocked(fillChoice).mockResolvedValueOnce({ status: "filled", current: "Austin" });
+    vi.mocked(readTab).mockResolvedValue({ values: new Map([
+      ["0:project", ""], ["0:office", ""], ["0:existing", "Already selected"], ["0:edited", "Typed after scanning"],
+    ]), moved: false });
+    vi.mocked(listChoices).mockResolvedValue(["Boston", "Austin"]);
+    vi.mocked(routeQuestions).mockResolvedValue({ mode: "on", matches: [], results: [
+      { index: 0, status: "matched", reason: "contextual_review", retryable: false, resolution: "draft", answer: "I built a parser.", evidence_ids: ["e1"] },
+      { index: 1, status: "matched", reason: "contextual_review", retryable: false, resolution: "suggestion", answer: "Austin", evidence_ids: ["e2"] },
+    ] });
+    await mount();
+    await run(() => hook.autofill("explicit-autofill"));
+    expect(routeQuestions).toHaveBeenCalledExactlyOnceWith("firm-1", "cand-1", "res-1", [
+      expect.objectContaining({ label: "Describe a recent engineering project" }),
+      expect.objectContaining({ label: "Which office would you join?", options: ["Boston", "Austin"] }),
+    ], 3, expect.any(AbortSignal), "app-1");
+    expect(fillChoice).toHaveBeenCalledOnce();
+    expect(fillChoice).toHaveBeenCalledWith(7, 0, expect.objectContaining({ fieldId: "office" }), "Austin", undefined, expect.any(Function));
+    expect(hook.rows?.flatMap(row => row.contextualAnswer ? [row.contextualAnswer.answer] : [])).toEqual(["I built a parser."]);
+    expect(fillField).not.toHaveBeenCalled();
+
+    await act(async () => { hook.editContextualDraft(hook.rows![0]!, "I built and tested a parser."); });
+    await act(async () => { root.unmount(); });
+    await mount();
+    expect(hook.rows?.flatMap(row => row.contextualAnswer ? [row.contextualAnswer.answer] : [])).toEqual(["I built and tested a parser."]);
+    expect(routeQuestions).toHaveBeenCalledOnce();
+    // Discard leaves the field to the BDE, and the question isn't asked again.
+    await act(async () => { hook.discardContextualAnswer(hook.rows!.find(row => row.contextualAnswer)!); });
+    expect(hook.rows?.some(row => row.contextualAnswer)).toBe(false);
+    await run(() => hook.autofill("explicit-autofill"));
+    expect(routeQuestions).toHaveBeenCalledOnce();
+    expect(fillField).not.toHaveBeenCalled();
+  });
+
   it("fills the saved answer the AI matches to a question the rules left empty", async () => {
     vi.mocked(getResumeAnswers).mockImplementation(async (_firm, _candidate, _resume, onSkills) => {
       onSkills?.([], { routing: true, drafts: false });
@@ -117,10 +262,402 @@ describe("the AI step of an Autofill run (plan v4)", () => {
     vi.mocked(routeQuestions).mockResolvedValue({ mode: "on", matches: [{ index: 0, key: "current-company" }] });
     vi.mocked(scanTab).mockResolvedValue(page([field("w", "Where do you work these days?")], onSite));
     await mount();
+    expect(hook.fillCount).toBe(0);
+    expect(hook.hasRouteWork).toBe(true);
     await run(() => hook.autofill());
+    expect(routeQuestions).not.toHaveBeenCalled();
+    await run(() => hook.autofill("explicit-autofill"));
     expect(routeQuestions).toHaveBeenCalledOnce();
+    expect(hook.hasRouteWork).toBe(false);
     expect(vi.mocked(routeQuestions).mock.calls[0]![3]).toEqual([{ label: "Where do you work these days?", kind: "text", options: [], section: "general" }]);
     expect(fillField).toHaveBeenCalledWith(7, 0, expect.objectContaining({ fieldId: "w", write: expect.objectContaining({ value: "Globex" }) }));
+  });
+
+  it.each(["hold", "deadline"] as const)("discards an AI response after a %s, and doesn't ask the question again (2026-12-10)", async (stop) => {
+    vi.mocked(getResumeAnswers).mockImplementation(async (_firm, _candidate, _resume, onSkills) => {
+      onSkills?.([], { routing: true, drafts: false });
+      return [...answers, employer];
+    });
+    vi.mocked(scanTab).mockResolvedValue(page([field("w", "Where do you work these days?")], onSite));
+    type Response = Awaited<ReturnType<typeof routeQuestions>>;
+    let respond!: (response: Response) => void;
+    vi.mocked(routeQuestions).mockReturnValueOnce(new Promise(resolve => { respond = resolve; }));
+    await mount();
+    vi.useFakeTimers();
+    try {
+      let running!: Promise<void>;
+      await act(async () => { running = hook.autofill("explicit-autofill"); });
+      expect(routeQuestions).toHaveBeenCalledOnce();
+      if (stop === "hold") {
+        await act(async () => { root.render(<Harness value={connection} isHeld />); });
+        await act(async () => { root.render(<Harness value={connection} />); });
+      } else {
+        await act(async () => { await vi.advanceTimersByTimeAsync(ROUTING_BUDGET_MS); });
+      }
+      await act(async () => {
+        respond({ mode: "on", matches: [{ index: 0, key: "current-company" }] });
+        await vi.advanceTimersByTimeAsync(2000);
+        await running;
+      });
+      expect(fillField).not.toHaveBeenCalled();
+      expect(hook.hasRouteWork).toBe(false);
+      expect(vi.mocked(routeQuestions).mock.calls[0]).toEqual(expect.arrayContaining([expect.objectContaining({ aborted: true })]));
+    } finally {
+      vi.useRealTimers();
+    }
+    await run(() => hook.autofill("explicit-autofill"));
+    expect(routeQuestions).toHaveBeenCalledOnce();
+  });
+
+  it("waits for the deterministic write and skips AI when the form fills the outstanding field", async () => {
+    vi.mocked(getResumeAnswers).mockImplementation(async (_firm, _candidate, _resume, onSkills) => {
+      onSkills?.([], { routing: true, drafts: false });
+      return [...answers, employer];
+    });
+    const pending = { ...field("w", "Where do you work these days?"), stableId: "employer" };
+    const email = field("a", "Email");
+    vi.mocked(scanTab).mockResolvedValue(page([email, pending], onSite));
+    let finishWrite!: () => void;
+    vi.mocked(fillField).mockImplementationOnce(() => new Promise(resolve => {
+      finishWrite = () => resolve({ status: "filled", current: "priya@example.test" });
+    }));
+    vi.mocked(routeQuestions).mockResolvedValueOnce({ mode: "on", matches: [{ index: 0, key: "current-company" }] });
+    await mount();
+    let running!: Promise<void>;
+    await act(async () => { running = hook.autofill("explicit-autofill"); });
+    const calledDuringWrite = vi.mocked(routeQuestions).mock.calls.length;
+    expect(fillField).toHaveBeenCalledOnce();
+    vi.mocked(scanTab).mockResolvedValue(page([{ ...email, current: "priya@example.test" }, { ...pending, current: "Already filled" }], onSite));
+    await act(async () => {
+      finishWrite();
+      await running;
+    });
+    expect(calledDuringWrite).toBe(0);
+    expect(routeQuestions).not.toHaveBeenCalled();
+    expect(fillField).toHaveBeenCalledOnce();
+  });
+
+  it("does not open another dropdown or send a request after Stop during an option probe", async () => {
+    vi.mocked(getResumeAnswers).mockImplementation(async (_firm, _candidate, _resume, onSkills) => {
+      onSkills?.([], { routing: true, drafts: false });
+      return [...answers, employer];
+    });
+    vi.mocked(scanTab).mockResolvedValue(page([
+      field("a", "What is your employment group these days?", "combobox"),
+      field("b", "Which training group did you attend?", "combobox"),
+    ], onSite));
+    let finishProbe!: (options: string[]) => void;
+    vi.mocked(listChoices).mockReturnValueOnce(new Promise(resolve => { finishProbe = resolve; }));
+    await mount();
+    let running!: Promise<void>;
+    await act(async () => { running = hook.autofill("explicit-autofill"); });
+    expect(listChoices).toHaveBeenCalledOnce();
+    await act(async () => {
+      hook.stopMatching?.();
+      finishProbe(["First", "Second"]);
+      await running;
+    });
+    expect(listChoices).toHaveBeenCalledOnce();
+    expect(routeQuestions).not.toHaveBeenCalled();
+    expect(hook.hasRouteWork).toBe(true);
+  });
+
+  it("asks a question that timed out once: no cooldown, and another press doesn't ask it again (2026-12-10)", async () => {
+    vi.mocked(getResumeAnswers).mockImplementation(async (_firm, _candidate, _resume, onSkills) => {
+      onSkills?.([], { routing: true, drafts: false });
+      return [...answers, employer];
+    });
+    const unanswered = ["Where do you work these days?", "Which group do you work with?"];
+    vi.mocked(scanTab).mockResolvedValue(page(unanswered.map((q, i) => field(String(i), q)), onSite));
+    vi.mocked(routeQuestions).mockResolvedValueOnce({ mode: "on", matches: [], results: [
+      { index: 0, status: "failed", reason: "provider_timeout", retryable: true, retry_after_seconds: 1 },
+      { index: 1, status: "no_match", reason: "no_match", retryable: false },
+    ] });
+    await mount();
+    await run(() => hook.autofill("explicit-autofill"));
+    expect(hook.routeNotice).toBe("AI matching timed out.");
+    expect(hook.hasRouteWork).toBe(false);
+    await run(() => hook.autofill("explicit-autofill"));
+    expect(routeQuestions).toHaveBeenCalledOnce();
+    expect(hook.hasRouteWork).toBe(false);
+  });
+
+  it("opens a dropdown that hides its options and asks the AI with them (2026-12-08)", async () => {
+    vi.mocked(getResumeAnswers).mockImplementation(async (_firm, _candidate, _resume, onSkills) => {
+      onSkills?.([], { routing: true, drafts: false });
+      return [...answers, employer];
+    });
+    const office = "Which office would you join?";
+    vi.mocked(scanTab).mockResolvedValue(page([field("d", office, "combobox"), field("w", "Where do you work these days?")], onSite));
+    vi.mocked(listChoices).mockResolvedValue(["Boston", "Austin"]);
+    vi.mocked(routeQuestions).mockResolvedValue({ mode: "on", matches: [] });
+    await mount();
+    await run(() => hook.autofill("explicit-autofill"));
+    expect(listChoices).toHaveBeenCalledOnce();
+    expect(listChoices).toHaveBeenCalledWith(7, 0, expect.objectContaining({ fieldId: "d", search: "" }));
+    expect(vi.mocked(routeQuestions).mock.calls[0]![3]).toEqual([
+      { label: office, kind: "combobox", options: ["Boston", "Austin"], section: "general" },
+      { label: "Where do you work these days?", kind: "text", options: [], section: "general" },
+    ]);
+  });
+
+  it("reads every dropdown that hides its options before it fills anything, saying so (2026-12-10)", async () => {
+    vi.mocked(scanTab).mockResolvedValue(page([field("a", "Email"), field("office", "Which office would you join?", "combobox")], onSite));
+    let finishProbe!: (options: string[]) => void;
+    vi.mocked(listChoices).mockReturnValueOnce(new Promise(resolve => { finishProbe = resolve; }));
+    await mount();
+    let running!: Promise<void>;
+    await act(async () => { running = hook.autofill("explicit-autofill"); });
+    expect(hook.step).toBe("Scanning fields…");
+    expect(fillField).not.toHaveBeenCalled();
+    await act(async () => {
+      finishProbe(["Boston", "Austin"]);
+      await running;
+    });
+    expect(vi.mocked(fillField).mock.calls.map(call => call[2].fieldId)).toEqual(["a"]);
+    expect(vi.mocked(listChoices).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(fillField).mock.invocationCallOrder[0]!);
+    expect(hook.step).toBeNull();
+  });
+
+  it("reads each dropdown the rules leave open once, before any fill, and never opens one again (2026-12-10)", async () => {
+    vi.mocked(getResumeAnswers).mockResolvedValue([...answers, custom("Which team would you join?", "Platform")]);
+    const picked = () => vi.mocked(fillChoice).mock.calls.length > 0;
+    vi.mocked(scanTab).mockImplementation(async () => page([
+      field("team", "Which team would you join?", "combobox", picked() ? "Platform" : ""),
+      field("squad", "Which squad within that team?", "combobox"),
+      field("a", "Email", "text", picked() ? "priya@example.test" : ""),
+      field("office", "Which office would you join?", "combobox"),
+    ], onSite));
+    vi.mocked(fillChoice).mockResolvedValue({ status: "filled", current: "Platform" });
+    vi.mocked(listChoices).mockImplementation(async (_tab, _frame, request) =>
+      request.fieldId === "squad" ? (picked() ? ["Payments", "Search"] : []) : ["Boston", "Austin"]);
+    await mount();
+    await run(() => hook.autofill("explicit-autofill"));
+    const reads = (id: string) => vi.mocked(listChoices).mock.calls.filter(call => call[2].fieldId === id).length;
+    expect([reads("team"), reads("squad"), reads("office")]).toEqual([0, 1, 1]);
+    const lastRead = Math.max(...vi.mocked(listChoices).mock.invocationCallOrder);
+    expect(lastRead).toBeLessThan(vi.mocked(fillChoice).mock.invocationCallOrder[0]!);
+  });
+
+  it("fills from a fresh look at the form after reading its dropdowns, so a dropdown drawn again doesn't stop the run (2026-12-10)", async () => {
+    // Opening and closing a dropdown can draw the form again: a write against the look taken before that is stale.
+    let look = 0;
+    let lookAtRead = 0;
+    vi.mocked(scanTab).mockImplementation(async () => {
+      look += 1;
+      return { ...page([field("a", "Email"), field("office", "Which office would you join?", "combobox")], onSite), scanIds: new Map([[0, look]]) };
+    });
+    vi.mocked(listChoices).mockImplementation(async (_tab, _frame, request) => {
+      lookAtRead = request.scanId;
+      return ["Boston", "Austin"];
+    });
+    vi.mocked(fillField).mockImplementation(async (_tab, _frame, request) =>
+      request.scanId > lookAtRead ? { status: "filled", current: "priya@example.test" } : { status: "stale", current: "" });
+    await mount();
+    await run(() => hook.autofill("explicit-autofill"));
+    expect(listChoices).toHaveBeenCalledOnce();
+    expect(vi.mocked(fillField).mock.calls.map(call => call[2].fieldId)).toEqual(["a"]);
+    expect(hook.outcome?.stopped).toBeFalsy();
+  });
+
+  it("looks again after a pass whose look missed, rather than stopping as if the form changed (2026-12-10)", async () => {
+    let missNext = false;
+    let looks = 0;
+    vi.mocked(fillField).mockImplementation(async () => { missNext = true; return { status: "filled", current: "" }; });
+    vi.mocked(scanTab).mockImplementation(async () => {
+      looks += 1;
+      if (missNext) {
+        missNext = false;
+        throw new Error("frame redrawn");
+      }
+      return { ...page([field("a", "Email"), field("b", "City")], onSite), scanIds: new Map([[0, looks]]) };
+    });
+    await mount();
+    await run(() => hook.autofill());
+    expect(vi.mocked(fillField).mock.calls.map(call => call[2].fieldId)).toEqual(["a", "b"]);
+    expect(hook.outcome?.stopped).toBe(false);
+  });
+
+  it("goes back over no field after the AI's answers: each is written once, the AI asked once (2026-12-10)", async () => {
+    vi.mocked(getResumeAnswers).mockImplementation(async (_firm, _candidate, _resume, onSkills) => {
+      onSkills?.([], { routing: true, drafts: true, contextual: true, context_revision: "fixture-1" });
+      return [...answers, employer];
+    });
+    vi.mocked(scanTab).mockResolvedValue(page([field("a", "Email"), field("office", "Which office would you join?", "combobox")], onSite));
+    vi.mocked(readTab).mockResolvedValue({ values: new Map([["0:a", ""], ["0:office", ""]]), moved: false });
+    vi.mocked(routeQuestions).mockResolvedValue({ mode: "on", matches: [], results: [
+      { index: 0, status: "matched", reason: "contextual_review", retryable: false, resolution: "suggestion", answer: "Austin", evidence_ids: ["e2"] },
+    ] });
+    vi.mocked(fillChoice).mockResolvedValue({ status: "filled", current: "Austin" });
+    // The office's answer empties Email: the page says so once the AI's answer is on.
+    let isReset = false;
+    vi.mocked(rejectedFields).mockImplementation(async (_tab, _frame, _scan, ids) => {
+      if (isReset || !ids.includes("a") || vi.mocked(fillChoice).mock.calls.length === 0) return [];
+      isReset = true;
+      return ["a"];
+    });
+    await mount();
+    const attempts = vi.mocked(fillField).mock.calls.length;
+    await run(() => hook.autofill("explicit-autofill"));
+    expect(vi.mocked(fillField).mock.calls.slice(attempts).map(call => call[2].fieldId)).toEqual(["a"]);
+    expect(vi.mocked(fillChoice).mock.calls.map(call => call[2].fieldId)).toEqual(["office"]);
+    expect(routeQuestions).toHaveBeenCalledOnce();
+  });
+
+  it.each([true, false])("writes an AI suggestion with no look first; one the page drew again meanwhile is written again at once (takes it: %s) (2026-12-10)", async (takesIt) => {
+    vi.mocked(getResumeAnswers).mockImplementation(async (_firm, _candidate, _resume, onSkills) => {
+      onSkills?.([], { routing: true, drafts: true, contextual: true, context_revision: "fixture-1" });
+      return [...answers, employer];
+    });
+    let look = 0;
+    let lookAtCall = 0;
+    vi.mocked(scanTab).mockImplementation(async () => {
+      look += 1;
+      return { ...page([field("office", "Which office would you join?", "combobox")], onSite), scanIds: new Map([[0, look]]) };
+    });
+    vi.mocked(readTab).mockResolvedValue({ values: new Map([["0:office", ""]]), moved: false });
+    vi.mocked(listChoices).mockResolvedValue(["Boston", "Austin"]);
+    vi.mocked(routeQuestions).mockImplementation(async () => {
+      lookAtCall = look;
+      return { mode: "on", matches: [], results: [
+        { index: 0, status: "matched", reason: "contextual_review", retryable: false, resolution: "suggestion", answer: "Austin", evidence_ids: ["e2"] },
+      ] };
+    });
+    // The page drew the dropdown again while the AI answered: the write against the look from before comes back stale.
+    vi.mocked(fillChoice).mockImplementation(async (_tab, _frame, request) =>
+      takesIt && request.scanId > lookAtCall ? { status: "filled", current: "Austin" } : { status: "stale", current: "" });
+    await mount();
+    await run(() => hook.autofill("explicit-autofill"));
+    const scans = vi.mocked(fillChoice).mock.calls.map(call => call[2].scanId);
+    expect(scans).toEqual([lookAtCall, expect.any(Number)]);
+    expect(scans[1]).toBeGreaterThan(lookAtCall);
+    expect(routeQuestions).toHaveBeenCalledOnce();
+    expect(hook.outcome).toMatchObject({ stopped: false });
+    const office = hook.rows!.find(({ field }) => field.id === "office");
+    // Taken: filled. Refused twice: the suggestion stays for Use suggestion, and Autofill doesn't come back for it.
+    if (takesIt) expect(hook.outcome).toEqual({ filled: 1, handedBack: 0, stopped: false });
+    else expect(office).toMatchObject({ status: "manual", contextualAnswer: { resolution: "suggestion", answer: "Austin" } });
+    expect([hook.fillCount, hook.hasRouteWork]).toEqual([0, false]);
+  });
+
+  it("still fills what the rules answer after a stop while it reads the dropdowns, and asks no AI (2026-12-10)", async () => {
+    vi.mocked(getResumeAnswers).mockImplementation(async (_firm, _candidate, _resume, onSkills) => {
+      onSkills?.([], { routing: true, drafts: false });
+      return [...answers, employer];
+    });
+    vi.mocked(scanTab).mockResolvedValue(page([
+      field("a", "Email"),
+      field("office", "Which office would you join?", "combobox"),
+      field("group", "Which training group did you attend?", "combobox"),
+    ], onSite));
+    let finishProbe!: (options: string[]) => void;
+    vi.mocked(listChoices).mockReturnValueOnce(new Promise(resolve => { finishProbe = resolve; }));
+    await mount();
+    let running!: Promise<void>;
+    await act(async () => { running = hook.autofill("explicit-autofill"); });
+    await act(async () => {
+      hook.stopMatching?.();
+      finishProbe(["Boston", "Austin"]);
+      await running;
+    });
+    expect(listChoices).toHaveBeenCalledOnce();
+    expect(vi.mocked(fillField).mock.calls.map(call => call[2].fieldId)).toEqual(["a"]);
+    expect(routeQuestions).not.toHaveBeenCalled();
+  });
+
+  it("asks without options when the opened dropdown shows too many or none", async () => {
+    vi.mocked(getResumeAnswers).mockImplementation(async (_firm, _candidate, _resume, onSkills) => {
+      onSkills?.([], { routing: true, drafts: false });
+      return [...answers, employer];
+    });
+    vi.mocked(scanTab).mockResolvedValue(page([field("c", "Which office would you join?", "combobox")], onSite));
+    vi.mocked(listChoices).mockResolvedValue(Array.from({ length: 31 }, (_, i) => `Office ${i + 1}`));
+    vi.mocked(routeQuestions).mockResolvedValue({ mode: "on", matches: [] });
+    await mount();
+    await run(() => hook.autofill("explicit-autofill"));
+    expect(vi.mocked(routeQuestions).mock.calls[0]![3][0]!.options).toEqual([]);
+  });
+
+  it("uses the probed Yes and No options to resolve a comparison locally", async () => {
+    vi.mocked(getResumeAnswers).mockImplementation(async (_firm, _candidate, _resume, onSkills) => {
+      onSkills?.([], { routing: true, routing_version: 2, drafts: false });
+      return [...answers, { question: "Years of experience", answer: 7, kind: "EDITED", key: "years-experience", built: null }];
+    });
+    const label = "Have you accumulated at least five years of professional work?";
+    vi.mocked(scanTab).mockResolvedValue(page([field("y", label, "combobox")], onSite));
+    vi.mocked(listChoices).mockResolvedValueOnce(["Yes", "No"]);
+    vi.mocked(routeQuestions).mockResolvedValueOnce({ mode: "on", matches: [
+      { index: 0, key: "years-experience", operation: "gte", threshold: 5, unit: "years" },
+    ] });
+    vi.mocked(fillChoice).mockResolvedValueOnce({ status: "filled", current: "Yes" });
+    await mount();
+    await run(() => hook.autofill("explicit-autofill"));
+    expect(vi.mocked(routeQuestions).mock.calls[0]![3][0]!.options).toEqual(["Yes", "No"]);
+    expect(fillChoice).toHaveBeenCalledWith(7, 0, expect.objectContaining({ fieldId: "y" }), "Yes", undefined, expect.any(Function));
+  });
+
+  it("does not send existing suggestions from search controls and probes unclassified controls without typing", async () => {
+    vi.mocked(getResumeAnswers).mockImplementation(async (_firm, _candidate, _resume, onSkills) => {
+      onSkills?.([], { routing: true, drafts: false });
+      return [...answers, employer];
+    });
+    const search = field("c", "Which campus did you attend?", "combobox");
+    const unknown = field("u", "Which office would you join?", "combobox");
+    vi.mocked(scanTab).mockResolvedValue(page([
+      { ...search, choiceMode: "search", options: [{ id: "1", label: "Private suggestion" }],
+        clues: { ...search.clues, sectionHeading: "Education", nearbyText: "Candidate-specific private text" } },
+      { ...unknown, choiceMode: undefined },
+    ], onSite));
+    vi.mocked(routeQuestions).mockResolvedValueOnce({ mode: "on", matches: [] });
+    await mount();
+    await run(() => hook.autofill("explicit-autofill"));
+    expect(listChoices).toHaveBeenCalledExactlyOnceWith(7, 0, expect.objectContaining({ fieldId: "u", search: "" }));
+    expect(vi.mocked(routeQuestions).mock.calls[0]![3]).toEqual([
+      { label: search.label, kind: "combobox", section: "education", options: [] },
+      { label: unknown.label, kind: "combobox", section: "general", options: [] },
+    ]);
+  });
+
+  it("doesn't offer the questions it asked again after another tab or the panel closing (2026-12-08)", async () => {
+    vi.mocked(getResumeAnswers).mockImplementation(async (_firm, _candidate, _resume, onSkills) => {
+      onSkills?.([], { routing: true, drafts: false });
+      return [...answers, employer];
+    });
+    vi.mocked(scanTab).mockResolvedValue({ ...page([field("w", "Where do you work these days?")], onSite), loadId: "load-1" });
+    vi.mocked(routeQuestions).mockResolvedValue({ mode: "on", matches: [],
+      results: [{ index: 0, status: "no_match", reason: "no_match", retryable: false }] });
+    await mount();
+    await run(() => hook.autofill("explicit-autofill"));
+    expect(hook.hasRouteWork).toBe(false);
+    // Another tab picked, then this one again: the review mounts afresh on the same page.
+    await act(async () => { root.unmount(); });
+    await mount();
+    expect(hook.hasRouteWork).toBe(false);
+    // The panel closed and opened again: the page's own script kept it.
+    await act(async () => { root.unmount(); });
+    forgetOpenTabs();
+    await mount();
+    expect(hook.hasRouteWork).toBe(false);
+    expect(routeQuestions).toHaveBeenCalledOnce();
+  });
+
+  it("makes one AI call per press: 25 questions at most in the older matching, the rest on the next press, none twice (2026-12-10)", async () => {
+    vi.mocked(getResumeAnswers).mockImplementation(async (_firm, _candidate, _resume, onSkills) => {
+      onSkills?.([], { routing: true, drafts: false });
+      return [...answers, employer];
+    });
+    const asked = Array.from({ length: 60 }, (_, i) => `Zebra crossing number ${i + 1}`);
+    vi.mocked(scanTab).mockResolvedValue(page(asked.map((q, i) => field(`z${i}`, q)), onSite));
+    vi.mocked(routeQuestions).mockImplementation(async (_firm, _candidate, _resume, fields) => ({ mode: "on", matches: [],
+      results: fields.map((_, index) => ({ index, status: "no_match" as const, reason: "no_match", retryable: false })) }));
+    await mount();
+    await run(() => hook.autofill("explicit-autofill"));
+    expect(vi.mocked(routeQuestions).mock.calls.map(call => call[3].length)).toEqual([25]);
+    expect(hook.routeNotice).toBe("");
+    await run(() => hook.autofill("explicit-autofill"));
+    const calls = vi.mocked(routeQuestions).mock.calls;
+    expect(calls.map(call => call[3].length)).toEqual([25, 25]);
+    expect(calls[1]![3][0]!.label).toBe(asked[25]);
   });
 
   it("asks nothing while the backend's switch is off", async () => {
@@ -130,6 +667,30 @@ describe("the AI step of an Autofill run (plan v4)", () => {
     await run(() => hook.autofill());
     expect(routeQuestions).not.toHaveBeenCalled();
     expect(fillField).not.toHaveBeenCalled();
+  });
+});
+
+describe("retained values after switching applications", () => {
+  const switched = { ...connection, generation: "b", previous: {
+    applicationId: "app-old", candidateId: "cand-old", generation: "a", userId: connection.userId,
+  } };
+  const loadId = "same-form-load";
+
+  it("leaves unowned values and voluntary self-ID for the BDE to review", async () => {
+    const fields = [
+      { ...field("recruiter", "Recruiter reference", "text", "Keep me"), stableId: "recruiter" },
+      { ...field("veteran", "Veteran status", "select", "Not a veteran"), stableId: "veteran",
+        options: [{ id: "o1", label: "Not a veteran" }, { id: "o2", label: "I am a veteran" }] },
+    ];
+    vi.mocked(scanTab).mockResolvedValue({ ...page(fields, onSite), loadId });
+    await mount(switched);
+    expect(hook.rows?.map(({ status, needsOwnershipCheck }) => [status, needsOwnershipCheck]))
+      .toEqual([["kept", true], ["kept", true]]);
+    await run(() => hook.autofill("explicit-autofill"));
+    expect(fillField).not.toHaveBeenCalled();
+    let complete = true;
+    await run(async () => { ({ complete } = await hook.finalForm()); });
+    expect(complete).toBe(false);
   });
 });
 
@@ -509,7 +1070,8 @@ describe("autofill", () => {
     await mount();
     await run(() => hook.autofill());
     expect(fillField).toHaveBeenCalledTimes(2);
-    expect(fillField).toHaveBeenCalledWith(7, 0, { scanId: 1, fieldId: "a", current: "", write: { type: "text", value: "priya@example.test" }, runId: expect.any(String) });
+    expect(fillField).toHaveBeenCalledWith(7, 0, { scanId: 1, fieldId: "a", current: "", write: { type: "text", value: "priya@example.test" },
+      runId: expect.any(String), attempt: { run: expect.any(String), field: expect.any(String), step: 0 } });
     expect(hook.outcome).toEqual({ filled: 2, handedBack: 0, stopped: false });
     expect(hook.filling).toBe(false);
   });
@@ -526,7 +1088,8 @@ describe("autofill", () => {
     vi.mocked(scanTab).mockResolvedValue(page([field("a", "Location (City)", "combobox")]));
     await mount();
     await run(() => hook.autofill());
-    expect(fillChoice).toHaveBeenCalledWith(7, 0, { scanId: 1, fieldId: "a", current: "", search: "Phoenix", location: true }, answer, undefined, expect.any(Function));
+    expect(fillChoice).toHaveBeenCalledWith(7, 0, { scanId: 1, fieldId: "a", current: "", search: "Phoenix", location: true,
+      attempt: { run: expect.any(String), field: expect.any(String), step: 0 } }, answer, undefined, expect.any(Function));
     expect(fillField).not.toHaveBeenCalled();
   });
 
@@ -554,19 +1117,94 @@ describe("autofill", () => {
     expect(hook.rows![0]).toMatchObject({ status: "manual", reason });
   });
 
-  it("stops at once if the form changes underneath it", async () => {
-    vi.mocked(fillField).mockResolvedValueOnce({ status: "stale", current: "" });
+  it("puts several picked answers on a mark-all-that-apply dropdown in one go (2026-12-10)", async () => {
+    vi.mocked(scanTab).mockResolvedValue(page([field("g", "How would you describe your gender identity? (mark all that apply)", "combobox")]));
+    vi.mocked(fillChoice).mockResolvedValue({ status: "filled", current: "Non-binary, Woman" });
     await mount();
-    await run(() => hook.autofill());
-    expect(fillField).toHaveBeenCalledTimes(1);
-    expect(hook.outcome).toMatchObject({ filled: 0, stopped: true });
+    const question = hook.rows!.find(({ field: { id } }) => id === "g")!;
+    expect(hook.keepsSeveral(question)).toBe(true);
+    await run(() => hook.chooseSeveral(question, ["Non-binary", "Woman"]));
+    const [, , request, answer] = vi.mocked(fillChoice).mock.calls.at(-1)!;
+    expect(request).toMatchObject({ fieldId: "g", items: ["Non-binary", "Woman"] });
+    expect(answer).toBe("Non-binary, Woman");
   });
 
-  it("treats a lost page mid-run as a stop, not a crash", async () => {
-    vi.mocked(fillField).mockRejectedValueOnce(new Error("Frame removed"));
+  it("doesn't bring Autofill back for a dropdown it couldn't fill, which it tried once (2026-12-10)", async () => {
+    vi.mocked(scanTab).mockResolvedValue(page([field("a", "Do you need sponsorship?", "combobox")]));
+    vi.mocked(fillChoice).mockResolvedValue({ status: "no-match", current: "" });
     await mount();
+    await run(() => hook.autofill("explicit-autofill"));
+    expect(vi.mocked(fillChoice).mock.calls.filter(call => call[2].fieldId === "a")).toHaveLength(1);
+    expect(hook.rows![0]).toMatchObject({ status: "manual" });
+    expect([hook.fillCount, hook.hasOptionWork, hook.hasRouteWork]).toEqual([0, false, false]);
+  });
+
+  it("writes a field the page drew again under its write once more, at once, then fills the rest (2026-12-10)", async () => {
+    vi.mocked(fillField).mockResolvedValueOnce({ status: "stale", current: "" });
+    await mount();
+    const attempts = vi.mocked(fillField).mock.calls.length;
     await run(() => hook.autofill());
-    expect(hook.outcome?.stopped).toBe(true);
+    expect(vi.mocked(fillField).mock.calls.slice(attempts).map(call => call[2].fieldId)).toEqual(["a", "a", "b"]);
+    expect(hook.outcome).toEqual({ filled: 2, handedBack: 0, stopped: false });
+  });
+
+  it("leaves a field the page won't take on either write for review, fills the rest and doesn't stop (2026-12-10)", async () => {
+    vi.mocked(fillField).mockImplementation(async (_tab, _frame, request) =>
+      request.fieldId === "a" ? { status: "changed", current: "" } : { status: "filled", current: "Phoenix" });
+    await mount();
+    const attempts = vi.mocked(fillField).mock.calls.length;
+    await run(() => hook.autofill());
+    expect(vi.mocked(fillField).mock.calls.slice(attempts).map(call => call[2].fieldId)).toEqual(["a", "a", "b"]);
+    expect(hook.outcome).toEqual({ filled: 1, handedBack: 1, stopped: false });
+    expect(hook.outcome?.reason).toBeUndefined();
+    expect(hook.rows!.find(({ field }) => field.id === "a")).toMatchObject({ status: "manual" });
+  });
+
+  it("leaves a value someone put in the field during the run, rather than writing over it (2026-12-10)", async () => {
+    vi.mocked(scanTab).mockImplementation(async () => page([
+      field("a", "Email", "text", vi.mocked(fillField).mock.calls.length > 0 ? "typed@example.test" : ""), field("b", "City"),
+    ], onSite));
+    vi.mocked(fillField).mockResolvedValueOnce({ status: "changed", current: "typed@example.test" })
+      .mockResolvedValue({ status: "filled", current: "Phoenix" });
+    await mount();
+    const attempts = vi.mocked(fillField).mock.calls.length;
+    await run(() => hook.autofill());
+    expect(vi.mocked(fillField).mock.calls.slice(attempts).map(call => call[2].fieldId)).toEqual(["a", "b"]);
+    expect(hook.outcome).toEqual({ filled: 1, handedBack: 1, stopped: false });
+  });
+
+  it("picks a list's answer again by its wording when the page put in new options under the write (2026-12-10)", async () => {
+    // Option ids restart with every look: the same options in another order are other ids.
+    vi.mocked(scanTab).mockImplementation(async () => {
+      const options = vi.mocked(fillField).mock.calls.length > 0
+        ? [{ id: "o0", label: "Phoenix" }, { id: "o1", label: "Austin" }] : [{ id: "o0", label: "Austin" }, { id: "o1", label: "Phoenix" }];
+      return page([{ ...field("b", "City", "select"), options }], onSite);
+    });
+    vi.mocked(fillField).mockResolvedValueOnce({ status: "stale", current: "" }).mockResolvedValue({ status: "filled", current: "Phoenix" });
+    await mount();
+    const attempts = vi.mocked(fillField).mock.calls.length;
+    await run(() => hook.autofill());
+    expect(vi.mocked(fillField).mock.calls.slice(attempts).map(call => call[2].write))
+      .toEqual([{ type: "option", optionId: "o1" }, { type: "option", optionId: "o0" }]);
+    expect(hook.outcome).toEqual({ filled: 1, handedBack: 0, stopped: false });
+  });
+
+  it("stops, saying BenchQ lost access, once the page can't be read mid-run, not a crash (2026-12-10)", async () => {
+    vi.mocked(fillField).mockRejectedValue(new Error("Frame removed"));
+    await mount();
+    vi.mocked(scanTab).mockRejectedValue(new Error("No tab with id 7"));
+    await run(() => hook.autofill());
+    expect(hook.outcome).toMatchObject({ stopped: true, reason: "access" });
+  });
+
+  it("hands back a field the page emptied after a later answer, without writing it again (2026-12-10)", async () => {
+    vi.mocked(rejectedFields).mockResolvedValueOnce(["a"]).mockResolvedValue([]);
+    await mount();
+    const attempts = vi.mocked(fillField).mock.calls.length;
+    await run(() => hook.autofill());
+    expect(vi.mocked(fillField).mock.calls.slice(attempts).map(call => call[2].fieldId)).toEqual(["a", "b"]);
+    expect(hook.outcome).toEqual({ filled: 1, handedBack: 1, stopped: false });
+    expect(hook.rows![0]).toMatchObject({ status: "manual", reason: "The page reset this value." });
   });
 
   it("catches a value the page reset once the run settled", async () => {
@@ -666,7 +1304,7 @@ describe("the refill loop", () => {
     expect(statuses()![0]).toEqual(["a", "ready"]);
   });
 
-  it("hands a field the page reset to the BDE", async () => {
+  it("hands a field the page reset to another value to the BDE", async () => {
     vi.mocked(rejectedFields).mockResolvedValue(["a"]);
     await mount();
     vi.mocked(scanTab).mockResolvedValue(page([field("a", "Email", "text", "x"), field("b", "City")]));
@@ -1285,7 +1923,8 @@ describe("the form for Mark applied", () => {
       field("g", "Gender", "text", "Female"), field("r", "Resume", "file", "priya.pdf"), field("n", "Nickname", "text", "Pri"),
     ]));
     await mount();
-    expect((await finalForm()).fields.map(({ label, value }) => [label, value])).toEqual([["Resume", "priya.pdf"], ["Nickname", "Pri"]]);
+    // Gender is counted as a self-ID field with no answer (2026-12-13); its answer is never kept.
+    expect((await finalForm()).fields.map(({ label, value }) => [label, value])).toEqual([["Self-identification", ""], ["Resume", "priya.pdf"], ["Nickname", "Pri"]]);
   });
 
   it("is empty when the form couldn't be read, so Mark applied still works", async () => {
@@ -1417,7 +2056,10 @@ describe("the picked résumé's file (07 Q49–Q52)", () => {
     await advance(500 * 24);
     await act(async () => { await running; });
     // Each fill carries its run's id; what matters here is what was written, in order.
-    const requests = vi.mocked(fillField).mock.calls.map(([, , request]) => ({ ...request, runId: undefined }));
+    const calls = vi.mocked(fillField).mock.calls;
+    const requests = calls.map(([, , { scanId, fieldId, current, write }]) => ({ scanId, fieldId, current, write }));
+    expect(calls[0]?.[2].attempt?.run).toEqual(expect.any(String));
+    expect(calls[1]?.[2].attempt?.run).toBe(calls[0]?.[2].attempt?.run);
     expect(requests).toEqual([
       { scanId: 1, fieldId: "r", current: "", write: { type: "file", name: NAME, ...pdf, id: "benchq:res-1:" } },
       { scanId: 1, fieldId: "a", current: "site@parsed.test", write: { type: "text", value: "priya@example.test" } },
@@ -1527,6 +2169,27 @@ describe("the picked résumé's file (07 Q49–Q52)", () => {
     expect(hook.attachedShown).toBe(true);
     // Never put on again: the upload it went to is gone.
     expect(vi.mocked(fillField).mock.calls.filter(([, , request]) => request.write.type === "file")).toHaveLength(1);
+  });
+
+  it("keeps the Resume/CV row while the form is still uploading BenchQ's file (Greenhouse, 2026-12-11)", async () => {
+    const uploading = { ...upload(), required: true, complete: false, isGone: true, isUploading: true };
+    vi.mocked(getResumeFile).mockResolvedValue(pdf);
+    vi.mocked(scanTab).mockResolvedValue(page([{ ...upload(), required: true, complete: false }], onSite));
+    vi.mocked(fillField).mockImplementation(async () => {
+      vi.mocked(scanTab).mockResolvedValue(page([uploading], onSite));
+      return { status: "failed", current: "", reason: "The form doesn't show this file. Check it's attached, or attach it again." };
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    root = createRoot(document.createElement("div"));
+    await act(async () => { root.render(<Harness value={connection} />); });
+    await advance(1);
+    const running = hook.autofill();
+    await advance(500 * 24);
+    await act(async () => { await running; });
+    await act(async () => { const looking = hook.rescan(); await vi.advanceTimersByTimeAsync(10); await looking; });
+    expect(hook.rows!.find(({ field: { kind } }) => kind === "file")).toMatchObject({ status: "manual", field: { complete: false },
+      reason: "The form hasn't finished uploading this file. Check it, or attach it again." });
+    expect(fillField).toHaveBeenCalledTimes(1);
   });
 
   it("removes the old attachment and uses the restored input for the selected résumé version", async () => {
@@ -1912,21 +2575,19 @@ describe("a field BenchQ couldn't fill (plan v4, PR 1)", () => {
       await second;
     });
     await wait(5);
-    expect(rowA()).toMatchObject({ status: "manual", reason: FAILED, canRetry: true });
+    expect(rowA()).toMatchObject({ status: "manual", reason: FAILED });
     expect(recallPageMemory).toHaveBeenCalledTimes(1);
   });
 
-  it("stays the BDE's on later looks, until Retry makes it fillable again", async () => {
+  it("stays the BDE's on later looks after a failed write", async () => {
     vi.mocked(scanTab).mockResolvedValue(page([field("a", "Email")], onSite));
     vi.mocked(fillField).mockResolvedValue({ status: "failed", current: "" });
     await mount();
     await run(() => hook.autofill());
-    expect(rowA()).toMatchObject({ status: "manual", canRetry: true });
+    expect(rowA()).toMatchObject({ status: "manual" });
     await run(() => hook.rescan());
     expect(rowA().status).toBe("manual");
-    await run(() => hook.retry(rowA()));
-    expect(rowA().status).toBe("ready");
-    expect(hook.fillCount).toBe(1);
+    expect(fillField).toHaveBeenCalledTimes(1);
   });
 
   it("is tried again once its options change", async () => {

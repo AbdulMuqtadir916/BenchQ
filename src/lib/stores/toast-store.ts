@@ -19,11 +19,14 @@ export interface Toast {
   tone: "success" | "danger";
   /** The request id of an unexpected error, shown with a copy button. */
   reference: string | null;
+  /** Shown at the top, under the top bar, for a notice the BDE must not miss (the LinkedIn description save,
+   * 2026-12-14); every other toast stays in the bottom stack. */
+  placement?: "top";
 }
 
 interface ToastState {
   toasts: Toast[];
-  show: (message: string, options?: { tone?: Toast["tone"]; reference?: string | null }) => void;
+  show: (message: string, options?: { tone?: Toast["tone"]; reference?: string | null; placement?: Toast["placement"] }) => void;
   dismiss: (id: number) => void;
   /** Forget all messages when the principal changes: they can contain firm data. */
   clear: () => void;
@@ -49,7 +52,8 @@ export const useToastStore = create<ToastState>((set, get) => ({
   show: (message, options = {}) => {
     const id = next++;
     const reference = options.reference ?? null;
-    set({ toasts: withToast(get().toasts, { id, message, tone: options.tone ?? "success", reference }) });
+    set({ toasts: withToast(get().toasts, { id, message, tone: options.tone ?? "success", reference,
+      ...(options.placement === "top" ? { placement: "top" as const } : {}) }) });
     if (!reference) setTimeout(() => get().dismiss(id), LIFETIME_MS);
   },
   dismiss: (id) => set({ toasts: get().toasts.filter((toast) => toast.id !== id) }),

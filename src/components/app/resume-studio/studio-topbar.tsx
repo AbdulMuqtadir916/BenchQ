@@ -1,12 +1,13 @@
 "use client";
 
-import { CircleDot, CloudCheck, Download, FileCheck2, FileUser, LoaderCircle, Save, X } from "lucide-react";
+import { CircleDot, CloudCheck, FileCheck2, FileUser, LoaderCircle, Save, X } from "lucide-react";
 import type { ResumeDocument } from "@/lib/schemas/resume-document";
 import { Button } from "@/components/ui/button";
 import { Tag } from "@/components/ui/tag";
 import { MatchScore } from "@/components/app/match-score";
 import { useStudio, type StudioTab } from "./studio-store";
 import { StudioTabs } from "./studio-tabs";
+import { ExportMenu } from "./export-menu";
 
 interface StudioTopbarProps {
   doc: ResumeDocument;
@@ -21,6 +22,9 @@ interface StudioTopbarProps {
   isSaving?: boolean;
   onClose: () => void;
   onExport: () => void;
+  /** The saved version as an editable Word file. */
+  onExportWord: () => void;
+  isExportingWord?: boolean;
   tab: StudioTab;
   onTab: (tab: StudioTab) => void;
   /** A saved version has an Autofill tab (07 Q13); a new, unsaved draft doesn't. */
@@ -33,10 +37,10 @@ interface StudioTopbarProps {
  * The studio's bar: the résumé on the left, its tabs in the middle, the actions on the right (docs/04). The two sides
  * share the room the tabs leave, so the tabs sit in the middle; the actions never shrink below their content and the
  * name gives way first, so nothing overlaps. Labels fold into their icons as the window narrows, keeping their names as
- * accessible names. The Autofill tab keeps Save (a draft may be waiting); Tailor and Export act on the page, so they
- * stay with the Builder and the Viewer.
+ * accessible names. Save, Tailor and Export act on the page, so they stay with the Builder and the Viewer: the Autofill
+ * tab's one Save is its footer's Save changes, which ⌘S runs there (v5 §6, decided 2026-12-08).
  */
-export function StudioTopbar({ doc, name, subtitle, canEdit, onSave, isSaving = false, isSaveBlocked = false, onClose, onExport, tab, onTab, hasAutofill, matchScore = null }: StudioTopbarProps) {
+export function StudioTopbar({ doc, name, subtitle, canEdit, onSave, isSaving = false, isSaveBlocked = false, onClose, onExport, onExportWord, isExportingWord = false, tab, onTab, hasAutofill, matchScore = null }: StudioTopbarProps) {
   const Icon = doc.isMaster ? FileUser : FileCheck2;
   const isOnPage = tab !== "autofill";
 
@@ -74,13 +78,8 @@ export function StudioTopbar({ doc, name, subtitle, canEdit, onSave, isSaving = 
       <StudioTabs tab={tab} onTab={onTab} hasAutofill={hasAutofill} />
 
       <div className="flex flex-1 basis-0 items-center justify-end gap-2">
-        {canEdit && onSave ? <SaveControl onSave={onSave} isSaving={isSaving} isSaveBlocked={isSaveBlocked} /> : null}
-        {isOnPage ? (
-          <Button size="sm" onClick={onExport} aria-label="Export PDF" title="Download as PDF" className="shrink-0">
-            <Download size={14} aria-hidden />
-            <span className="hidden lg:inline">Export PDF</span>
-          </Button>
-        ) : null}
+        {canEdit && onSave && isOnPage ? <SaveControl onSave={onSave} isSaving={isSaving} isSaveBlocked={isSaveBlocked} /> : null}
+        {isOnPage ? <ExportMenu onPdf={onExport} onWord={onExportWord} isMakingWord={isExportingWord} /> : null}
       </div>
     </header>
   );

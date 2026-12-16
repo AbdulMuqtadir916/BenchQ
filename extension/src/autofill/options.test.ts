@@ -1,6 +1,15 @@
 import { describe, expect, it } from "vitest";
 import { locationOption, locationSearch, optionFor, pickOneReason, polarity, US_STATES, withStateComma } from "./options";
 
+it("chooses the first equivalent city option while leaving genuinely different places unresolved", () => {
+  const a = { id: "abbreviated", label: "Dallas, TX, USA" };
+  const b = { id: "full", label: "Dallas, Texas, United States" };
+  expect(locationOption("Dallas", [a, b]).id).toBe(a.id);
+  expect(locationOption("Dallas", [b, a]).id).toBe(b.id);
+  expect(locationOption("Dallas", [a, b, { id: "other", label: "Dallas, Oregon, US" }]).id).toBeNull();
+  expect(locationOption("Dallas, Texas", [{ id: "weak", label: "Dallas" }, b, a]).id).toBe(b.id);
+});
+
 it("matches abbreviated regions and uniquely named cities without choosing between distinct cities", () => {
   const places = [{ id: "tx", label: "Dallas, Texas, United States" }, { id: "or", label: "Dallas, OR, USA" }];
   expect(locationOption("Dallas, TX", places).id).toBe("tx");
@@ -142,6 +151,14 @@ describe("optionFor", () => {
 
   it("takes the plain word over a qualified one", () => {
     expect(optionFor("Female", options("Cis-woman", "Woman", "Transgender woman"))).toBe("o1");
+    expect(optionFor("Female", options("Cis-woman", "Transgender woman"))).toBeNull();
+    expect(optionFor("Asian", options("West Asian", "Central Asian", "White"))).toBeNull();
+    expect(optionFor("West Asian", options("Middle Eastern", "East Asian", "Central Asian"))).toBeNull();
+    expect(optionFor("West Asian", options("Middle Eastern", "West Asian", "Central Asian"))).toBe("o1");
+    expect(optionFor("Yes, I have a disability (or previously had a disability)", options("Yes, I have a disability", "No"))).toBeNull();
+    expect(optionFor("I previously had a disability", options("I currently have a disability", "I had a disability in the past only"))).toBe("o1");
+    expect(optionFor("I previously had a disability", options("Yes, I have a disability or previously had a disability", "No"))).toBe("o0");
+    expect(optionFor("I have a disability or previously had a disability", options("I had a disability in the past only", "I currently have a disability"))).toBeNull();
     expect(optionFor("Male", options("Trans man", "Man, male or masculine"))).toBe("o1");
   });
 
@@ -273,4 +290,42 @@ describe("US places", () => {
     // Without the state, two Dallases stay with the BDE.
     expect(optionFor("Dallas", options("Dallas, Texas, United States", "Dallas, Georgia, United States"))).toBeNull();
   });
+});
+
+describe("options worded as sentences (Robinhood's form, 2026-12-11)", () => {
+  const worked = options("I currently work at Acme as a full-time employee or intern",
+    "I have previously worked at Acme in a contractor role", "I have never worked at Acme");
+  const service = options("I am on active duty", "I am part of the national guard or on reserve",
+    "I have never served in the military", "I identify as a protected veteran", "I don't wish to answer");
+  const disability = options("Yes, I have a disability", "No, I don't have a disability", "I don't wish to answer");
+
+  it("reads 'I have never…' as a no", () => {
+    expect(polarity("I have never worked at Acme")).toBe("no");
+    expect(polarity("I've never served")).toBe("no");
+    expect(optionFor("No", worked)).toBe("o2");
+  });
+
+  it("takes never served for no military service, and on active duty for active duty", () => {
+    expect(optionFor("No military service", service)).toBe("o2");
+    expect(optionFor("Active Duty", service)).toBe("o0");
+  });
+
+  it("takes a plain no for a saved no that covers the past too, never the other way", () => {
+    expect(optionFor("No, I do not have a disability, or have a history/record of having a disability", disability)).toBe("o1");
+    expect(optionFor("No, I do not have a disability", options("No, I do not have a disability and have not had one in the past"))).toBeNull();
+  });
+});
+
+it("matches a notice period saved in days to the same length in weeks or months, never a near one (2026-12-11)", () => {
+  const notice = options("Available immediately", "1 week", "2 weeks", "1 month", "2 months", "3 months or more");
+  expect([optionFor("7 days", notice), optionFor("14 days", notice), optionFor("30 days", notice)]).toEqual(["o1", "o2", "o3"]);
+  expect([optionFor("0 days", notice), optionFor("90 days", notice), optionFor("120 days", notice)]).toEqual(["o0", "o5", "o5"]);
+  expect(optionFor("15 days", notice)).toBeNull();
+});
+
+it("takes 'None' for a real no in a list of what's held, never for 'No preference' (2026-12-11)", () => {
+  const clearance = options("None", "Public Trust", "Secret", "Top Secret", "Other");
+  expect([optionFor("No", clearance), optionFor("False", clearance)]).toEqual(["o0", "o0"]);
+  expect([optionFor("Yes", clearance), optionFor("No preference", clearance)]).toEqual([null, null]);
+  expect(optionFor("No", options("Yes", "No", "None"))).toBe("o1");
 });

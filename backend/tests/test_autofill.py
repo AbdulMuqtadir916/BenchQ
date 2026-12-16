@@ -56,6 +56,7 @@ VERSION = {
     "autofill": {},
 }
 CANDIDATE = {
+    "full_name": VERSION["full_name"], "email": VERSION["email"],
     "work_auth": "H1B", "work_auth_expiry": None, "needs_sponsorship": True, "needs_transfer": False,
     "years_experience": 9, "primary_role": "Java Developer", "target_roles": ["Java Developer", "Backend Engineer"],
     "rate_target": 85, "available_from": None, "notice_period_days": 14, "willing_to_relocate": False,
@@ -100,7 +101,6 @@ def test_every_non_id_fact_as_a_typed_answer_and_nothing_of_the_firms_own():
         "Are you a US citizen?": False,                                  # the profile's H1B
         YEARS: 8,                                                       # from the jobs: 2018-01 to 2026-10
         "What is your primary role?": "Java Developer",
-        "What roles are you looking for?": ["Java Developer", "Backend Engineer"],
         "What is your expected rate?": 85,
         "What is your notice period in days?": 14,
         "Are you willing to relocate?": False,
@@ -389,8 +389,8 @@ def test_the_highest_degree_comes_with_its_field_and_gpa_and_each_school_with_it
     assert "What was your GPA?" not in build(CANDIDATE, VERSION, TODAY)
 
 
-SELF_ID = ("gender", "pronouns", "race", "hispanic-latino", "veteran-status", "disability-status", "sexual-orientation",
-           "transgender", "lgbtq")
+SELF_ID = ("gender", "pronouns", "race", "hispanic-latino", "veteran-status", "military-service", "disability-status",
+           "sexual-orientation", "transgender", "lgbtq")
 
 
 PERSONAL = ("preferred-name", "middle-name", "address-line1", "address-line2", "address-postal", "portfolio-url",
@@ -444,6 +444,62 @@ def test_self_identification_is_never_built_and_the_screen_lists_it_to_answer():
     read = {entry["key"]: entry for entry in merged(CANDIDATE, version, TODAY) if entry.get("key")}
     assert (read["gender"]["answer"], read["gender"]["kind"]) == ("Female", "EDITED")
     assert "race" not in read
+
+
+@pytest.mark.no_db
+def test_military_service_is_a_question_of_its_own_and_takes_the_earlier_military_answers():
+    """Decided 2026-12-10: Veteran status (protected veteran) and Military service are two questions. A military status
+    saved as the veteran answer, or the military question a BDE added, is read as the Military service answer."""
+    def read(stored):
+        version = {**VERSION, "autofill": stored}
+        return {entry.get("key") or entry["question"]: entry["answer"]
+                for entry in merged(CANDIDATE, version, TODAY, editor=True) if entry["answer"] is not None}
+    keys = list(QUESTIONS)
+    assert keys.index("military-service") == keys.index("veteran-status") + 1
+    assert read({"edited": {"veteran-status": {"answer": "Inactive Reserve", "over": None}}}) \
+        == {**read({}), "military-service": "Inactive Reserve"}
+    protected = {"veteran-status": {"answer": "I am not a protected veteran", "over": None}}
+    assert read({"edited": protected})["veteran-status"] == "I am not a protected veteran"
+    assert "military-service" not in read({"edited": protected})
+    added = {"question": "What is your military service status?", "also": [], "answer": "Active Reserve"}
+    both = read({"edited": {"veteran-status": {"answer": "Retired", "over": None}}, "custom": [added]})
+    assert (both["military-service"], "veteran-status" in both) == ("Active Reserve", False)
+    assert "What is your military service status?" not in both
+    # Stored as it's read: the next save writes the answer under its own key.
+    entries = entries_of({**VERSION, "autofill": {"custom": [added]}})
+    assert entries == {"edited": {"military-service": {"answer": "Active Reserve", "over": None}}, "custom": []}
+    # Its own answer stays its own, and it never leaves BenchQ for the AI.
+    own = {"military-service": {"answer": "No military service", "over": None},
+           "veteran-status": {"answer": "Veteran", "over": None}}
+    assert read({"edited": own})["military-service"] == "No military service"
+    from backend.candidates.autofill_context import _LOCAL_KEYS
+    assert "military-service" in _LOCAL_KEYS
+
+
+def test_education_answers_come_from_the_records_alone():
+    """Decided 2026-12-10: the five education questions leave the Autofill screen, an earlier change to one no longer
+    applies, and a question of the user's own about a degree neither shows nor answers a form."""
+    stored = {"edited": {"education-degree": {"answer": "Master's", "over": "B.Tech"},
+                         "education-grade": {"answer": "3.9", "over": None}},
+              "custom": [{"question": "Do you have a Bachelor's degree in Computer Science?", "also": [], "answer": "Yes"},
+                         {"question": "Highest level of education", "also": [], "answer": "PhD"},
+                         {"question": "Notice period?", "also": ["GPA"], "answer": "Two weeks"}]}
+    version = {**VERSION, "autofill": stored}
+    editor = merged(CANDIDATE, version, TODAY, editor=True)
+    assert not {entry.get("key") for entry in editor} & set(autofill.EDUCATION_KEYS)
+    read = {entry.get("key") or entry["question"]: entry for entry in merged(CANDIDATE, version, TODAY)}
+    assert (read["education-degree"]["answer"], read["education-degree"]["kind"]) == ("B.Tech", "FIXED")
+    assert "replaced" not in read["education-degree"] and "education-grade" not in read
+    assert set(read) & {"Do you have a Bachelor's degree in Computer Science?", "Highest level of education"} == set()
+    assert "also" not in read["Notice period?"]
+    shown = autofill.shown(CANDIDATE, version, TODAY)
+    assert shown["education-degree"] == "B.Tech" and shown["education-grade"] is None
+    assert ("custom", "highest level of education") not in shown and ("custom", "gpa") not in shown
+    for change in ({"edit": {"graduation-year": 2018}}, {"add": {"Do you hold a Master’s degree in Data Science?": "Yes"}},
+                   {"add": {"What was your major?": "Physics"}}):
+        with pytest.raises(autofill.Refused, match="Education section"):
+            autofill.checked_change(change.get("edit", {}), [], change.get("add", {}), [])
+    assert autofill.checked_change({}, ["education-degree"], {}, [])["reset"] == ["education-degree"]
 
 
 def test_the_current_job_is_the_one_marked_current_else_the_one_that_ended_last():

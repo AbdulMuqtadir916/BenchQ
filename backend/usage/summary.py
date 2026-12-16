@@ -18,7 +18,9 @@ MOST_DAYS = 400                      # 13 months of rows are kept (S7); a longer
 
 # llm_call_log.purpose -> the contract's use case (docs/02 §3.2 AiUsage).
 USE_CASES = {"resume_tailor": "RESUME_TAILOR", "resume_parse": "RESUME_PARSE", "search_titles": "SEARCH_TITLES",
-             "email_classification": "EMAIL_CLASSIFY", "admin_assistant": "ADMIN_ASSISTANT"}
+             "email_classification": "EMAIL_CLASSIFY", "admin_assistant": "ADMIN_ASSISTANT",
+             # Both Autofill calls are one use case (2026-12-10); the purpose column still says which call it was.
+             "autofill_routing": "AUTOFILL", "autofill_draft": "AUTOFILL"}
 PRESET_TEST_PREFIX = "preset_test:"
 
 # The use case as SQL, from the purpose: the same mapping as use_case_of().

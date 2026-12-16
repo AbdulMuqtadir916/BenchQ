@@ -1,9 +1,9 @@
 import { accepts } from "./accepts";
-import type { ChoiceList, ChoiceRequest, FieldTarget, FieldWrite, FillRequest, FillResult, PickRequest, UndoResult, WriteContext } from "../autofill/types";
+import type { ChoiceList, ChoiceRequest, FieldTarget, FieldWrite, FillRequest, FillResult, PickRequest, UndoResult, WriteAttempt, WriteContext } from "../autofill/types";
 import { clearList, closeList, isMultiple, openList, pickOption, searchList } from "./choice";
 import { fireEvents, pause, setText, focusArrives, typesOnlyWithFocus, typeOnAdp } from "./events";
-import { ariaChecked, collapse, isAriaChoice, isOn, isVisible, textOf, uploadBoxes } from "./labels";
-import { availableOption, currentAttachment, readCurrent, type Entry, type Registry } from "./scan";
+import { ariaChecked, collapse, isAriaChoice, isOn, isVisible, optionLabel, textOf, uploadBoxes } from "./labels";
+import { availableOption, currentAttachment, optionText, readCurrent, sameFieldLabel, type Entry, type Registry } from "./scan";
 
 const SETTLE_MS = 80;
 /** How long a site may take to show a file it took (sending it to its server first), looked at this often. */
@@ -13,6 +13,7 @@ const FILE_STEP_MS = 100;
 /** A file BenchQ put on that no input holds and no chip names once the wait is over. */
 const FILE_NOT_SHOWN = "The form doesn't show this file. Check it's attached, or attach it again.";
 const STALE: FillResult = { status: "stale", current: "" };
+const onPageOnly = (current: string): FillResult => ({ status: "failed", current, reason: "Complete this field directly on the employer’s form." });
 const PHONE_LIKE = /^\+?[\d\s().-]{7,}$/;
 // design.md's focus ring by value: our tokens don't exist on an employer's page.
 const RING: Keyframe[] = [
@@ -25,9 +26,16 @@ type Control = HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
 
 /** A field's whole state: its value, which of its choices are checked, what a custom dropdown shows, or an upload's
  * files. */
-type Snapshot = { value: string } | { checked: boolean[] } | { choice: string } | { files: File[] };
+type Snapshot = { value: string } | { checked: boolean[] } | { choice: string; selections?: string[] } | { files: File[] };
 
-type Filled = { scanId: number; entry: Entry; write: FieldWrite; before: Snapshot; after: Snapshot };
+type Filled = {
+  scanId: number; entry: Entry; write: FieldWrite; before: Snapshot; after: Snapshot;
+  context?: WriteContext; attachmentChip?: HTMLElement | null;
+};
+type StillCurrent = () => boolean | Promise<boolean>;
+
+const ownedBy = ({ context: owner }: Filled, context?: WriteContext) => !context || (owner?.generation === context.generation
+  && owner?.applicationId === context.applicationId && owner?.userId === context.userId);
 
 function setChecked(input: HTMLInputElement, checked: boolean) {
   // An option of a list box that keeps several choices: selected or not, and its list says it changed.
@@ -163,6 +171,24 @@ function apply(entry: Entry, write: FieldWrite) {
   }
 }
 
+/** Clicks again, on the native label it keeps inside, each styled box the write left unchanged: Workable's answer to
+ * nothing else (2026-12-11). Only after the first click didn't take, so no box is turned back. */
+function clickInnerLabels(entry: Entry, write: FieldWrite): boolean {
+  const wanted: [Element | undefined, boolean][] = write.type === "check"
+    ? checkTargets(entry, write).map((target) => [target, write.checked])
+    : write.type === "option" ? [[entry.options.get(write.optionId), true]] : [];
+  let clicked = false;
+  for (const [target, on] of wanted) {
+    if (!target || !isAriaChoice(target) || ariaChecked(target) === on) continue;
+    const label = target.querySelector("input")?.closest("label");
+    if (label && target.contains(label)) {
+      label.click();
+      clicked = true;
+    }
+  }
+  return clicked;
+}
+
 /** A form's own mask can reformat a number or put a country code in front of it: it's the same number. */
 function samePhone(shown: string, wanted: string, variants: string[] = []) {
   if (!PHONE_LIKE.test(shown)) return false;
@@ -207,11 +233,14 @@ function currentOptions(entry: Entry, write: FieldWrite): boolean {
   return !ids || ids.every(id => {
     const target = entry.options.get(id);
     if (!target?.isConnected || target.matches(":disabled, [aria-disabled='true']")) return false;
-    if (!(target instanceof HTMLOptionElement)) return true;
+    const expectedLabel = entry.field.options.find(option => option.id === id)?.label;
+    if (target instanceof HTMLInputElement) return expectedLabel === optionLabel(target);
+    if (isAriaChoice(target)) return expectedLabel === (collapse(target.getAttribute("aria-label") ?? "") || collapse(target.textContent ?? ""));
+    if (!(target instanceof HTMLOptionElement)) return false;
     const select = entry.controls[0]!.closest("select");
     return select !== null && target.closest("select") === select && availableOption(target)
       && entry.optionValues?.get(target) === target.value
-      && entry.field.options.find(option => option.id === id)?.label === collapse(target.label);
+      && expectedLabel === optionText(target);
   });
 }
 
@@ -226,18 +255,20 @@ const isInvalid = (entry: Entry) => {
  * phone number's row sends them (with and without its code, spaced or not). The page never invents a way of its own,
  * as it can't tell a phone number from a salary: "85000.50" with its point taken out is another amount (#148's review).
  * The first the form takes and passes stays. With none, the value goes back as first written, for the form's verdict. */
-async function refit(entry: Entry, write: FieldWrite & { type: "text" }, stillLive: () => boolean): Promise<FieldWrite & { type: "text" }> {
+async function refit(entry: Entry, write: FieldWrite & { type: "text" }, stillCurrent: StillCurrent): Promise<(FieldWrite & { type: "text" }) | null> {
   const retries = [...new Set(write.also ?? [])].filter((value) => value !== write.value);
   if (retries.length === 0) return write;
   const control = entry.controls[0] as HTMLInputElement;
+  let seen = snapshot(entry);
   for (const value of retries) {
-    if (!stillLive()) return write;
+    if (!await stillCurrent() || !sameSnapshot(seen, snapshot(entry))) return null;
     setText(control, value);
     await pause(SETTLE_MS);
+    seen = snapshot(entry);
     const retry = { ...write, value };
     if (accepted(entry, retry) && !isInvalid(entry)) return retry;
   }
-  if (!stillLive()) return write;
+  if (!await stillCurrent() || !sameSnapshot(seen, snapshot(entry))) return null;
   setText(control, write.value);
   await pause(SETTLE_MS);
   return write;
@@ -283,8 +314,18 @@ function visiblePart(control: HTMLElement): HTMLElement {
   return element;
 }
 
+function selectionChips(control: HTMLElement): HTMLElement[] {
+  const box = control.closest("[class*='__control'], [class*='-control']");
+  return [...(box?.querySelectorAll<HTMLElement>("[class*='multi-value__label'], [class*='multiValueLabel']") ?? [])];
+}
+
+function choiceSnapshot(entry: Entry, choice = readCurrent(entry)) {
+  const chips = selectionChips(entry.controls[0]!);
+  return { choice, ...(chips.length || isMultiple(entry.controls[0]!) ? { selections: chips.map(chip => collapse(textOf(chip))) } : {}) };
+}
+
 function snapshot(entry: Entry): Snapshot {
-  if (entry.field.kind === "combobox") return { choice: readCurrent(entry) };
+  if (entry.field.kind === "combobox") return choiceSnapshot(entry);
   if (entry.controls[0]!.tagName === "OPTION") return { checked: entry.controls.map((option) => isOn(option)) };
   if (isAriaChoice(entry.controls[0]!)) return { checked: entry.controls.map(ariaChecked) };
   const inputs = entry.controls as HTMLInputElement[];
@@ -314,14 +355,15 @@ function restore(entry: Entry, saved: { value: string } | { checked: boolean[] }
 }
 
 /** Picks the dropdown's earlier option again, or empties it if it had none. Some dropdowns can't be emptied. */
-async function restoreChoice(entry: Entry, label: string): Promise<boolean> {
+async function restoreChoice(entry: Entry, label: string, stillCurrent: StillCurrent): Promise<boolean> {
   const control = entry.controls[0]!;
   if (!label) {
     clearList(control);
     await pause(SETTLE_MS);
     return readCurrent(entry) === "";
   }
-  const options = (await openList(control, "")).filter(element => sameChoice(label, collapse(textOf(element))));
+  const options = (await openList(control, "", stillCurrent)).filter(element => sameChoice(label, collapse(textOf(element))));
+  if (!await stillCurrent()) return false;
   if (options.length !== 1) {
     closeList(control);
     return false;
@@ -331,35 +373,61 @@ async function restoreChoice(entry: Entry, label: string): Promise<boolean> {
   return sameChoice(readCurrent(entry), label);
 }
 
+/** Restore a chip list by removing only the added selections. Unknown widgets remain for human review. */
+async function restoreSelections(entry: Entry, before: Extract<Snapshot, { choice: string }>, stillCurrent: StillCurrent): Promise<boolean> {
+  const original = before.selections ?? [];
+  const control = entry.controls[0]!;
+  let current = choiceSnapshot(entry);
+  if (current.choice && !current.selections?.length) return false;
+  const initial = current.selections ?? [];
+  if (new Set(initial).size !== initial.length || !original.every(value => initial.includes(value))) return false;
+  for (const value of initial.filter(item => !original.includes(item))) {
+    if (!await stillCurrent() || !sameSnapshot(choiceSnapshot(entry), current)) return false;
+    const chip = selectionChips(control).find(element => collapse(textOf(element)) === value);
+    const remove = chip?.parentElement?.querySelector<HTMLElement>("[class*='multi-value__remove'], [class*='multiValueRemove']");
+    if (!remove || !isVisible(remove)) return false;
+    clickWithoutSubmitting(remove);
+    await pause(SETTLE_MS);
+    const after = choiceSnapshot(entry);
+    const expected = current.selections?.filter(item => item !== value) ?? [];
+    if (!sameList(after.selections ?? [], expected)) return false;
+    current = after;
+  }
+  return sameList(current.selections ?? [], original) && current.choice === before.choice;
+}
+
+const sameList = (left: string[], right: string[]) => left.length === right.length && left.every((value, index) => value === right[index]);
+
 /** How long a fill waits for the BDE to click ADP's form. */
 const FOCUS_WAIT_MS = 30_000;
 const CLICK_THE_FORM = "ADP takes typing only on its own page: click the form, then Autofill again.";
 
 /** Takes a field back to what it held, whether for undo or after a fill that didn't take. A styled radio can't be
  * turned off by a click, so whether it went back is checked. */
-async function putBack(entry: Entry, before: Snapshot, run?: string, stillLive = () => true): Promise<boolean> {
-  if ("choice" in before) return restoreChoice(entry, before.choice);
+async function putBack(entry: Entry, before: Snapshot, run?: string, stillCurrent: StillCurrent = () => true): Promise<boolean> {
+  const current = snapshot(entry);
+  if (!await stillCurrent() || !sameSnapshot(snapshot(entry), current)) return false;
+  if ("choice" in before) return before.selections ? restoreSelections(entry, before, stillCurrent) : restoreChoice(entry, before.choice, stillCurrent);
   // ADP drops a value set without typing: the old one is typed back once its page has the focus, and only a field that
   // holds it again counts as put back (CodeRabbit's review of cf130dea).
   const control = entry.controls[0] as HTMLInputElement;
   if ("value" in before && typesOnlyWithFocus(control)) {
     const url = control.ownerDocument.URL;
-    const current = snapshot(entry);
     if (!(await focusArrives(control.ownerDocument, FOCUS_WAIT_MS, run))) return false;
-    if (!stillLive() || !control.isConnected || control.ownerDocument.URL !== url || !sameSnapshot(snapshot(entry), current)) return false;
+    if (!await stillCurrent() || !control.isConnected || control.ownerDocument.URL !== url || !sameSnapshot(snapshot(entry), current)) return false;
     typeOnAdp(control, before.value);
     await pause(SETTLE_MS);
     return control.value === before.value;
   }
   restore(entry, before);
-  if (!isAriaChoice(entry.controls[0]!)) return true;
-  await pause(SETTLE_MS);
+  if (isAriaChoice(entry.controls[0]!)) await pause(SETTLE_MS);
   return sameSnapshot(snapshot(entry), before);
 }
 
-/** Files compare by what they are, since a File has no fields JSON can see. */
-const comparable = (snap: Snapshot) => ("files" in snap ? { files: snap.files.map(({ name, size, lastModified }) => [name, size, lastModified]) } : snap);
-const sameSnapshot = (left: Snapshot, right: Snapshot) => JSON.stringify(comparable(left)) === JSON.stringify(comparable(right));
+/** File identity is observable on a native input. A same-name replacement is not a file BenchQ owns. */
+const sameSnapshot = (left: Snapshot, right: Snapshot) => "files" in left || "files" in right
+  ? "files" in left && "files" in right && left.files.length === right.files.length && left.files.every((file, i) => file === right.files[i])
+  : JSON.stringify(left) === JSON.stringify(right);
 
 function listed(entry: Entry, found: HTMLElement[]): ChoiceList {
   entry.options = new Map(found.map((element, index) => [`c${index}`, element]));
@@ -383,12 +451,34 @@ function clickWithoutSubmitting(control: HTMLElement) {
 
 export function createFiller(registry: () => Registry | null, canWrite: (context: WriteContext) => Promise<boolean> = async () => true) {
   let filled: Filled[] = [];
+  // Keep recent runs across rescans. A value of -1 means a mutation is in flight or its readback failed.
+  const attempted = new Map<string, Map<string, number>>();
+  const beginWrite = (attempt?: WriteAttempt): boolean => {
+    if (!attempt) return true;
+    let fields = attempted.get(attempt.run);
+    if (!fields) {
+      fields = new Map();
+      attempted.set(attempt.run, fields);
+      if (attempted.size > 8) attempted.delete(attempted.keys().next().value!);
+    }
+    if ((fields.get(attempt.field) ?? 0) !== attempt.step) return false;
+    fields.set(attempt.field, -1);
+    return true;
+  };
+  const alreadyAttempted = (current: string): FillResult => ({
+    status: "failed", current, reason: "BenchQ already attempted this field in this Autofill run.",
+  });
   // A search box may temporarily show our query instead of its saved selection.
-  const menus = new WeakMap<Entry, { current: string; shown: string; labels: Map<string, string> }>();
+  const menus = new WeakMap<Entry, { current: string; shown: string; labels: Map<string, string>; matchingId?: string; routingProbe?: boolean }>();
 
   function fileChip(entry: Entry, name: string) {
     return ownChip([entry.controls[0] as HTMLInputElement],
       chipsNamed(name).filter(chip => !UPLOAD_FAILED.test(textOf(chip).split(name).join(" "))));
+  }
+
+  function ownedChip(item: Filled): HTMLElement | null {
+    if (item.write.type !== "file" || !item.attachmentChip) return null;
+    return fileChip(item.entry, item.write.name) === item.attachmentChip ? item.attachmentChip : null;
   }
 
   async function removeChip(chip: HTMLElement, name: string): Promise<boolean> {
@@ -411,40 +501,62 @@ export function createFiller(registry: () => Registry | null, canWrite: (context
   function liveEntry(scanId: number, fieldId: string): Entry | null {
     const scan = registry();
     const entry = scan?.scanId === scanId ? scan.entries.get(fieldId) : undefined;
-    return entry && entry.controls.every(control => control.isConnected && !control.matches(":disabled, [aria-disabled='true']")) ? entry : null;
+    return entry && entry.controls.every(control => control.isConnected && !control.matches(":disabled, [aria-disabled='true']"))
+      && sameFieldLabel(entry) ? entry : null;
   }
 
-  async function listChoices({ scanId, fieldId, current, search, context }: ChoiceRequest, opening: boolean): Promise<ChoiceList> {
+  async function listChoices({ scanId, fieldId, current, search, searchFirst, routingProbe, context }: ChoiceRequest, opening: boolean): Promise<ChoiceList> {
     if (context && !await canWrite(context)) return { status: "stale" };
     const entry = liveEntry(scanId, fieldId);
     if (!entry) return { status: "stale" };
+    if (entry.field.requiresOnPage) return { status: "changed" };
     const before = readCurrent(entry);
     const previous = menus.get(entry);
-    if (opening ? before !== current : !previous || previous.current !== current || before !== previous.shown) return { status: "changed" };
-    const menu = { current, shown: before, labels: new Map<string, string>() };
+    if (opening ? before !== current : !previous || previous.current !== current || before !== previous.shown
+      || previous.matchingId !== context?.matchingId) return { status: "changed" };
+    const control = entry.controls[0]!;
+    if (routingProbe && (previous || control.getAttribute("aria-expanded") === "true")) return { status: "changed" };
+    const root = control.getRootNode();
+    const previousFocus = routingProbe && (root instanceof Document || root instanceof ShadowRoot) ? root.activeElement : undefined;
+    const menu = { current, shown: before, labels: new Map<string, string>(), matchingId: context?.matchingId, routingProbe };
     menus.set(entry, menu);
     const stillLive = () => liveEntry(scanId, fieldId) === entry && menus.get(entry) === menu;
-    const control = entry.controls[0]!;
-    const found = opening
-      ? await openList(control, search, () => stillLive() && readCurrent(entry) === before)
-      : await searchList(control, search);
-    if (!stillLive()) return { status: "stale" };
-    menu.shown = readCurrent(entry);
-    if (menu.shown !== before && !(control instanceof HTMLInputElement && search && control.value === search)) {
-      menus.delete(entry);
-      return { status: "changed" };
+    try {
+      const found = opening
+        ? await openList(control, search, async () => (!context || await canWrite(context)) && stillLive() && readCurrent(entry) === before, routingProbe)
+        : await searchList(control, search, searchFirst);
+      if (!stillLive()) return { status: "stale" };
+      menu.shown = readCurrent(entry);
+      if (menu.shown !== before && !(control instanceof HTMLInputElement && search && control.value === search)) {
+        if (!routingProbe) menus.delete(entry);
+        return { status: "changed" };
+      }
+      const list = listed(entry, found);
+      if (list.status === "open") menu.labels = new Map(list.options.map(option => [option.id, option.label]));
+      return list;
+    } finally {
+      // A menu can invalidate the scan it came from. Close the control we actually opened, even after a rescan.
+      if (routingProbe && menus.get(entry) === menu) {
+        menus.delete(entry);
+        if (control.isConnected) {
+          closeList(control, Boolean(search && control instanceof HTMLInputElement && control.value === search));
+          if ((root instanceof Document || root instanceof ShadowRoot) && root.activeElement === control) {
+            if (previousFocus instanceof HTMLElement && previousFocus.isConnected && previousFocus !== control.ownerDocument.body) {
+              previousFocus.focus({ preventScroll: true });
+            } else control.blur();
+          }
+        }
+      }
     }
-    const list = listed(entry, found);
-    if (list.status === "open") menu.labels = new Map(list.options.map(option => [option.id, option.label]));
-    return list;
   }
 
   return {
-    async fill({ scanId, fieldId, write, current, runId, context }: FillRequest): Promise<FillResult> {
+    async fill({ scanId, fieldId, write, current, runId, context, attempt }: FillRequest): Promise<FillResult> {
       const entry = liveEntry(scanId, fieldId);
       if (entry?.attachment) return STALE;
       if (!entry) return STALE;
       const present = readCurrent(entry);
+      if (entry.field.requiresOnPage) return onPageOnly(present);
       if (present !== current) return { status: "changed", current: present };
       // ADP keeps only what is typed while its page has the focus, which a click on BenchQ's panel takes. The fill waits
       // for the BDE's click on the form, inside this fill, so what it types is checked, kept for Undo or taken back here.
@@ -470,9 +582,12 @@ export function createFiller(registry: () => Registry | null, canWrite: (context
       const existingChip = write.type === "file" ? fileChip(entry, write.name) : null;
       const uploadGroup = write.type === "file" ? control.closest("[role='group'], fieldset") : null;
       const uploadScope = uploadGroup?.querySelectorAll("input[type='file']").length === 1 ? uploadGroup : null;
+      if (!beginWrite(attempt)) return alreadyAttempted(present);
       apply(entry, write);
       await pause(SETTLE_MS);
+      if (clickInnerLabels(entry, write)) await pause(SETTLE_MS);
       const stillLive = () => liveEntry(scanId, fieldId) === entry;
+      const stillCurrent = async () => (!context || await canWrite(context)) && stillLive();
       // A file is on the form while an input holds it or a chip names it (07 Q53). Many sites empty their upload, or
       // draw a new one, as they take the file, and send it to their server before they show it: its chip is waited
       // for, and a file never seen isn't taken back (the site may still have it). An upload that kept another file
@@ -489,24 +604,25 @@ export function createFiller(registry: () => Registry | null, canWrite: (context
         const isUploading = () => Boolean(uploadScope?.isConnected &&
           [...uploadScope.querySelectorAll("progress, [role='progressbar']")].some(isVisible));
         if (control.isConnected && held() && held() !== write.name && !isShown()) {
-          await putBack(entry, before, runId);
+          await putBack(entry, before, runId, stillCurrent);
           return { status: "failed", current: readCurrent(entry) };
         }
         for (let waited = 0; !isShown() && (waited < FILE_WAIT_MS || (waited < FILE_PROGRESS_WAIT_MS && isUploading())); waited += FILE_STEP_MS) {
           await pause(FILE_STEP_MS);
         }
         if (!isShown()) return { status: "failed", current: readCurrent(entry), reason: FILE_NOT_SHOWN };
-        filled.push({ scanId, entry, write, before, after: snapshot(entry) });
+        filled.push({ scanId, entry, write, before, after: snapshot(entry), context, attachmentChip: fileChip(entry, write.name) });
         return { status: "filled", current: write.name };
       }
       if (!stillLive() || !currentOptions(entry, write)) return STALE;
-      const written = write.type === "text" && (!accepted(entry, write) || isInvalid(entry)) ? await refit(entry, write, stillLive) : write;
-      if (!stillLive()) return STALE;
-      if (!accepted(entry, written)) {
-        await putBack(entry, before, runId);
+      const isRefused = write.type === "text" && (!accepted(entry, write) || isInvalid(entry));
+      const written = write.type === "text" && isRefused && !attempt ? await refit(entry, write, stillCurrent) : write;
+      if (!written || !await stillCurrent()) return STALE;
+      if (!accepted(entry, written) || (attempt && isRefused)) {
+        await putBack(entry, before, runId, stillCurrent);
         return { status: "failed", current: readCurrent(entry) };
       }
-      filled.push({ scanId, entry, write: written, before, after: snapshot(entry) });
+      filled.push({ scanId, entry, write: written, before, after: snapshot(entry), context });
       return { status: "filled", current: readCurrent(entry) };
     },
 
@@ -519,42 +635,69 @@ export function createFiller(registry: () => Registry | null, canWrite: (context
       return listChoices(request, false);
     },
 
-    async pickChoice({ scanId, fieldId, optionId, current, context }: PickRequest): Promise<FillResult> {
+    async pickChoice({ scanId, fieldId, optionId, current, context, attempt }: PickRequest): Promise<FillResult> {
       if (context && !await canWrite(context)) return STALE;
       const entry = liveEntry(scanId, fieldId);
+      if (entry?.field.requiresOnPage) return onPageOnly(readCurrent(entry));
       const option = entry?.options.get(optionId);
       const menu = entry && menus.get(entry);
-      if (!entry || !menu || !option?.isConnected || !isVisible(option) || option.matches(":disabled, [aria-disabled='true']")) return STALE;
+      if (!entry || !menu || menu.matchingId !== context?.matchingId
+        || !option?.isConnected || !isVisible(option) || option.matches(":disabled, [aria-disabled='true']")) return STALE;
       if (current !== menu.current || readCurrent(entry) !== menu.shown) return { status: "changed", current: readCurrent(entry) };
       const label = collapse(textOf(option));
       if (label !== menu.labels.get(optionId)) return STALE;
-      menus.delete(entry);
-      const before: Snapshot = { choice: current };
+      const before = choiceSnapshot(entry, current);
       const write: FieldWrite = { type: "choice", value: label };
+      if (!beginWrite(attempt)) {
+        menus.delete(entry);
+        closeList(entry.controls[0]!, menu.shown !== current);
+        return alreadyAttempted(current);
+      }
+      menus.delete(entry);
       pickOption(option);
       await pause(SETTLE_MS);
-      if (liveEntry(scanId, fieldId) !== entry) return STALE;
+      const stillCurrent = async () => (!context || await canWrite(context)) && liveEntry(scanId, fieldId) === entry;
+      if (!await stillCurrent()) return STALE;
       // An ignored click can leave exactly the searched-for label in the search box.
       const control = entry.controls[0]!;
       const stillSearching = control instanceof HTMLInputElement && control.value !== "" && control.value === menu.shown
         && option.isConnected && isVisible(option) && control.getAttribute("aria-expanded") !== "false";
       if (stillSearching || !accepted(entry, write)) {
         closeList(entry.controls[0]!);
-        if (!sameSnapshot(snapshot(entry), before)) await putBack(entry, before);
+        if (!sameSnapshot(snapshot(entry), before)) await putBack(entry, before, undefined, stillCurrent);
         return { status: "failed", current: readCurrent(entry) };
       }
-      filled.push({ scanId, entry, write, before, after: snapshot(entry) });
+      filled.push({ scanId, entry, write, before, after: snapshot(entry), context });
+      if (attempt) attempted.get(attempt.run)?.set(attempt.field, attempt.step + 1);
       return { status: "filled", current: readCurrent(entry) };
     },
 
-    closeChoices({ scanId, fieldId }: ChoiceRequest) {
+    async closeChoices({ scanId, fieldId, routingProbe, context }: ChoiceRequest) {
+      // Even after Stop, the opener may close its own menu while this application is still connected.
+      if (context && !await canWrite(context.matchingId
+        ? { generation: context.generation, applicationId: context.applicationId, userId: context.userId } : context)) return false;
       const entry = liveEntry(scanId, fieldId);
       const menu = entry && menus.get(entry);
-      if (entry && menu) {
+      if (entry && menu && menu.matchingId === context?.matchingId && Boolean(menu.routingProbe) === Boolean(routingProbe)) {
         menus.delete(entry);
         closeList(entry.controls[0]!, readCurrent(entry) === menu.shown && menu.shown !== menu.current);
       }
       return true;
+    },
+
+    async rollbackChoices({ scanId, fieldId, context, current, picked }: ChoiceRequest & { picked: number }): Promise<boolean> {
+      if (context && !await canWrite(context)) return false;
+      const entry = liveEntry(scanId, fieldId);
+      if (!entry || picked < 1) return false;
+      const picks = filled.filter(item => ownedBy(item, context) && item.entry === entry && item.write.type === "choice").slice(-picked);
+      const first = picks[0];
+      const last = picks.at(-1);
+      if (picks.length !== picked || !first || !last || !("choice" in first.before) || first.before.choice !== current
+        || !sameSnapshot(snapshot(entry), last.after)) return false;
+      const stillCurrent = async () => (!context || await canWrite(context)) && liveEntry(scanId, fieldId) === entry;
+      const restored = await putBack(entry, first.before, undefined, stillCurrent);
+      if (restored) filled = filled.filter(item => !picks.includes(item));
+      return restored;
     },
 
     /** A check once the whole run has settled: some pages reset a field when a later one changes. Only this run's
@@ -568,13 +711,14 @@ export function createFiller(registry: () => Registry | null, canWrite: (context
     },
 
     /** Fields the form flagged once the run settled. Their values go back, so nothing it refused stays on the form. */
-    async flagged(scanId: number, fieldIds: string[]): Promise<string[]> {
+    async flagged(scanId: number, fieldIds: string[], context?: WriteContext): Promise<string[]> {
       const wanted = new Set(fieldIds);
-      const found = filled.filter(({ scanId: id, entry, write }) => id === scanId && wanted.has(entry.field.id)
+      const found = filled.filter(item => ownedBy(item, context)).filter(({ scanId: id, entry, write }) => id === scanId && wanted.has(entry.field.id)
         && isFlagged(entry) && !(write.type === "file" && fileChip(entry, write.name)));
       filled = filled.filter((item) => !found.includes(item));
       for (const { entry, before, after } of found) {
-        if (liveEntry(scanId, entry.field.id) === entry && sameSnapshot(snapshot(entry), after)) await putBack(entry, before);
+        const stillCurrent = async () => (!context || await canWrite(context)) && liveEntry(scanId, entry.field.id) === entry;
+        if (sameSnapshot(snapshot(entry), after)) await putBack(entry, before, undefined, stillCurrent);
       }
       return found.map(({ entry }) => entry.field.id);
     },
@@ -595,12 +739,13 @@ export function createFiller(registry: () => Registry | null, canWrite: (context
      * its upload (07 Q53). Its chip, beside the upload it went to (as removeFile finds it), never a message that merely
      * names it ("Could not upload …"). */
     showsFile(name: string): boolean {
-      return filled.some(({ write, entry }) => write.type === "file" && write.name === name && fileChip(entry, name) !== null);
+      return filled.some(item => item.write.type === "file" && item.write.name === name && ownedChip(item) !== null);
     },
 
-    async removeFile(name: string): Promise<boolean> {
-      const matching = filled.filter(({ write }) => write.type === "file" && write.name === name);
-      const chips = new Set(matching.map(({ entry }) => fileChip(entry, name)).filter((chip): chip is HTMLElement => chip !== null));
+    async removeFile(name: string, context?: WriteContext): Promise<boolean> {
+      if (context && !await canWrite(context)) return false;
+      const matching = filled.filter(item => ownedBy(item, context) && item.write.type === "file" && item.write.name === name);
+      const chips = new Set(matching.map(ownedChip).filter((chip): chip is HTMLElement => chip !== null));
       const [chip] = chips;
       if (chips.size > 1) return false;
       if (chip) {
@@ -609,17 +754,19 @@ export function createFiller(registry: () => Registry | null, canWrite: (context
         const last = matching.at(-1);
         if (!last || !last.entry.controls[0]!.isConnected || !sameSnapshot(snapshot(last.entry), last.after)
           || !("files" in last.after) || last.after.files.length === 0) return false;
-        if (!await putBack(last.entry, last.before) || !sameSnapshot(snapshot(last.entry), last.before)) return false;
+        if (!await putBack(last.entry, last.before, undefined, () => !context || canWrite(context))
+          || !sameSnapshot(snapshot(last.entry), last.before)) return false;
       }
       filled = filled.filter(item => !matching.includes(item));
       return true;
     },
 
-    async removeAttachment({ scanId, fieldId, name }: FieldTarget & { name: string }): Promise<boolean> {
+    async removeAttachment({ scanId, fieldId, name, context }: FieldTarget & { name: string; context?: WriteContext }): Promise<boolean> {
+      if (context && !await canWrite(context)) return false;
       const entry = liveEntry(scanId, fieldId);
       const input = entry?.controls[0];
       if (entry && input instanceof HTMLInputElement && input.type === "file") {
-        if (input.files?.length !== 1 || input.files[0]?.name !== name) return false;
+        if (input.files?.length !== 1 || input.files[0]?.name !== name || input.files[0] !== entry.filesAtScan?.[0]) return false;
         input.value = "";
         fireEvents(input);
         await pause(SETTLE_MS);
@@ -643,10 +790,11 @@ export function createFiller(registry: () => Registry | null, canWrite: (context
       if (context && !await canWrite(context)) return false;
       const entry = liveEntry(scanId, fieldId);
       if (!entry) return false;
-      const mine = filled.filter((item) => item.entry.controls[0] === entry.controls[0]);
+      const mine = filled.filter((item) => ownedBy(item, context) && item.entry.controls[0] === entry.controls[0]);
       const [first] = mine;
       if (!first || !sameSnapshot(snapshot(entry), mine.at(-1)!.after)) return false;
-      const restored = await putBack(entry, first.before, undefined, () => liveEntry(scanId, fieldId) === entry);
+      const restored = await putBack(entry, first.before, undefined, async () =>
+        (!context || await canWrite(context)) && liveEntry(scanId, fieldId) === entry);
       if (restored) filled = filled.filter((item) => !mine.includes(item));
       return restored;
     },
@@ -656,20 +804,25 @@ export function createFiller(registry: () => Registry | null, canWrite: (context
       if (context && !await canWrite(context)) return result;
       // One undo stops waiting for ADP's form once nobody clicks it, as one Autofill run does.
       const run = `undo-${Date.now()}`;
-      for (const { entry, write, before, after } of [...filled].reverse()) {
+      for (const item of [...filled].reverse()) {
+        if (!ownedBy(item, context)) continue;
+        if (context && !await canWrite(context)) break;
+        const { entry, write, before, after } = item;
         const untouched = entry.controls.every((control) => control.isConnected) && sameSnapshot(snapshot(entry), after);
-        const chip = write.type === "file" && fileChip(entry, write.name);
+        const chip = write.type === "file" && ownedChip(item);
         if (chip && write.type === "file" && (untouched || !entry.controls[0]!.isConnected)) {
           const removed = await removeChip(chip, write.name);
           if (removed && "files" in before && before.files.length === 0) result.restored += 1;
           else result.skipped += 1;
+          filled = filled.filter(other => other !== item);
           continue;
         }
         if (!untouched) result.kept += 1;
-        else if (await putBack(entry, before, run)) result.restored += 1;
+        else if (await putBack(entry, before, run, async () =>
+          (!context || await canWrite(context)) && sameFieldLabel(entry))) result.restored += 1;
         else result.skipped += 1;
+        filled = filled.filter(other => other !== item);
       }
-      filled = [];
       return result;
     },
 

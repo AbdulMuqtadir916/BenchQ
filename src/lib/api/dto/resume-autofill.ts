@@ -48,6 +48,6 @@ export function toVersionAutofill(versionId: string, version: z.infer<typeof Aut
 }
 
 /** A save's body in the backend's words. */
-export function toAutofillChangeBody({ onlyThis, ...change }: AutofillChange) {
-  return { ...change, only_this: onlyThis };
+export function toAutofillChangeBody({ onlyThis, locationGuard, ...change }: AutofillChange) {
+  return { ...change, only_this: onlyThis, ...(locationGuard ? { location_guard: true } : {}) };
 }

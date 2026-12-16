@@ -87,13 +87,16 @@ export function answersFromResume(entries: unknown): BankEntry[] {
   const asked = new Set<string>();
   for (const entry of entries) {
     if (!entry || typeof entry !== "object") continue;
-    const { question, answer, key, also } = entry as { question?: unknown; answer?: unknown; key?: unknown; also?: unknown };
+    const { question, answer, key, also, routing_key } = entry as {
+      question?: unknown; answer?: unknown; key?: unknown; also?: unknown; routing_key?: unknown;
+    };
     if (typeof question !== "string" || !question.trim() || asked.has(question.trim())) continue;
     const named = typeof key === "string" && key.trim() ? key.trim() : null;
     const text = textOf(named, answer);
     if (text === null) continue;
     asked.add(question.trim());
     const primary = entryOf(question.trim(), text, named);
+    if (typeof routing_key === "string" && /^custom-[0-9a-f]{32}$/.test(routing_key)) primary.routingKey = routing_key;
     if (Array.isArray(answer) && answer.every(item => typeof item === "string") && !PLACE_LISTS.has(named ?? "")) {
       primary.items = answer.map(item => item.trim());
     }

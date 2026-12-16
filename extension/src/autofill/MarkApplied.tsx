@@ -14,6 +14,8 @@ type MarkAppliedProps = {
   noteId: string;
   onConfirm: () => void;
   shortcutRef?: Ref<() => boolean>;
+  /** Answers AI wrote into the form this time: a reminder to read them before submitting (2026-12-13). */
+  aiWritten?: number;
 };
 
 const DIALOG_SURFACE = "overflow-y-auto rounded-[var(--radius-xl)] border border-[var(--color-glass-edge)] bg-[var(--color-surface)] p-5 text-[var(--color-text)] shadow-[var(--shadow-lg)]";
@@ -26,7 +28,7 @@ const DONE = `inline-flex min-h-[var(--control-lg)] items-center justify-center 
 
 /** Marking the job applied, behind a modal dialog: the panel waits behind it, focus starts on Mark applied, and Cancel
  * or Esc brings it back to the button. The button waits while the form on show still has a required field to fill. */
-export default function MarkApplied({ isPrimary, isSaving, isDisabled, jobLine, requiredLeft, noteId, onConfirm, shortcutRef }: MarkAppliedProps) {
+export default function MarkApplied({ isPrimary, isSaving, isDisabled, jobLine, requiredLeft, noteId, onConfirm, shortcutRef, aiWritten = 0 }: MarkAppliedProps) {
   const dialog = useRef<HTMLDialogElement>(null);
   const markButton = useRef<HTMLButtonElement>(null);
   const yesButton = useRef<HTMLButtonElement>(null);
@@ -63,6 +65,8 @@ export default function MarkApplied({ isPrimary, isSaving, isDisabled, jobLine, 
   };
 
   return <>
+    {aiWritten > 0 && <p data-slot="mark-applied-ai" className="text-xs text-muted-foreground">
+      {aiWritten === 1 ? "1 answer was" : `${aiWritten} answers were`} written by AI. Read {aiWritten === 1 ? "it" : "them"} before you submit.</p>}
     <button ref={markButton} type="button" data-slot="mark-applied" className={isPrimary ? button("primary", "large") : DONE}
       disabled={!canConfirm || presentation === "shortcut"} aria-busy={isSaving} aria-describedby={isWaiting ? noteId : "mark-applied-hint"} onClick={() => setPresentation("button")}>
       {CHECK}{isSaving ? "Saving…" : "Mark applied"}

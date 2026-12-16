@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import ReviewList from "./ReviewList";
+import type { DraftGenerator } from "./DraftAnswer";
 import type { BankEntry, ReviewRow, TabField } from "./types";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -168,6 +169,13 @@ describe("file uploads", () => {
     // The amber "!" (drawn, so it has no text) marks a field that still needs the BDE.
     expect(all("[data-slot='review-row']").map(({ textContent }) => textContent)).toEqual(["Resume/CVRequired", "Cover Letter"]);
     expect(all("[data-slot='review-tick']").map((tick) => tick.getAttribute("aria-label"))).toEqual(["Not filled", "Not filled"]);
+  });
+
+  it("say it in the row when the form is still taking the file (2026-12-11)", () => {
+    const stuck = holding("Resume/CV", true, "", "manual", { reason: "The form hasn't finished uploading this file.",
+      field: { label: "Resume/CV", required: true, current: "", kind: "file", isUploading: true } as TabField });
+    show([stuck]);
+    expect(all("[data-slot='review-row']")[0]!.textContent).toBe("Resume/CVThe form hasn't finished uploading this file.");
   });
 
   it("tick and show the file's name once it's attached", () => {
@@ -336,6 +344,16 @@ describe("a long saved answer and a long dropdown (07 Q54)", () => {
     expect(onChoose).toHaveBeenCalledWith(dropdown, "Yes");
   });
 
+  it("shows a question of three short answers in the picker, not as buttons: only Yes or No gets two buttons (2026-12-10)", async () => {
+    const onListOptions = vi.fn(async () => ["Full-time", "Part-time", "Contract"]);
+    const dropdown = row("Employment type", true, "manual", { reason: "No answer in the bank.",
+      field: { label: "Employment type", required: true, current: "", kind: "combobox", options: [] } as unknown as TabField });
+    show([]);
+    act(() => { root!.render(<ReviewList rows={[dropdown]} isFilling={false} onGoTo={onGoTo} onListOptions={onListOptions} onChoose={vi.fn()} />); });
+    await act(async () => { host.querySelector<HTMLButtonElement>("[data-slot='choice-open']")!.click(); });
+    expect(host.querySelectorAll("[data-slot='choice-answer']")).toHaveLength(0);
+  });
+
   it("opens a long select's own options in the panel, with no look at the page", async () => {
     const onListOptions = vi.fn();
     const states = ["Texas", "Utah", "Ohio", "Iowa", "Idaho"].map((label, index) => ({ id: `s${index}`, label }));
@@ -369,18 +387,59 @@ describe("a long saved answer and a long dropdown (07 Q54)", () => {
     expect(document.activeElement).toBe(host.querySelector("[data-slot='choice-open']"));
   });
 
-  it("lists eight options, then all of them on request, with no scroll", async () => {
-    const options = Array.from({ length: 10 }, (_, index) => `Option ${index + 1}`);
+  it("lists every option in a list that scrolls inside its card (2026-12-10)", async () => {
+    const options = Array.from({ length: 19 }, (_, index) => `Option ${index + 1}`);
     const dropdown = row("Country", true, "manual", { canChoose: true, field: { label: "Country", required: true, current: "", kind: "combobox" } as TabField });
     show([]);
     act(() => { root!.render(<ReviewList rows={[dropdown]} isFilling={false} onGoTo={onGoTo} onListOptions={async () => options} onChoose={vi.fn()} />); });
     await act(async () => { host.querySelector<HTMLButtonElement>("[data-slot='choice-open']")!.click(); });
-    const list = () => [...host.querySelectorAll("[data-slot='choice-list'] button")];
-    expect(list()).toHaveLength(8);
-    expect(host.querySelector("[data-slot='choice-list']")!.className).not.toContain("overflow");
-    act(() => { host.querySelector<HTMLButtonElement>("[data-slot='choice-all']")!.click(); });
-    expect(list()).toHaveLength(10);
+    expect(host.querySelectorAll("[data-slot='choice-list'] button")).toHaveLength(19);
+    expect(host.querySelector("[data-slot='choice-list']")!.className).toContain("overflow-y-auto");
     expect(host.querySelector("[data-slot='choice-all']")).toBeNull();
+  });
+
+  it("lets the BDE tick several options of a mark-all-that-apply question, then puts them on together (2026-12-10)", async () => {
+    const onChoose = vi.fn();
+    const onChooseSeveral = vi.fn();
+    const label = "How would you describe your gender identity? (mark all that apply)";
+    const dropdown = row(label, false, "manual", { canChoose: true, field: { label, required: false, current: "", kind: "combobox" } as TabField });
+    show([]);
+    act(() => {
+      root!.render(<ReviewList rows={[dropdown]} isFilling={false} onGoTo={onGoTo} onListOptions={async () => ["Man", "Non-binary", "Woman", "I prefer not to answer"]}
+        onChoose={onChoose} keepsSeveral={() => true} onChooseSeveral={onChooseSeveral} />);
+    });
+    expect(host.querySelector("[data-slot='choice-open']")!.textContent).toContain("Choose all that apply");
+    await act(async () => { host.querySelector<HTMLButtonElement>("[data-slot='choice-open']")!.click(); });
+    const option = (name: string) => [...host.querySelectorAll<HTMLButtonElement>("[data-slot='choice-list'] button")].find(({ textContent }) => textContent === name)!;
+    const apply = () => host.querySelector<HTMLButtonElement>("[data-slot='choice-apply']")!;
+    expect(apply()).toBeNull();
+    act(() => { option("Non-binary").click(); });
+    expect(apply().textContent).toBe("Use this one");
+    act(() => { option("Woman").click(); });
+    expect(option("Woman").getAttribute("aria-pressed")).toBe("true");
+    expect(apply().textContent).toBe("Use these 2");
+    act(() => { apply().click(); });
+    expect(onChooseSeveral).toHaveBeenCalledWith(dropdown, ["Non-binary", "Woman"]);
+    expect(onChoose).not.toHaveBeenCalled();
+  });
+});
+
+describe("an AI draft (2026-12-10)", () => {
+  it("shows the draft in the panel's text area, counts it against the form's limit, and puts Apply draft last", () => {
+    const label = "Why do you want to work here?";
+    const drafted = { ...row(label, false, "manual", { field: { label, required: true, current: "", kind: "textarea", maxLength: 500 } as TabField }),
+      contextualAnswer: { resolution: "draft" as const, answer: "I build payment systems.", evidence_ids: ["e1"] } };
+    show([]);
+    act(() => {
+      root!.render(<ReviewList rows={[drafted]} isFilling={false} onGoTo={onGoTo} onApplyContextualAnswer={vi.fn()}
+        onDiscardContextualAnswer={vi.fn()} onEditContextualDraft={vi.fn()} />);
+    });
+    const box = host.querySelector<HTMLTextAreaElement>(`textarea[aria-label="AI draft for ${label}"]`)!;
+    expect(box.className).toContain("border-[var(--color-border-strong)]");
+    expect(box.maxLength).toBe(500);
+    expect(host.querySelector("[data-slot='draft-tag']")!.textContent).toBe("AI draft");
+    expect(host.querySelector("[data-slot='draft-count']")!.textContent).toBe("24 / 500");
+    expect([...host.querySelectorAll("[data-slot='draft-actions'] button")].map(({ textContent }) => textContent)).toEqual(["Discard", "Apply draft"]);
   });
 });
 
@@ -428,15 +487,11 @@ describe("a form default (plan v4, PR 10)", () => {
 });
 
 describe("a field BenchQ couldn't fill (plan v4, PR 1)", () => {
-  it("offers Retry", () => {
-    const onRetry = vi.fn();
-    const failed = row("Email", true, "manual", { reason: "The form didn't accept this value.", canRetry: true });
-    host = document.createElement("div");
-    document.body.append(host);
-    root = createRoot(host);
-    act(() => { root!.render(<ReviewList rows={[failed]} isFilling={false} onGoTo={onGoTo} onRetry={onRetry} />); });
-    act(() => { host.querySelector<HTMLButtonElement>("[data-slot='review-retry']")!.click(); });
-    expect(onRetry).toHaveBeenCalledWith(failed);
+  it("shows the failure and leaves the field for the user", () => {
+    const failed = row("Email", true, "manual", { reason: "The form didn't accept this value." });
+    show([failed]);
+    expect(host.textContent).toContain("The form didn't accept this value.");
+    expect(host.querySelector("[data-slot='review-retry']")).toBeNull();
   });
 });
 
@@ -445,19 +500,34 @@ describe("Draft with AI (plan v4)", () => {
   const ask = (current = "") => row(question, false, "manual", {
     reason: "No answer in the bank.", field: { label: question, required: false, current, kind: "textarea" } as TabField,
   });
-  const showWithDraft = (rows: ReviewRow[], onDraft: (kind: string) => Promise<string | null>) => {
+  const showWithDraft = (rows: ReviewRow[], onDraft: DraftGenerator, draftCompany?: string) => {
     show([]);
-    act(() => { root!.render(<ReviewList rows={rows} isFilling={false} onGoTo={onGoTo} onDraft={onDraft} />); });
+    act(() => { root!.render(<ReviewList rows={rows} isFilling={false} onGoTo={onGoTo} onDraft={onDraft} draftCompany={draftCompany} />); });
   };
 
   it("shows the draft in the panel, and nothing goes onto the form", async () => {
-    const onDraft = vi.fn(async () => "Acme's work on payments matches my last five years.");
+    const onDraft = vi.fn<DraftGenerator>()
+      .mockResolvedValueOnce({ draft: "I developed payment services.", evidence: [{ id: "e1", source: "resume_role", text: "Developed payment services." }] })
+      .mockResolvedValueOnce({ draft: null, status: "insufficient_evidence" });
     showWithDraft([ask()], onDraft);
     const button = host.querySelector<HTMLButtonElement>("[data-slot='review-draft'] button")!;
     expect(button.textContent).toBe("Draft with AI");
+    expect(onDraft).not.toHaveBeenCalled();
     await act(async () => { button.click(); });
-    expect(onDraft).toHaveBeenCalledWith("interest");
-    expect(host.querySelector<HTMLTextAreaElement>("[data-slot='review-draft'] textarea")!.value).toBe("Acme's work on payments matches my last five years.");
+    expect(onDraft).toHaveBeenCalledWith(expect.objectContaining({ field: expect.objectContaining({ label: question }) }), expect.any(AbortSignal));
+    const editor = host.querySelector<HTMLTextAreaElement>("[data-slot='review-draft'] textarea")!;
+    expect(editor.value).toBe("I developed payment services.");
+    expect(host.querySelector("details")?.textContent).toContain("Developed payment services.");
+    await act(async () => { button.click(); });
+    expect(editor.value).toBe("I developed payment services.");
+    expect(host.querySelector('[role="status"]')?.textContent).toContain("enough relevant information");
+  });
+
+  it("uses the BenchQ application's company for an abbreviated interest question", () => {
+    const short = ask();
+    short.field.label = "Why Acme?";
+    showWithDraft([short], vi.fn(async () => null), "Acme");
+    expect(host.querySelector("[data-slot='review-draft']")).not.toBeNull();
   });
 
   it("isn't offered once the field holds an answer", () => {

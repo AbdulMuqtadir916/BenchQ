@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import type { CompanyProfile } from "./types";
 import { ALERT, ICON_BUTTON_QUIET, SKELETON_LINE, TEXT_BUTTON } from "../ui";
 import { CompanyLogo } from "./CompanyLogo";
 import { BACK_ICON, CHECK_CIRCLE_ICON, CLOCK_ICON, HOME_ICON, PIN_ICON } from "./icons";
@@ -17,6 +18,8 @@ export type JobFacts = {
   requisitionId?: string | null;
   /** The posting's description: its HTML (a JobPosting's) or its text. */
   description?: string | null;
+  /** What the employer's page stated about it (2026-12-10), for About company. */
+  companyProfile?: CompanyProfile | null;
 };
 
 type Kind = "about" | "requirements" | "benefits" | "company";
@@ -92,6 +95,42 @@ function Facts({ title, rows }: { title: string; rows: Array<[string, string | n
   </section>;
 }
 
+/** A website's address as people say it: its host, without "www.". */
+const hostOf = (url: string) => {
+  try {
+    return new URL(url).hostname.replace(/^www\./, "");
+  } catch {
+    return url;
+  }
+};
+
+/**
+ * About company, below the job's details (2026-12-10): what the employer's page states about it (its structured data,
+ * saved with the job), and the description's own "About us" part, shown here once rather than among the job's
+ * sections. Nothing looked up, nothing guessed.
+ */
+function AboutCompany({ company, profile, sections }: { company: string; profile: CompanyProfile | null | undefined; sections: Section[] }) {
+  const lines = profile?.about ? [profile.about] : sections.flatMap((section) => [...section.paragraphs, ...section.items]);
+  const rows: Array<[string, ReactNode]> = [
+    ...(profile?.industry ? [["Industry", profile.industry] as [string, ReactNode]] : []),
+    ...(profile?.size ? [["Size", profile.size] as [string, ReactNode]] : []),
+    ...(profile?.headquarters ? [["Headquarters", profile.headquarters] as [string, ReactNode]] : []),
+    ...(profile?.website ? [["Website", <a key="website" href={profile.website} target="_blank" rel="noreferrer"
+      className="text-[var(--color-primary)] hover:underline">{hostOf(profile.website)}<span className="sr-only"> (opens in a new tab)</span></a>] as [string, ReactNode]] : []),
+  ];
+  return <section data-slot="about-company" aria-labelledby="about-company-heading">
+    <h3 id="about-company-heading" className={SECTION_TITLE}>About {company || "the company"}</h3>
+    {lines.length === 0 && rows.length === 0 && <p className={TEXT}>BenchQ has no details about this company yet.</p>}
+    {lines.map((text, index) => <p key={index} className={`${TEXT} [&+p]:mt-2`}>{text}</p>)}
+    {rows.length > 0 && <dl className={`${TABLE} ${lines.length ? "mt-3" : ""}`}>
+      {rows.map(([name, value]) => <div key={name} className={ROW}>
+        <dt className="text-caption font-[600] text-[var(--color-text-3)]">{name}</dt>
+        <dd className="min-w-0 text-right text-sm font-[650] text-[var(--color-text)] wrap-anywhere">{value}</dd>
+      </div>)}
+    </dl>}
+  </section>;
+}
+
 function SectionView({ section }: { section: Section }) {
   return <section data-slot="job-details-section">
     <h3 className={SECTION_TITLE}>{section.title}</h3>
@@ -122,7 +161,9 @@ type JobDetailsProps = {
 /** The job's own page in the panel (the design's Job Details): the job at the top with its facts as badges, its
  * description in sections, its pay and posting facts, and actions fixed at the foot. Back returns to where the BDE was. */
 export default function JobDetails({ job, descriptionStatus = "ready", onRetry, onBack, actions, actionNotice }: JobDetailsProps) {
-  const sections = sectionsOf(job.description);
+  const allSections = sectionsOf(job.description);
+  // The description's "About us" shows in About company, below the job's details, not among them (2026-12-10).
+  const sections = allSections.filter((section) => section.kind !== "company");
   const facts: Array<[ReactNode, string | null | undefined]> = [[PIN_ICON, job.location], [CLOCK_ICON, job.employmentType], [HOME_ICON, job.workMode]];
   const badges = facts.filter((badge): badge is [ReactNode, string] => Boolean(badge[1]));
   return <section data-slot="job-details" className="-mx-3 flex min-h-0 flex-1 flex-col" aria-labelledby="job-details-heading">
@@ -153,6 +194,8 @@ export default function JobDetails({ job, descriptionStatus = "ready", onRetry, 
               : <p className={TEXT}>This posting gives no description.</p>}
         <Facts title="Compensation" rows={[["Base salary", job.pay]]} />
         <Facts title="Posting" rows={[["Posted", job.posted], ["Job ID", job.requisitionId]]} />
+        {descriptionStatus === "ready" && <AboutCompany company={job.company} profile={job.companyProfile}
+          sections={allSections.filter((section) => section.kind === "company")} />}
       </div>
     </div>
     {actions && <div className="grid flex-none gap-2 border-t border-[var(--color-border)] bg-[var(--color-surface)] p-3">

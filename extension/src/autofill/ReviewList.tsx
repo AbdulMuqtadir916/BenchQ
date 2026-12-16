@@ -1,6 +1,6 @@
 import { useState, type KeyboardEvent, type ReactNode } from "react";
-import { MOTION } from "../ui";
-import { DraftAnswer } from "./DraftAnswer";
+import { button, EYEBROW, INPUT, MOTION } from "../ui";
+import { DraftAnswer, type DraftGenerator } from "./DraftAnswer";
 import { canDraft } from "./ai-step";
 import ChoicePicker from "./ChoicePicker";
 import { isChoosable, ownOptions } from "./choices";
@@ -10,7 +10,12 @@ import { Tick } from "./marks";
 import type { BankEntry, ReviewRow } from "./types";
 
 type ReviewListProps = {
-  onDraft?: (kind: string) => Promise<string | null>;
+  onDraft?: DraftGenerator;
+  draftCompany?: string | null;
+  draftScope?: string;
+  onEditContextualDraft?: (row: ReviewRow, value: string) => void;
+  onApplyContextualAnswer?: (row: ReviewRow) => void;
+  onDiscardContextualAnswer?: (row: ReviewRow) => void;
   rows: ReviewRow[];
   isFilling: boolean;
   onGoTo: (row: ReviewRow) => void;
@@ -19,15 +24,16 @@ type ReviewListProps = {
   /** A dropdown's options, for a row Autofill found no clear option in, and the one the BDE picks from them. */
   onListOptions?: (row: ReviewRow) => Promise<string[] | null>;
   onChoose?: (row: ReviewRow, label: string) => void;
-  /** A field BenchQ couldn't fill becomes fillable again (plan v4, PR 1). */
-  onRetry?: (row: ReviewRow) => void;
+  /** Whether a question keeps several answers, and the several the BDE picks for it ("mark all that apply"). */
+  keepsSeveral?: (row: ReviewRow) => boolean;
+  onChooseSeveral?: (row: ReviewRow, labels: string[]) => void;
   /** Fills a field with one of the saved answers suggested for it. */
   onSuggest?: (row: ReviewRow, entry: BankEntry) => void;
   /** Keeps an answer the BDE typed for next time, for every job of the candidate or this one only (07 Q58). */
   onSave?: (row: ReviewRow, isOnlyThisResume: boolean) => Promise<boolean>;
 };
 
-type RowActions = Pick<ReviewListProps, "onDraft" | "isFilling" | "onGoTo" | "onListOptions" | "onChoose" | "onSuggest" | "onSave" | "onRetry">;
+type RowActions = Omit<ReviewListProps, "rows" | "onReplace">;
 
 /** One line per field: its tick, its label, and what it holds. The row hangs into the margin, so ticks line up with the
  * heading above. */
@@ -110,7 +116,8 @@ function RowBody({ row, isFilling, onGoTo, children }: RowActions & { row: Revie
 
 /** The uploads section says why the BDE fills these itself, so a row only needs to say if it's required. */
 const rowNote = (row: ReviewRow) => {
-  if (!isUpload(row)) return row.reason;
+  // An upload the form is still taking has no other place to say so (2026-12-11).
+  if (!isUpload(row) || row.field.isUploading) return row.reason;
   return row.field.required ? "Required" : "";
 };
 
@@ -118,6 +125,9 @@ function Row({ row, ...actions }: RowActions & { row: ReviewRow }) {
   const filled = isFilled(row);
   const value = shownValue(row);
   const note = rowNote(row);
+  const contextual = !filled && row.contextualAnswer;
+  // The form's own length limit, which the draft keeps to and counts against.
+  const limit = row.field.maxLength && row.field.maxLength > 0 ? row.field.maxLength : undefined;
   return <li data-slot="review-row">
     <RowBody row={row} {...actions}>
       <Tick isFilled={filled} slot="review-tick" />
@@ -128,23 +138,44 @@ function Row({ row, ...actions }: RowActions & { row: ReviewRow }) {
           {row.isCleared && <span data-slot="review-cleared" className={DEFAULT_TAG} title="Another candidate's answer, cleared from this form">Cleared</span>}
         </span>
         {value && <span data-slot="review-value" className="sr-only">{value}</span>}
-        {!filled && note && <span data-slot="review-reason" className="sr-only">{note}</span>}
+        {!filled && note && <span data-slot="review-reason" className={NOTE}>{note}</span>}
         {!filled && savedAnswers(row).map((answer) => <span key={answer} data-slot="review-saved" className="sr-only">Saved: {answer}</span>)}
       </span>
     </RowBody>
+    {contextual && <div data-slot="review-contextual" className={CONTEXTUAL}>
+      {contextual.resolution === "draft" ? <>
+        <span className="flex items-baseline justify-between gap-2">
+          <span data-slot="draft-tag" className={EYEBROW}>AI draft</span>
+          {limit && <span data-slot="draft-count" className={EYEBROW}>{contextual.answer.length} / {limit}</span>}
+        </span>
+        <textarea aria-label={`AI draft for ${fieldLabel(row.field)}`} value={contextual.answer}
+          onChange={event => actions.onEditContextualDraft?.(row, event.target.value)} disabled={actions.isFilling} maxLength={limit}
+          rows={5} className={DRAFT_TEXT} />
+      </> : <p className={NOTE}>AI suggestion: {contextual.answer}</p>}
+      {/* A draft waits for the BDE: Apply draft fills it, Discard leaves the field to them (decided 2026-12-10). */}
+      {actions.onApplyContextualAnswer && (contextual.resolution === "draft"
+        ? <div data-slot="draft-actions" className="flex flex-wrap justify-end gap-1.5">
+          {actions.onDiscardContextualAnswer && <button type="button" data-slot="draft-discard" className={DRAFT_DISCARD}
+            disabled={actions.isFilling} onClick={() => actions.onDiscardContextualAnswer?.(row)}>Discard</button>}
+          <button type="button" data-slot="draft-apply" className={DRAFT_APPLY}
+            disabled={actions.isFilling || !contextual.answer.trim()} onClick={() => actions.onApplyContextualAnswer?.(row)}>Apply draft</button>
+        </div>
+        : <button type="button" className={TEXT_ACTION}
+          disabled={actions.isFilling || !contextual.answer.trim()} onClick={() => actions.onApplyContextualAnswer?.(row)}>Use suggestion</button>)}
+    </div>}
     {isChoosable(row) && !filled && actions.onListOptions && actions.onChoose && <div className="pl-[calc(var(--icon-md)+var(--spacing)*2)]">
-      <ChoicePicker row={row} isFilling={actions.isFilling} known={ownOptions(row.field) ?? undefined} onListOptions={actions.onListOptions} onChoose={actions.onChoose} />
+      <ChoicePicker row={row} isFilling={actions.isFilling} known={ownOptions(row.field) ?? undefined} onListOptions={actions.onListOptions} onChoose={actions.onChoose}
+        isMultiple={Boolean(actions.onChooseSeveral && actions.keepsSeveral?.(row))} onChooseSeveral={actions.onChooseSeveral} />
     </div>}
     {/* A question with its own answers (Yes or No, a list) is answered from them: saved answers to other questions
         would only crowd them out. */}
     {row.suggestions && !filled && actions.onSuggest && !(isChoosable(row) && ownOptions(row.field)) && <Suggestions row={row} suggestions={row.suggestions} isFilling={actions.isFilling} onSuggest={actions.onSuggest} />}
-    {actions.onDraft && canDraft(row) &&
-      <DraftAnswer row={row} generate={actions.onDraft} isFilling={Boolean(actions.isFilling)} actionClassName={TEXT_ACTION} noteClassName={NOTE} />}
+    {actions.onDraft && canDraft(row, actions.draftCompany) &&
+      <DraftAnswer
+        key={JSON.stringify([actions.draftScope, row.field.frameId, row.field.formId, row.field.stableId ?? row.field.id, row.field.label, row.field.maxLength])}
+        row={row} generate={actions.onDraft} isFilling={Boolean(actions.isFilling)} actionClassName={TEXT_ACTION} noteClassName={NOTE}
+      />}
     {row.saveOffer && actions.onSave && <SaveAnswer row={row} isFilling={actions.isFilling} onSave={actions.onSave} />}
-    {row.canRetry && !filled && actions.onRetry && <div className="pl-[calc(var(--icon-md)+var(--spacing)*2)]">
-      <button type="button" data-slot="review-retry" className={TEXT_ACTION} disabled={actions.isFilling}
-        aria-label={`Try ${fieldLabel(row.field)} again`} onClick={() => actions.onRetry?.(row)}>Retry</button>
-    </div>}
   </li>;
 }
 
@@ -184,6 +215,13 @@ const SECTION_TITLE = "text-sm font-[700] text-[var(--color-text)]";
 const COUNT = "font-[450] text-[var(--color-text-3)]";
 /** A small action on a line: Replace, Replace all. */
 const TEXT_ACTION = "flex-none text-caption font-[600] text-[var(--color-primary)] hover:underline disabled:cursor-not-allowed disabled:opacity-50";
+/** The website's raised gradient primary and its neutral, for a draft's Apply and Discard (2026-12-10). */
+/** An AI answer under its question, lined up with the question's text. */
+const CONTEXTUAL = "grid gap-1.5 pt-1 pl-[calc(var(--icon-md)+var(--spacing)*2)]";
+/** The draft itself: the panel's text area, tall enough to read a paragraph, and taller at the BDE's pull. */
+const DRAFT_TEXT = `${INPUT} min-h-28 resize-y`;
+const DRAFT_APPLY = `${button("primary", "compact")} bg-[image:var(--gradient-primary)] enabled:hover:bg-[image:var(--gradient-primary-hover)] disabled:bg-none`;
+const DRAFT_DISCARD = `${button("secondary", "compact")} bg-[image:var(--gradient-neutral)] shadow-[var(--shadow-control)] enabled:hover:bg-[image:var(--gradient-neutral-hover)] disabled:bg-none disabled:shadow-none`;
 
 
 function Group({ title, count, rows, slot, action, ...actions }: RowActions & { title: string; count: string; rows: ReviewRow[]; slot?: string; action?: ReactNode }) {
@@ -229,8 +267,8 @@ function KeptGroup({ rows, isFilling, onGoTo, onReplace }: RowActions & { rows: 
 /** The form's fields and what each holds, as Simplify lists them once it has filled a form: what the form already held
  * that differs from the saved answers and answers to keep first, then the required fields and the optional ones, each in
  * the form's order, ticked once filled, then any upload the Resume and Cover letter sections don't stand for. Labels and values come from the employer's page and render as plain text. */
-export default function ReviewList({ rows, isFilling, onGoTo, onReplace, onListOptions, onChoose, onSuggest, onSave, onDraft, onRetry }: ReviewListProps) {
-  const actions = { onDraft, isFilling, onGoTo, onListOptions, onChoose, onSuggest, onSave, onRetry };
+export default function ReviewList({ rows, onReplace, ...actions }: ReviewListProps) {
+  const { isFilling, onSave } = actions;
   // Answers the BDE typed and can keep come first, in sight, until they're saved (07 Q58).
   // A saved one stays there, saying so, rather than folding away the moment it's kept.
   const isOffered = isOfferedIn(Boolean(onSave));

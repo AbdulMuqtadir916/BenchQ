@@ -2,6 +2,7 @@ import type { PageApi, WriteContext } from "../autofill/types";
 import { createFiller } from "./fill";
 import { addEntry } from "./entries";
 import { isExpiredPosting, readJob, readJobForSave } from "./job";
+import { readLinkedInDescription } from "./linkedin-description";
 import { readFields, scanDocument, waitForQuiet, type Registry } from "./scan";
 
 /** Injected into a connected tab's frames, in the extension's isolated world: the page's own scripts can't see it.
@@ -22,8 +23,10 @@ if (scope.__benchqAutofill?.version !== __PAGE_BUILD__) {
   /** Whether the tab is still connected to the application, user and connection number a write was asked for, checked
    * right before the page changes (plan v4, PR 1). */
   const canWrite = async (context: WriteContext) => {
+    const withinBudget = () => context.matchingUntil === undefined || context.matchingUntil > Date.now();
+    if (!withinBudget()) return false;
     const allowed = await chrome.runtime.sendMessage({ type: "benchq-check-fill", ...context }).catch(() => false);
-    return allowed === true;
+    return allowed === true && withinBudget();
   };
 
   scope.__benchqAutofill = {
@@ -39,7 +42,8 @@ if (scope.__benchqAutofill?.version !== __PAGE_BUILD__) {
     read: () => (registry ? { ...readFields(document, registry),
       ...(window === window.top && registry.entries.size === 0 && isExpiredPosting(document) ? { hasExpiredNotice: true } : {}) } : null),
     readJob: () => readJob(document),
-    readJobForSave: () => readJobForSave(document),
+    readJobForSave: (force?: boolean) => readJobForSave(document, force === true),
+    readLinkedInDescription: () => readLinkedInDescription(document),
     addEntry: async (kind, context) => (context && !await canWrite(context) ? false : addEntry(document, kind)),
     keepMemory: (key, memory) => { memories.set(key, memory); },
     recallMemory: (key) => memories.get(key) ?? null,

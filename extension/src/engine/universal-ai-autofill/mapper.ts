@@ -27,6 +27,18 @@ const SIGNAL_WEIGHTS: Array<{ key: keyof FieldSignals; weight: number }> = [
   { key: 'dataAttrs', weight: 0.35 },
 ];
 
+/** What a person reads. A keyword buried in a word there names nothing: "Affirmation" isn't a firm and "Capacity"
+ * isn't a city (2026-12-11). Attribute names run words together, so containment still counts in them. */
+const READ_SIGNALS = new Set<keyof FieldSignals>(['label', 'ariaLabel', 'placeholder', 'nearbyText', 'sectionHeading']);
+
+/** `keyword` runs along whole words, plural or not: "your company name" holds "companyname". */
+function holdsWords(tokens: string[], keyword: string): boolean {
+  return tokens.some((_, start) => tokens.slice(start).some((_, length) => {
+    const run = tokens.slice(start, start + length + 1).join('');
+    return run === keyword || run === `${keyword}s` || run === `${keyword}es`;
+  }));
+}
+
 function scoreAgainstSpec(signals: FieldSignals, spec: KindSpec): number {
   let best = 0;
 
@@ -55,7 +67,7 @@ function scoreAgainstSpec(signals: FieldSignals, spec: KindSpec): number {
           signalScore = Math.max(signalScore, 0.9);
           break;
         }
-        if (kw.length >= 4 && joined.includes(kw)) {
+        if (kw.length >= 4 && (READ_SIGNALS.has(key) ? holdsWords(tokens, kw) : joined.includes(kw))) {
           signalScore = Math.max(signalScore, 0.75);
         }
       }

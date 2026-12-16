@@ -38,6 +38,12 @@ export function AutofillToolbar({ summary, versionNumber, isDirty }: AutofillToo
           </span>
           <span>{summary.missing} remaining</span>
         </div>
+        {summary.commonBlank > 0 && (
+          <p data-slot="common-blank" className="text-sm text-[var(--color-text-2)]">
+            <span className="tabular text-body-strong text-[var(--color-text)]">{summary.commonBlank}</span>{" "}
+            {summary.commonBlank === 1 ? "question forms ask most is" : "questions forms ask most are"} still blank.
+          </p>
+        )}
         <div role="progressbar" aria-label="Questions complete" aria-valuemin={0} aria-valuemax={summary.total} aria-valuenow={summary.answered}
           className="h-2 overflow-hidden rounded-[var(--radius-full)] bg-[var(--color-surface-3)]">
           <div className="h-full rounded-[var(--radius-full)] bg-[image:var(--gradient-primary)] transition-[width] motion-reduce:transition-none"

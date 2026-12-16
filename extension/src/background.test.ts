@@ -24,11 +24,30 @@ async function open(connection = details): Promise<number> {
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
+const canWrite = (tabId: number, context: object) => new Promise<boolean>((resolve) => {
+  fake.runtime.onMessage.fire({ type: "benchq-check-fill", ...context }, { id: "extension-id", tab: { id: tabId } }, resolve);
+});
+
 beforeEach(async () => {
   fake = fakeChrome();
   vi.stubGlobal("chrome", fake);
   vi.resetModules();
   await import("./background");
+});
+
+it("authorizes queued AI mutations for the active tab run only and keeps ordinary writes available", async () => {
+  const tabId = await open();
+  const { generation, applicationId, userId } = stored(tabId)!;
+  const connection = { generation, applicationId, userId };
+  const context = { ...connection, matchingId: "run-one", matchingUntil: Date.now() + 1000 };
+  expect(await canWrite(tabId, context)).toBe(false);
+  expect(await send({ type: "start-ai-matching", tabId, context })).toEqual({ ok: true });
+  expect(await canWrite(tabId, context)).toBe(true);
+  expect(await canWrite(tabId, { ...context, matchingUntil: Date.now() - 1 })).toBe(false);
+  expect(await canWrite(tabId, { ...context, matchingId: "another-run" })).toBe(false);
+  await send({ type: "stop-ai-matching", tabId, matchingId: context.matchingId });
+  expect(await canWrite(tabId, context)).toBe(false);
+  expect(await canWrite(tabId, connection)).toBe(true);
 });
 
 describe("opening a job", () => {
@@ -124,7 +143,7 @@ describe("ending a connection", () => {
   it("remembers a job the BDE confirmed", async () => {
     connect(5);
     const confirmed = confirmationKey("https://boards.example.test/1", "Java Developer · Acme");
-    await send({ type: "confirm-host", tabId: 5, host: confirmed });
+    await send({ type: "confirm-host", tabId: 5, host: confirmed, applicationId: details.applicationId });
     expect(stored(5)?.confirmedHosts).toEqual([confirmed]);
   });
 
@@ -192,7 +211,8 @@ describe("following a tab", () => {
 
   it("keeps the connection on the job's own site and one where the BDE confirmed the job", async () => {
     const tabId = await open();
-    await send({ type: "confirm-host", tabId, host: confirmationKey("https://boards.example.test/1", "Java Developer · Acme") });
+    await send({ type: "confirm-host", tabId, applicationId: details.applicationId, generation: stored(tabId)?.generation,
+      host: confirmationKey("https://boards.example.test/1", "Java Developer · Acme") });
     fake.webNavigation.onCommitted.fire({ tabId, frameId: 0, url: "https://jobs.acme.test/2", transitionType: "typed" });
     fake.webNavigation.onCommitted.fire({ tabId, frameId: 0, url: "https://boards.example.test/2", transitionType: "typed" });
     await settle();
@@ -226,7 +246,23 @@ describe("a tab moved to another candidate's application (plan v4, PR 1)", () =>
     await send({ type: "disconnect-tab", tabId: 42 });
     await send({ type: "connect-tab", connection: forB, tabId: 42 });
     await send({ type: "connect-tab", connection: forB, tabId: 42 });
-    expect(stored(42)!.previous).toEqual({ applicationId: details.applicationId, candidateId: details.candidateId });
+    await send({ type: "disconnect-tab", tabId: 42 });
+    await send({ type: "connect-tab", connection: forB, tabId: 42 });
+    expect(stored(42)!.previous).toMatchObject({ applicationId: details.applicationId, candidateId: details.candidateId,
+      generation: expect.any(String), userId: details.userId });
+  });
+
+  it("rejects a stale host confirmation after A switches to B and back to A", async () => {
+    await send({ type: "connect-tab", connection: details, tabId: 42 });
+    const oldA = stored(42)!;
+    await send({ type: "connect-tab", connection: forB, tabId: 42 });
+    const reconnect = send({ type: "connect-tab", connection: details, tabId: 42 });
+    const confirm = send({ type: "confirm-host", tabId: 42, host: "old.example", applicationId: oldA.applicationId,
+      generation: oldA.generation });
+    await reconnect;
+    expect(await confirm).toEqual({ ok: false });
+    expect(stored(42)).toMatchObject({ applicationId: oldA.applicationId, confirmedHosts: [] });
+    expect(stored(42)?.generation).not.toBe(oldA.generation);
   });
 
   it("has none on a tab that only ever served one application", async () => {
@@ -332,6 +368,30 @@ it("uses the source click to open the panel and bind the destination to the save
   expect(fake.runtime.sendMessage).not.toHaveBeenCalled();
   vi.restoreAllMocks();
 });
+
+it("starts capture in the existing BenchQ tab when its LinkedIn preview loads", async () => {
+  const { BENCHQ_URL } = await import("./api");
+  const url = "https://www.linkedin.com/jobs/view/123";
+  const capture = vi.spyOn(await import("./linkedin-capture"), "captureLinkedInDescription").mockResolvedValue("saved");
+  try {
+    const sender = { id: "extension-id", url: BENCHQ_URL + "/firm/jobs", frameId: 0, tab: { id: 7, windowId: 4 } };
+    const message = { type: "linkedin-preview-loaded", postingId: "preview-posting", url };
+    fake.runtime.onMessage.fire(message, { ...sender, frameId: 4 }, vi.fn());
+    fake.runtime.onMessage.fire(message, { ...sender, url }, vi.fn());
+    const reply = await new Promise(resolve => fake.runtime.onMessage.fire(message, sender, resolve));
+    // What the capture did goes back to the BenchQ page (2026-12-10): saved, or a refused save's status.
+    expect(reply).toEqual({ outcome: "saved" });
+    expect(capture).toHaveBeenCalledExactlyOnceWith(7, url, "preview-posting");
+    expect(fake.tabs.create).not.toHaveBeenCalled();
+    expect(fake.sidePanel.open).not.toHaveBeenCalled();
+    capture.mockRejectedValueOnce(Object.assign(new Error("Only this candidate's BDE adds a job's posting."), { status: 403 }));
+    expect(await new Promise(resolve => fake.runtime.onMessage.fire(message, sender, resolve))).toEqual({ outcome: "failed", status: 403 });
+    capture.mockResolvedValueOnce(null);
+    expect(await new Promise(resolve => fake.runtime.onMessage.fire(message, sender, resolve))).toBeNull();
+  } finally {
+    capture.mockRestore();
+  }
+});
 it.each([
   ["binds an Adzuna tracking redirect", "https://www.adzuna.com/land/ad/42", "https://www.adzuna.com/details/42?i=1", true],
   ["does not bind a different Taleo requisition in the same tab", "https://acme.taleo.net/careersection/2/jobdetail.ftl?job=25000123", "https://acme.taleo.net/careersection/2/jobdetail.ftl?job=25000124", false],
@@ -403,6 +463,49 @@ it("asks the panel in the job page's window whether BenchQ is open there", async
     { id: "extension-id", url: "https://jobs.example.test/42", frameId: 0, tab: { id: 7, windowId: 4 } }, resolve));
   expect(fake.runtime.sendMessage).toHaveBeenCalledWith({ type: "panel-window", windowId: 4 });
   expect(reply).toBe(true);
+});
+
+it("saves a job the website didn't save on Open source, then opens it in the panel (2026-12-10)", async () => {
+  const api = await import("./api");
+  const url = "https://jobs.example.test/apply/42";
+  vi.spyOn(api, "getSession").mockResolvedValue({ principal: { kind: "firm", role: "BDE", user_id: "user-1" } });
+  let isSaved = false;
+  const save = vi.spyOn(api, "saveCandidateJob").mockImplementation(async () => {
+    isSaved = true;
+    return { id: "app-1", job_id: "job-42", candidate_id: "candidate-1", status: "saved" };
+  });
+  vi.spyOn(api, "getSavedApplications").mockImplementation(async () => isSaved ? [{
+    id: "app-1", candidate_id: "candidate-1", job_id: "job-42", status: "saved", title: "Engineer", company: "Example", location: null, url,
+  }] : []);
+  fake.webNavigation.getAllFrames.mockResolvedValue([{ frameId: 0, url }]);
+  vi.useFakeTimers({ toFake: ["setTimeout"] });
+  const reply = new Promise(resolve => fake.runtime.onMessage.fire(
+    { type: "source-click", candidateId: "candidate-1", jobId: "job-42", url },
+    { id: "extension-id", url: api.BENCHQ_URL, frameId: 0, tab: { id: 7, windowId: 4 } }, resolve));
+  await vi.runAllTimersAsync();
+  expect(await reply).toBe(true);
+  vi.useRealTimers();
+  expect(save).toHaveBeenCalledExactlyOnceWith("candidate-1", "job-42");
+  expect(stored(101)).toMatchObject({ candidateId: "candidate-1", applicationId: "app-1", userId: "user-1" });
+  vi.restoreAllMocks();
+});
+
+it("doesn't save a job from a link that names no candidate", async () => {
+  const api = await import("./api");
+  const url = "https://jobs.example.test/apply/42";
+  vi.spyOn(api, "getSession").mockResolvedValue({ principal: { kind: "firm", role: "BDE", user_id: "user-1" } });
+  const save = vi.spyOn(api, "saveCandidateJob");
+  vi.spyOn(api, "getSavedApplications").mockResolvedValue([]);
+  fake.webNavigation.getAllFrames.mockResolvedValue([{ frameId: 0, url }]);
+  vi.useFakeTimers({ toFake: ["setTimeout"] });
+  const reply = new Promise(resolve => fake.runtime.onMessage.fire({ type: "source-click", jobId: "job-42", url },
+    { id: "extension-id", url: api.BENCHQ_URL, frameId: 0, tab: { id: 7, windowId: 4 } }, resolve));
+  await vi.runAllTimersAsync();
+  await reply;
+  vi.useRealTimers();
+  expect(save).not.toHaveBeenCalled();
+  expect(stored(101)).toBeUndefined();
+  vi.restoreAllMocks();
 });
 
 it("keeps a connection made for the tab while the source lookup ran", async () => {

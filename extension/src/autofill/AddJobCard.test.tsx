@@ -76,6 +76,24 @@ describe("adding the job on this page", () => {
     expect(host.querySelector("[data-slot='add-job']")).toBeNull();
   });
 
+  it("says to fill by hand a form on a page that isn't a job's, which BenchQ can't autofill (2026-12-10)", async () => {
+    vi.mocked(readJobPage).mockResolvedValue({ ...page, isJobPage: false, hasForm: true });
+    await show();
+    expect(host.textContent).toContain("Fill this form manually");
+    expect(host.textContent).toContain("BenchQ couldn’t run Autofill on this page.");
+    expect(host.querySelector("[data-slot='add-job']")).toBeNull();
+  });
+
+  it("reads a page BenchQ doesn't know as a job's as one when the BDE says so, its fields open to check (2026-12-10)", async () => {
+    vi.mocked(readJobPage).mockResolvedValue({ ...page, isJobPage: false, hasForm: true });
+    await show();
+    expect(host.querySelector("[data-slot='add-job']")).toBeNull();
+    vi.mocked(readJobPage).mockResolvedValue(page);
+    await click("read-as-job");
+    expect(readJobPage).toHaveBeenLastCalledWith(7, undefined, true);
+    expect(inputOf("Location")).not.toBeNull();
+  });
+
   it("says when it shows a job, so the panel is the page that adds it, and opens the posting's own page on request", async () => {
     vi.mocked(readJobPage).mockResolvedValue(page);
     const onShown = vi.fn();
@@ -142,6 +160,15 @@ describe("adding the job on this page", () => {
     expect(host.querySelector("img")?.getAttribute("src")).toBe("https://acme.example/logo.png");
     expect(host.querySelector("textarea")).not.toBeNull();
     expect(host.querySelector<HTMLButtonElement>("[data-slot='add-job-run']")?.disabled).toBe(true);
+    expect(host.textContent).toContain("BenchQ couldn’t read the description on this page. Add what’s missing above, then save.");
+  });
+
+  it("says which details it couldn't read, and says it in the full details too (a Keka page, 2026-12-11)", async () => {
+    vi.mocked(readJobPage).mockResolvedValue({ ...page, company: "", description: "" });
+    await show();
+    expect(host.textContent).toContain("BenchQ couldn’t read the company and the description on this page.");
+    await click("add-job-more");
+    expect(host.textContent).toContain("Go back to add what’s missing.");
   });
 
   it("adds nothing until the BDE chooses Save", async () => {
@@ -321,6 +348,27 @@ describe("what the card says the page stated, before the BDE adds the job", () =
 });
 
 describe("editing the job before saving it", () => {
+  it("saves what the page states about the employer, but not for a company the BDE renamed it to (2026-12-10)", async () => {
+    vi.mocked(missingAccess).mockResolvedValue(null);
+    const companyProfile = { website: "https://acmebank.example/", industry: "Banking" };
+    vi.mocked(readJobPage).mockResolvedValue({ ...page, companyProfile });
+    vi.mocked(addJob).mockResolvedValue({ id: "app-8", status: "saved", job_created: true, application_created: true } as never);
+    await show();
+    await click("add-job-run");
+    expect(addJob).toHaveBeenLastCalledWith("cand-1", expect.objectContaining({ company: "Acme Bank", companyProfile }));
+    await act(async () => { root!.unmount(); });
+    root = null;
+    vi.mocked(addJob).mockClear();
+    await show();
+    await click("add-job-edit");
+    await type(inputOf("Company"), "Globex");
+    await click("add-job-done");
+    await click("add-job-run");
+    expect(addJob).toHaveBeenCalledOnce();
+    expect(vi.mocked(addJob).mock.calls[0]![1]).toMatchObject({ company: "Globex" });
+    expect(vi.mocked(addJob).mock.calls[0]![1]).not.toHaveProperty("companyProfile");
+  });
+
   it("edits the description as text, keeps the edits through a later reading of the page, and saves what the BDE wrote", async () => {
     vi.mocked(missingAccess).mockResolvedValue(null);
     vi.useFakeTimers();

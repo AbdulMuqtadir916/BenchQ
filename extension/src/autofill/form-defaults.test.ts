@@ -1,11 +1,8 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { initialsOf, todayFor } from "./form-defaults";
+import { describe, expect, it } from "vitest";
 import { optionFor } from "./options";
 import { answersFromResume } from "./resume-answers";
 import { buildReview } from "./review";
 import type { BankEntry, TabField } from "./types";
-
-/** Form defaults (plan v4, PR 10): consents, signatures and the signing date. Self-ID has none (decided 2026-12-07). */
 
 let next = 0;
 const clues = { name: "", id: "", placeholder: "", ariaLabel: "", nearbyText: "", sectionHeading: "", className: "", dataAttrs: "" };
@@ -20,29 +17,24 @@ const bank = answersFromResume([edited("full-name", "Full name", "Priya Ravi Sha
 const review = (fields: TabField[], answers: BankEntry[] = bank) => buildReview(fields, answers, { title: "QA Engineer", company: "Acme" });
 const row = (asked: TabField, answers: BankEntry[] = bank) => review([asked], answers)[0]!;
 
-describe("consents (plan v4, PR 10)", () => {
+describe("consents are agreed to, opt-ins left, signatures the BDE's (decided 2026-12-10)", () => {
   it.each([
     "I agree to the terms and conditions", "I have read and acknowledge the privacy notice",
     "I certify that the information in this application is true and complete", "Background check disclosure and authorization",
-    "I acknowledge the above", "By checking this box I confirm this is my electronic signature",
-  ])("ticks a required consent box: %s", (label) => {
-    expect(row(field(label, { kind: "checkbox", required: true }))).toMatchObject({ status: "ready", proposed: "Checked", isDefault: true });
-  });
-
-  it("ticks an acknowledgement the form didn't mark as required", () => {
-    expect(row(field("I acknowledge that I have read the privacy policy", { kind: "checkbox" }))).toMatchObject({ status: "ready", isDefault: true });
+    "I acknowledge the above",
+  ])("ticks a consent box, required or not: %s", (label) => {
+    for (const required of [false, true]) {
+      expect(row(field(label, { kind: "checkbox", required }))).toMatchObject({ status: "ready", proposed: "Checked", isDefault: true });
+    }
   });
 
   it.each([
     "I agree to receive marketing emails", "Send me job alerts by text message", "Join our talent community",
-    "I consent to Acme keeping my details for future opportunities", "I agree to share my information with partners",
-  ])("leaves an optional opt-in unticked: %s", (label) => {
-    expect(row(field(label, { kind: "checkbox" }))).toMatchObject({ status: "same", proposed: "Not checked", isDefault: true });
-  });
-
-  it("ticks an opt-in the form won't submit without", () => {
-    expect(row(field("I agree to receive text messages about my application", { kind: "checkbox", required: true })))
-      .toMatchObject({ status: "ready", proposed: "Checked", isDefault: true });
+    "I consent to Acme keeping my details for future opportunities",
+  ])("leaves an opt-in unticked, required or not: %s", (label) => {
+    for (const required of [false, true]) {
+      expect(row(field(label, { kind: "checkbox", required }))).toMatchObject({ status: "same", proposed: "Not checked", isDefault: true });
+    }
   });
 
   it("answers a consent asked as a choice with the answer that agrees", () => {
@@ -51,6 +43,9 @@ describe("consents (plan v4, PR 10)", () => {
     expect(row(field("Privacy notice", { kind: "select", options: options("I do not agree", "I agree") }))).toMatchObject({ proposed: "I agree" });
     expect(row(field("Do you agree to the terms?", { kind: "combobox" })))
       .toMatchObject({ status: "ready", write: { type: "choice", value: "Yes" }, isDefault: true });
+    // Accenture Federal's "Affirmation" dropdown, its words under it (2026-12-11).
+    expect(row(field("Affirmation", { kind: "combobox", required: true })))
+      .toMatchObject({ status: "ready", write: { type: "choice", value: "Yes", also: expect.arrayContaining(["I agree"]) }, isDefault: true });
   });
 
   it("keeps a known question's saved answer first, and agrees when there's none", () => {
@@ -59,6 +54,7 @@ describe("consents (plan v4, PR 10)", () => {
     expect(row(asked(), declined)).toMatchObject({ proposed: "No" });
     expect(row(asked(), declined).isDefault).toBeUndefined();
     expect(row(asked(), [])).toMatchObject({ status: "ready", proposed: "Yes", isDefault: true });
+    expect(row({ ...asked(), current: "No" }, [])).toMatchObject({ field: { current: "No" } });
   });
 
   it("never writes the work authorization into a background-check disclosure", () => {
@@ -66,46 +62,22 @@ describe("consents (plan v4, PR 10)", () => {
     expect(row(field("Disclosure and Authorization", { kind: "checkbox", required: true }), answers))
       .toMatchObject({ proposed: "Checked", isDefault: true });
   });
-});
 
-describe("signatures and the signing date (plan v4, PR 10)", () => {
-  beforeEach(() => {
-    vi.useFakeTimers({ toFake: ["Date"] });
-    vi.setSystemTime(new Date(2026, 11, 7, 10));
+  it("leaves a box ticked as an electronic signature to the BDE", () => {
+    const result = row(field("By checking this box I confirm this is my electronic signature", { kind: "checkbox", required: true }));
+    expect(result).toMatchObject({ status: "manual", field: { requiresOnPage: true } });
+    expect(result.write).toBeUndefined();
   });
-  afterEach(() => { vi.useRealTimers(); });
 
-  it("signs with the candidate's full name, and initials from it", () => {
-    expect(review([field("Signature"), field("Type your full name as your electronic signature"), field("Initials", { maxLength: 4 })])
-      .map(({ status, proposed, isDefault }) => [status, proposed, isDefault])).toEqual([
-      ["ready", "Priya Ravi Sharma", true], ["ready", "Priya Ravi Sharma", true], ["ready", "PRS", true],
+  it("leaves signatures, initials and associated dates untouched", () => {
+    const rows = review([
+      field("Signature"), field("Date", { kind: "date" }),
+      field("Type your full name as your electronic signature"), field("Initials"),
+      field("Date signed"), field("Phone"), field("Date"),
     ]);
-  });
-
-  it("leaves a signature to the BDE when the candidate's name isn't saved", () => {
-    expect(row(field("Signature"), [])).toMatchObject({ status: "manual" });
-  });
-
-  it("gives the signing date today's date in the field's format", () => {
-    expect(review([
-      field("Today's date", { clues: { ...clues, placeholder: "MM/DD/YYYY" } }),
-      field("Date signed", { clues: { ...clues, placeholder: "DD/MM/YYYY" } }),
-      field("Signature date", { kind: "date" }),
-      field("Date of signature"),
-    ]).map(({ proposed }) => proposed)).toEqual(["12/07/2026", "07/12/2026", "2026-12-07", "12/07/2026"]);
-  });
-
-  it("takes a bare Date beside a signature as the signing date, and leaves one elsewhere", () => {
-    const rows = review([field("Signature"), field("Date", { kind: "date" }), field("Phone"), field("Date")]);
-    expect(rows[1]).toMatchObject({ proposed: "2026-12-07", isDefault: true });
-    expect(rows[3]!.isDefault).toBeUndefined();
-  });
-
-  it("formats dates and initials", () => {
-    const now = new Date(2026, 0, 5);
-    expect(todayFor(field("Date", { hints: "m/d/yyyy" }), now)).toBe("1/5/2026");
-    expect(todayFor(field("Date", { clues: { ...clues, placeholder: "yyyy-mm-dd" } }), now)).toBe("2026-01-05");
-    expect(initialsOf("Martin Luther King, Jr.")).toBe("MLK");
+    expect(rows.slice(0, 5).map(({ field, status, write }) => [field.requiresOnPage, status, write]))
+      .toEqual(Array(5).fill([true, "manual", undefined]));
+    expect(rows[6]!.field.requiresOnPage).toBeUndefined();
   });
 });
 

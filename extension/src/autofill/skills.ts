@@ -10,10 +10,20 @@ export function skillAnswer(label: string, facts: SkillFact[]): string | null | 
   const used = /^have you (?:used|worked with) (.+)$/.exec(question);
   if (!test && !years && !used) return undefined;
   const name = (test?.[4] ?? years?.[2] ?? used?.[1])!;
-  const matches = facts.filter(skill => [skill.name, ...skill.aliases].some(alias => alias.toLowerCase() === name));
-  if (matches.length !== 1) return null;
-  const fact = matches[0]!;
   const scope = test?.[3] ?? years?.[1];
+  const matching = (wording: string) => facts.filter(skill => [skill.name, ...skill.aliases].some(alias => alias.toLowerCase() === wording));
+  const matches = matching(name);
+  if (matches.length !== 1) {
+    if (matches.length || years || test?.[1] || scope || /\b(?:not|without|except)\b/.test(name)) return null;
+    const and = /\s+and\s+/.test(name);
+    const or = /\s+or\s+/.test(name);
+    if (and === or) return null;
+    const clauses = name.split(and ? /\s+and\s+/ : /\s+or\s+/);
+    if (clauses.length > 5 || clauses.some(clause => !/^[a-z0-9.+# -]+$/i.test(clause))) return null;
+    return (and ? clauses.every(clause => matching(clause).length === 1)
+      : clauses.some(clause => matching(clause).length === 1)) ? "Yes" : null;
+  }
+  const fact = matches[0]!;
   if (scope === "production " || (scope && !fact.professional)) return null;
   const duration = scope ? fact.professional_years : fact.years;
   if (years) return duration == null ? null : String(duration);

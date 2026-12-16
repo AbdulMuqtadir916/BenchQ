@@ -2,6 +2,7 @@ import { isCallingCode } from "./countries";
 import { holdsSensitiveNumber } from "./never-fill";
 import { KEY_TYPES } from "./answer-keys";
 import { fieldLabel } from "./form-memory";
+import { educationWording } from "./education-question";
 import { matchBank } from "./match";
 import { typeOf } from "./review";
 import { normalize, questionOf } from "./text";
@@ -22,11 +23,13 @@ export type SaveOffer = { label: string; change: SaveChange };
 
 type Kind = "text" | "number" | "boolean" | "date";
 
+const EDUCATION_TYPES: ReadonlySet<string> = new Set(["education-degree", "education-school", "graduation-year"]);
+
 /** BenchQ's own questions a typed value can stand for, by key, and what each takes. */
 const SAVABLE: Record<string, Kind> = {
-  "full-name": "text", email: "text", phone: "text", "linkedin-url": "text", "github-url": "text", "address-city": "text",
+  phone: "text", "linkedin-url": "text", "github-url": "text", "address-city": "text",
   "address-region": "text", "address-country": "text", "current-company": "text", "current-title": "text",
-  "education-degree": "text", "education-school": "text", "graduation-year": "number", "years-experience": "number",
+  "years-experience": "number",
   "pay-rate": "number", "notice-period-days": "number", "relocation-willing": "boolean", "start-date": "date",
   "work-auth-expiry": "date", "professional-title": "text",
   // The personal and screening questions the BDE answers (decided 2026-11-11, the floor rate 2026-11-12), as the
@@ -37,7 +40,7 @@ const SAVABLE: Record<string, Kind> = {
   "salary-expectation": "number", "floor-rate": "number", "onsite-work": "boolean", "willing-to-travel": "text",
   commute: "boolean", "over-18": "boolean", "criminal-history": "boolean", "background-check": "boolean",
   "drug-test": "boolean", "security-clearance": "text", "non-compete": "boolean", "government-work": "boolean",
-  "relative-at-company": "boolean", "former-employee": "boolean", accommodations: "boolean",
+  "relative-at-company": "boolean", "government-official": "boolean", "us-eastern-hours": "boolean", "clearance-eligible": "boolean", "open-source": "boolean", "consent-sms": "boolean", "consent-whatsapp": "boolean", "consent-marketing": "boolean", "consent-future-roles": "boolean", "consent-share-partners": "boolean", "consent-ai-notetaker": "boolean", "former-employee": "boolean", accommodations: "boolean",
   "essential-functions": "boolean",
 };
 const KEY_OF_TYPE = new Map(Object.entries(KEY_TYPES).flatMap(([key, type]) => (type && key in SAVABLE ? [[type, key] as const] : [])));
@@ -87,6 +90,19 @@ function valueFor(key: string, typed: string): unknown {
   }
 }
 
+/** Answers that go with Mark applied by default (2026-12-13): a screening answer BenchQ didn't have, never a change to
+ * one it had, personal details, or an essay or answer written for this one job. */
+const PERSONAL_KEYS = new Set(["preferred-name", "middle-name", "previous-names", "address-line1", "address-line2", "address-postal",
+  "address-county", "address-city", "address-region", "address-country", "portfolio-url", "phone", "phone-type", "email", "full-name",
+  "linkedin-url", "github-url"]);
+export function isNewScreeningAnswer(row: ReviewRow): boolean {
+  const offer = row.saveOffer;
+  if (typeof offer !== "object" || offer.label !== "Save for next time") return false;
+  if (row.field.kind === "textarea" || row.field.current.trim().length > 150) return false;
+  const edited = "edit" in offer.change ? Object.keys(offer.change.edit ?? {}) : [];
+  return !edited.some((key) => PERSONAL_KEYS.has(key));
+}
+
 const label = (saved: string | undefined, typed: string) => (saved ? `Update the saved answer (${saved} → ${typed})` : "Save for next time");
 
 /** What saving `row`'s typed value would do, or null when there's nothing to offer. `built` holds, by key, the built
@@ -95,7 +111,7 @@ const label = (saved: string | undefined, typed: string) => (saved ? `Update the
 export function saveOffer(row: ReviewRow, bank: BankEntry[], built: ReadonlyMap<string, unknown>,
   answered?: ReadonlyMap<string, unknown>): SaveOffer | null {
   const typed = row.field.current.trim();
-  if (!typed || typed.length > MAX_ANSWER || row.status === "blocked" || row.isUnsaved || row.field.kind === "file"
+  if (!typed || typed.length > MAX_ANSWER || row.status === "blocked" || row.isUnsaved || row.field.requiresOnPage || row.field.kind === "file"
     || holdsSensitiveNumber(typed)) return null;
   const type = typeOf(row.field);
   // A phone number the form wrote its own way (spaced, dashed, or with the country code it puts in front) is the number
@@ -104,6 +120,8 @@ export function saveOffer(row: ReviewRow, bank: BankEntry[], built: ReadonlyMap<
   // A form asking one of BenchQ's questions word for word asks that question, whatever kind of field it looks like:
   // "What is your professional title?" is the headline, not the job held.
   const asked = normalize(questionOf(fieldLabel(row.field)));
+  // Education answers come from the résumé's Education records alone (2026-12-10): nothing typed for one is saved.
+  if (educationWording(row.field.label) || (type && EDUCATION_TYPES.has(type))) return null;
   const exact = new Set(bank.flatMap((entry) => (entry.key && normalize(questionOf(entry.question)) === asked ? [entry.key] : [])));
   if (exact.size === 1 || type) {
     const key = exact.size === 1 ? [...exact][0] : KEY_OF_TYPE.get(type!);

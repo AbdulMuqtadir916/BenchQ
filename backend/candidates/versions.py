@@ -15,6 +15,8 @@ permission checked under the lock can't change before the commit. Nothing here c
   the row stays with `deleted_at`, out of every list and the workflow, so its text and its number are kept.
 """
 import copy
+import hashlib
+import json
 import uuid
 from dataclasses import dataclass, field
 from datetime import date
@@ -180,16 +182,27 @@ def version_json(row: Resume, *, with_content: bool = False) -> dict:
 def opened_json(row: Resume, candidate, *, with_autofill: bool = False, editor: bool = False) -> dict:
     """One version as it is opened: its content and, with `with_autofill` (`?autofill=true`), its autofill, built
     for this read (`autofill.merged`: nothing is written), as the Autofill screen reads it with `editor`. Only these
-    answers carry it, never the list or a save."""
-    out = version_json(row, with_content=True)
+    answers carry it, never the list or a save. The name and email are the candidate's, whatever an older version
+    stored (07 Q68; a version saved before they changed showed others, 2026-12-10)."""
+    out = {**version_json(row, with_content=True), **fixed_identity(candidate)}
     if with_autofill:
         out["autofill"] = autofill.merged(candidate, row, editor=editor)
         if not editor:
+            from backend.candidates.autofill_catalogue import custom_key
             from backend.candidates.autofill_skills import skill_index
             import os
+            for answer in out["autofill"]:
+                if answer["kind"] == autofill.CUSTOM:
+                    answer["routing_key"] = custom_key(row.id, answer["question"])
             out["skill_index"] = skill_index(out)
-            out["autofill_features"] = {"routing": os.getenv("BENCHQ_AUTOFILL_AI") == "on",
-                                        "drafts": os.getenv("BENCHQ_AUTOFILL_AI") == "on" and os.getenv("BENCHQ_AUTOFILL_DRAFTS") == "on"}
+            ai_enabled = os.getenv("BENCHQ_AUTOFILL_AI") == "on"
+            out["autofill_features"] = {"routing": ai_enabled,
+                                        "routing_version": 2,
+                                        "drafts": ai_enabled and os.getenv("BENCHQ_AUTOFILL_DRAFTS") == "on",
+                                        "draft_context": True}
+            if ai_enabled:
+                out["autofill_features"].update(contextual=True, context_revision=hashlib.sha256(
+                    json.dumps(out["autofill"], sort_keys=True, default=str).encode()).hexdigest())
     return out
 
 
@@ -371,7 +384,9 @@ def save_autofill(db, actor: User, candidate, row: Resume, change: dict, *, only
 
 def save_version(db, actor: User, candidate, source: Resume, submitted: dict) -> Saved:
     """The next version of `source`'s résumé with `submitted` as its content (§4.3)."""
-    if not _same_identity(candidate, submitted):
+    # The candidate's name and email, or the ones an older version still carries (opened before they changed): the
+    # save takes the candidate's either way (2026-12-10). Any other name or email is refused.
+    if not (_same_identity(candidate, submitted) or _same_identity(source, submitted)):
         raise _bad("The candidate's name and email can't be changed.")
     before = content_of(source)
     content = {**_with_ids(before, submitted), **fixed_identity(candidate)}

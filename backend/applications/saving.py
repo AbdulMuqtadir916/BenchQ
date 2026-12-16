@@ -16,7 +16,7 @@ from urllib.parse import parse_qsl, urlsplit
 
 from sqlalchemy import func
 
-from backend.applications.postings import ADDED_SOURCES, job_hash, posting_job, read_content
+from backend.applications.postings import ADDED_SOURCES, company_profile, job_hash, posting_job, read_content
 from backend.auth.ledger import record
 from backend.auth.scoping import scoped
 from backend.models.db import Application, utcnow
@@ -104,6 +104,10 @@ def add_job(db, *, firm_id, actor, candidate, source: str, job: dict, admit=None
     if source not in ADDED_SOURCES:
         raise ValueError(f"unknown source {source!r}")
     content = {key: _clean(value) for key, value in job.items() if value not in (None, "")}
+    # What the page states about the company, cleaned as it is read back (2026-12-10); nothing when it states nothing.
+    profile = company_profile(content.pop("company_profile", None))
+    if profile:
+        content["company_profile"] = profile
     fields = read_content(source, content)
     digest = job_hash(fields.company, fields.title, fields.description)
     existing = scoped(db, JobPosting, firm_id).filter(JobPosting.candidate_id == candidate.id,
@@ -157,7 +161,8 @@ def ensure_saved(db, *, firm_id, actor, candidate, posting) -> tuple[Application
     now = datetime.now(timezone.utc)
     app = Application(firm_id=firm_id, candidate_id=candidate.id, job_id=posting.id, resume_id=None,
                       submitted_by_user_id=None, status="saved", applied_at=None,
-                      status_transitions=[{"from": None, "to": "saved", "at": now.isoformat(), "source": "ui"}])
+                      status_transitions=[{"from": None, "to": "saved", "at": now.isoformat(), "source": "ui",
+                                           "actor_user_id": str(actor.id)}])
     db.add(app)
     db.flush()
     app.applied_at = None       # the column's default would stamp it; a Saved draft isn't a submission

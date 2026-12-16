@@ -34,17 +34,20 @@ from sqlalchemy.orm import Session as DbSession
 from backend.api.render_shared import _get_browser
 from backend.api.routes_auth import current_principal
 from backend.api.routes_candidates import _candidate, _member_of
+from backend.applications.postings import posting_job
 from backend.auth.policy import can_change_resume, can_manage_resume, require
+from backend.auth.scoping import scoped
 from backend.match import store as match_store
 from backend.auth.sessions import Principal
 from backend.candidates import autofill as autofill_answers
 from backend.candidates import autofill_assist as assist
+from backend.candidates import autofill_catalogue, autofill_context
 from backend.candidates import identity_check
 from backend.candidates import resume_file, upload_limit, versions
 from backend.candidates.profile_links import ProfileLink
 from backend.candidates.parse import DOCX_MIME, MAX_BYTES, PDF_MIME, extract_text, file_kind, read_resume
 from backend.models.candidates import ResumeParse, file_sha256
-from backend.models.db import get_db
+from backend.models.db import Application, Resume, get_db
 from backend.models.tenancy import User
 from backend.problem import RESUME_FILE_FAILED, Problem
 
@@ -183,21 +186,58 @@ def _assist_version(db, firm_id, candidate_id, resume_id, principal):
     candidate = _candidate(db, firm_id, principal, candidate_id)
     if not can_manage_resume(principal, candidate):
         raise _forbidden()
-    return versions.candidate_version(db, candidate, resume_id)
+    return candidate, versions.candidate_version(db, candidate, resume_id)
+
+
+def _assist_job(db, candidate, version, application_id):
+    if application_id is None:
+        return None
+    application = scoped(db, Application, candidate.firm_id).filter(
+        Application.id == application_id, Application.candidate_id == candidate.id,
+    ).first()
+    if application is None or version.job_id is not None and version.job_id != application.job_id:
+        raise HTTPException(404, "Application not found.")
+    return posting_job(application.posting)
 
 
 @router.post("/{resume_id}/autofill/route")
 async def route_questions(firm_id: uuid.UUID, candidate_id: uuid.UUID, resume_id: uuid.UUID, body: assist.RoutingBatch,
                           principal: Principal = Depends(require("resume.edit")), db: DbSession = Depends(get_db)):
-    version = _assist_version(db, firm_id, candidate_id, resume_id, principal)
-    return await assist.route(db, firm_id, body.fields, version.full_name)
+    candidate, version = _assist_version(db, firm_id, candidate_id, resume_id, principal)
+    name = version.full_name or ""
+    if body.version == 3 and assist.enabled():
+        content = versions.content_of(version)
+        base = None
+        if version.category == "TAILORED" and version.base_resume_id is not None:
+            base = scoped(db, Resume, candidate.firm_id).filter(
+                Resume.candidate_id == candidate.id, Resume.base_resume_id == version.base_resume_id,
+                Resume.category == "BASE", Resume.version == 1, Resume.deleted_at.is_(None),
+            ).first()
+        candidate_name = candidate.full_name or ""
+        context = autofill_context.saved_context(
+            autofill_answers.merged(candidate, version), content, candidate_name=candidate_name,
+            base_entries=autofill_answers.merged(candidate, base) if base is not None else (),
+            base_content=versions.content_of(base) if base is not None else None,
+        )
+        job = _assist_job(db, candidate, version, body.application_id)
+        return await assist.route(db, firm_id, body.fields, f"{name} {candidate_name}", context=context,
+                                  job_context=autofill_context.clean_job(job, content, candidate_name))
+    catalogue = None
+    if body.version == 2 and assist.enabled():
+        catalogue = autofill_catalogue.catalogue_of(
+            autofill_answers.merged(candidate, version), version.id, name.casefold().split(),
+        )
+    return await assist.route(db, firm_id, body.fields, name, catalogue=catalogue)
 
 
 @router.post("/{resume_id}/autofill/draft")
 async def draft_question(firm_id: uuid.UUID, candidate_id: uuid.UUID, resume_id: uuid.UUID, body: assist.DraftRequest,
                          principal: Principal = Depends(require("resume.edit")), db: DbSession = Depends(get_db)):
-    version = _assist_version(db, firm_id, candidate_id, resume_id, principal)
-    return await assist.draft(db, firm_id, body, versions.content_of(version))
+    candidate, version = _assist_version(db, firm_id, candidate_id, resume_id, principal)
+    job = _assist_job(db, candidate, version, body.application_id)
+    # The same current overrides and custom answers as the extension sees. The draft uses only relevant professional text.
+    bank = autofill_answers.merged(candidate, version) if assist.grounded_drafts_enabled() else []
+    return await assist.draft(db, firm_id, body, versions.content_of(version), bank=bank, job=job)
 
 
 class AutofillIn(BaseModel):
@@ -213,6 +253,7 @@ class AutofillIn(BaseModel):
     add: dict[str, str] = Field(default_factory=dict)
     remove: list[str] = Field(default_factory=list)
     only_this: bool = False
+    location_guard: bool = False
 
 
 @router.patch("/{resume_id}/autofill", summary="Change a résumé version's autofill answers")
@@ -229,13 +270,17 @@ def save_resume_autofill(firm_id: uuid.UUID, candidate_id: uuid.UUID, resume_id:
     row = versions.candidate_version(db, candidate, resume_id)
     today = date.today()
     try:
-        change = autofill_answers.checked_change(body.edit, body.reset, body.add, body.remove)
-        if missing := [key for key in change["edit"] if key not in body.built]:
+        current = autofill_answers.shown(candidate, row, today) if autofill_answers.CONTACT_KEYS.intersection(body.edit) else None
+        change = autofill_answers.checked_change(body.edit, body.reset, body.add, body.remove, current=current)
+        touched = [*change["edit"], *change["reset"]]
+        dependencies = autofill_answers.LOCATION_KEYS if body.location_guard else ()
+        if missing := [key for key in dict.fromkeys([*change["edit"], *dependencies]) if key not in body.built]:
             raise autofill_answers.Refused(f"Send the built answer you were shown for {', '.join(missing)}.")
-        if missing := [key for key in [*change["edit"], *change["reset"]] if key not in body.answered]:
+        if missing := [key for key in dict.fromkeys([*touched, *dependencies]) if key not in body.answered]:
             raise autofill_answers.Refused(f"Send the answer you were shown for {', '.join(missing)}.")
         if autofill_answers.unseen(candidate, row, change["edit"], body.built, today, answered=body.answered,
-                                   reset=change["reset"], added=change["add"], removed=change["remove"]):
+                                   reset=change["reset"], added=change["add"], removed=change["remove"],
+                                   dependencies=dependencies):
             raise HTTPException(status_code=409, detail="An answer changed since you opened this page. Reload it "
                                                         "and make your change again.")
         changed = versions.save_autofill(db, actor, candidate, row, change, only_this=body.only_this, today=today)
@@ -270,7 +315,7 @@ async def _printed(page_html: str, page_format) -> bytes:
         await page.close()
 
 
-def _file_or_page(firm_id, candidate_id, resume_id, kind, principal, db: DbSession):
+def _file_or_page(firm_id, candidate_id, resume_id, kind, design, principal, db: DbSession):
     """The route's synchronous part, run in a worker thread so the event loop never waits on the database: the checks,
     the version, then its file (as uploaded, or Word made here) or the page to print with what goes with it. Reads only,
     so nothing is written from a GET; the transaction ends before Chromium is waited on, so a slow print holds no
@@ -282,9 +327,14 @@ def _file_or_page(firm_id, candidate_id, resume_id, kind, principal, db: DbSessi
     kept = versions.uploaded_file(db, candidate, row)
     if kept is not None and (kind is None or kept.mime_type == wanted):
         return _file_response(kept.content, kept.mime_type, kept.file_name, "uploaded")
+    # A file made from the text carries the profile's name and email, as the editor's page does (07 Q68): an upload's
+    # version keeps whatever its document said (2026-12-11: "JOHN DOE" in a Word file). Detached: a read writes nothing.
+    db.expunge(row)
+    for field, value in versions.fixed_identity(candidate).items():
+        setattr(row, field, value)
     if wanted == DOCX_MIME:
         try:
-            content = resume_file.docx(row)
+            content = resume_file.docx(row, template=design)
         except Exception as e:  # noqa: BLE001  (python-docx's errors have no common base)
             _not_made(row.id, e)
         return _file_response(content, DOCX_MIME, resume_file.file_name(row, "docx"), "generated")
@@ -299,11 +349,12 @@ def _file_or_page(firm_id, candidate_id, resume_id, kind, principal, db: DbSessi
 @router.get("/{resume_id}/file", summary="A résumé version as a file")
 async def get_resume_file(firm_id: uuid.UUID, candidate_id: uuid.UUID, resume_id: uuid.UUID,
                           kind: Annotated[str | None, Query(alias="format", pattern="^(pdf|docx)$")] = None,
+                          design: Annotated[str | None, Query(alias="template", pattern="^template_[a-z]{1,30}$")] = None,
                           principal: Principal = Depends(current_principal), db: DbSession = Depends(get_db)):
     """A version as a file the extension attaches to a form (docs/02 §8.2). An uploaded base's version 1 is its file as
     uploaded, unless `format` asks for the other kind; any other version's file is made from its own text when asked:
-    a plain, single-column PDF, or Word with `?format=docx`."""
-    ready = await run_in_threadpool(_file_or_page, firm_id, candidate_id, resume_id, kind, principal, db)
+    a plain, single-column PDF, or Word with `?format=docx` in the version's design, or `template`'s."""
+    ready = await run_in_threadpool(_file_or_page, firm_id, candidate_id, resume_id, kind, design, principal, db)
     if isinstance(ready, Response):
         return ready
     page_html, page_format, file_name, version_id = ready

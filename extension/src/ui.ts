@@ -33,6 +33,9 @@ export const SKELETON_LINE = "h-3 rounded-[var(--radius-sm)] bg-[var(--color-sur
 export const ALERT = "rounded-[var(--radius-md)] border border-[color-mix(in_srgb,var(--color-danger-fg)_24%,transparent)] bg-[var(--color-danger-bg)] px-2.5 py-2 text-sm text-[var(--color-danger-fg)]";
 export const WARNING = "rounded-[var(--radius-md)] border border-[color-mix(in_srgb,var(--color-warning-fg)_26%,transparent)] bg-[var(--color-warning-bg)] px-2.5 py-2 text-sm text-[var(--color-warning-fg)]";
 
+/** A text box or text area, as the website draws its inputs. */
+export const INPUT = `w-full rounded-[var(--radius-lg)] border border-[var(--color-border-strong)] bg-[var(--color-surface)] px-3 py-2.5 text-sm text-[var(--color-text)] placeholder:text-[var(--color-text-3)] transition-[border-color,box-shadow] ${MOTION} focus-visible:border-[var(--color-primary)] focus-visible:shadow-[var(--ring-input)] focus-visible:outline-none disabled:cursor-not-allowed disabled:bg-[var(--color-surface-2)]`;
+
 export const SOFT_TEXT = "text-sm text-[var(--color-text-2)]";
 export const MUTED_TEXT = "text-sm text-[var(--color-text-3)]";
 export const EYEBROW = "text-mono-sm text-[var(--color-text-3)]";

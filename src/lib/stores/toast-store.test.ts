@@ -82,3 +82,15 @@ describe("Esc", () => {
     expect(messages()).toEqual(["One"]);
   });
 });
+
+describe("a toast placed at the top (the LinkedIn description save, 2026-12-14)", () => {
+  it("keeps its placement, and every other toast keeps today's shape", () => {
+    useToastStore.getState().clear();
+    useToastStore.getState().show("Job description saved successfully.", { placement: "top" });
+    useToastStore.getState().show("Saved.");
+    const [top, bottom] = useToastStore.getState().toasts;
+    expect(top?.placement).toBe("top");
+    expect(bottom && "placement" in bottom).toBe(false);
+    useToastStore.getState().clear();
+  });
+});

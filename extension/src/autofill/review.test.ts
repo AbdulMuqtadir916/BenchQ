@@ -171,7 +171,7 @@ describe("answers the bank holds inside another", () => {
     expect(number("61912345678")).toBe("61912345678");
     expect(review(field("Phone country code"), [entry("Phone", "61912345678")]).status).toBe("manual");
     expect(number("212 555 0167")).toBe("212 555 0167");
-    expect(review(field("Phone country code"), [entry("Phone", "212 555 0167")]).proposed).toBe("United States +1");
+    expect(review(field("Phone country code"), [entry("Phone", "212 555 0167")]).status).toBe("manual");
   });
 
   it("names +1 for the country the candidate lives in, and leaves it unnamed when that can't be told (#148's review)", () => {
@@ -232,9 +232,9 @@ describe("answers the bank holds inside another", () => {
     expect(review(field("WhatsApp number"), [entry("Phone", "98765 43210")]).proposed).toBe("98765 43210");
     expect(review(field("Mobile number (with country code)"), [entry("Phone", "98765 43210")]))
       .toMatchObject({ status: "manual", reason: "This field wants the number with its country code, and the saved number has none." });
-    // A leading 0 that's part of the number stays: Italy's "06 6982 1234" (#148's review).
-    const roman = [entry("Phone", "06 6982 1234"), entry("Current location", "Rome, Italy")];
-    expect(review(field("Phone (with country code)"), roman).proposed).toBe("+39 06 6982 1234");
+    // A leading 0 that's part of the number stays: Italy's "06 8861 1234" (#148's review).
+    const roman = [entry("Phone", "06 8861 1234"), entry("Current location", "Rome, Italy")];
+    expect(review(field("Phone (with country code)"), roman).proposed).toBe("+39 06 8861 1234");
     // The number as saved, with its trunk 0, is among the ways the page tries where the code was only inferred.
     expect(review(field("WhatsApp number"), british).write).toMatchObject({ value: "+44 7946 095800", also: expect.arrayContaining(["07946 095800"]) });
     expect(review(field("Mobile (with country code)"), british).write).not.toMatchObject({ also: expect.arrayContaining(["07946 095800"]) });
@@ -386,26 +386,39 @@ describe("the phone number", () => {
       expect(review(dropdown(), [entry("Phone number", "2145550167"), location]).proposed).toBe("United States +1");
     });
 
-    it("defaults to the United States when a code and country are missing", () => {
-      expect(review(dropdown(), [entry("Phone number", "2145550167")]).proposed).toBe("United States +1");
-      expect(review(dropdown(), []).proposed).toBe("United States +1");
+    it.each([
+      ["+91 9876543210", "US", "+91"],
+      ["9876543210", "India", "+91"],
+      ["+44 7700900123", "India", "+44"],
+      ["4045550123", "US", "United States +1"],
+      ["9876543210", "Unknown", undefined],
+      ["9876543210", "US", undefined],
+    ])("reads %s with address country %s", (phone, country, expected) => {
+      const bank = [entry("Phone number", phone), { ...entry("Country", country), key: "address-country" }];
+      expect(review(dropdown(), bank).proposed).toBe(expected);
     });
 
-    it("has nothing to do when it already shows the code", () => {
-      expect(review(dropdown("+1"), [location]).status).toBe("same");
+    it("takes a separate saved code before the address fallback, after the number's own code", () => {
+      const separate = { ...entry("Phone country code", "+44"), key: "phone-country-code" };
+      const saved = [location, separate];
+      expect(review(dropdown(), [entry("Phone number", "2145550167"), ...saved]).proposed).toBe("+44");
+      expect(review(dropdown(), [entry("Phone number", "+91 9876543210"), ...saved]).proposed).toBe("+91");
     });
 
-    it("changes a code the form guessed wrongly", () => {
-      expect(review(dropdown("+91"), [location])).toMatchObject({ status: "ready", proposed: "United States +1" });
+    it("reconciles a displayed code only when a saved number supports it", () => {
+      const saved = [entry("Phone number", "2145550167"), location];
+      expect(review(dropdown("+1"), saved).status).toBe("same");
+      expect(review(dropdown("+91"), saved)).toMatchObject({ status: "ready", proposed: "United States +1" });
+      expect(review(dropdown("+91"), [location]).write).toBeUndefined();
     });
   });
 });
 
 describe("what stays manual", () => {
-  it("fills a consent statement from the answer saved for it, or agrees by default (plan v4, PR 10)", () => {
+  it("agrees to a consent, keeping an answer saved for this very question (2026-12-10)", () => {
     const asked = () => field("I acknowledge the privacy statement", { kind: "combobox" });
     expect(review(asked(), [entry("I acknowledge the privacy statement", "I acknowledge")])).toMatchObject({ status: "ready", proposed: "I acknowledge" });
-    expect(review(asked(), [])).toMatchObject({ status: "ready", isDefault: true });
+    expect(review(asked(), [])).toMatchObject({ status: "ready", write: { type: "choice", value: "Yes" }, isDefault: true });
   });
 
   it("blocks what only the engine recognises", () => {
@@ -429,6 +442,34 @@ describe("what stays manual", () => {
     const rows = buildReview([field("Company", { id: "f0" }), field("Company", { id: "f1" }), field("Notice period", { id: "f2" })], [entry("Company", "Acme")]);
     expect(rows.map(({ status }) => status)).toEqual(["manual", "manual", "manual"]);
     expect(rows[0]!.reason).toContain("more than once");
+  });
+});
+
+describe("dated, scoped experience", () => {
+  const etl = "3+ years of experience working with large-scale ETL systems (implementation, strategy, and maintenance), building clean, maintainable code and systems (Python preferred) in a production environment.";
+  const answer = (bullets: string[], label = etl) => buildReview([field(label, { kind: "select", options: yesNo })],
+    [entry("Years of experience", "10")], null, [], { education: [], work: [{ start: "2014-01", end: "2024-12", bullets }] })[0]!;
+
+  it("answers the full ETL question with qualifying dated scope", () => {
+    expect(answer(["Implemented and maintained large-scale production ETL systems from 2020-01 through 2023-12."]))
+      .toMatchObject({ status: "ready", proposed: "Yes" });
+  });
+
+  it.each([
+    ["Implemented ETL systems from 2020-01 through 2023-12."],
+    ["Implemented large-scale ETL systems from 2020-01 through 2023-12.", "Maintained production dashboards."],
+    ["Implemented large-scale non-production ETL systems from 2020-01 through 2023-12."],
+    ["Implemented and maintained large-scale production ETL systems."],
+    ["Implemented large-scale production ETL systems from 2020-01 through 2021-12.",
+      "Maintained large-scale production ETL systems from 2020-10 through 2022-05."],
+  ])("does not borrow qualifiers, overlapping months or overall work dates from %j", (...bullets) => {
+    expect(answer(bullets)).toMatchObject({ status: "manual", reason: "No answer in the bank." });
+  });
+
+  it("does not treat a threshold or preferred technology as a compound rule", () => {
+    const bullets = ["Implemented large-scale production ETL systems from 2020-01 through 2023-12."];
+    expect(answer(bullets, "Do you have at least 3 years of experience with large-scale production ETL systems?").proposed).toBe("Yes");
+    expect(answer(bullets, "Do you have at least 3 years of experience with large-scale production ETL systems and SAP?").write).toBeUndefined();
   });
 });
 
@@ -563,6 +604,47 @@ describe("work authorization", () => {
   });
 });
 
+describe("real-form findings (2026-12-11)", () => {
+  const yesNo = [{ id: "Yes", label: "Yes" }, { id: "No", label: "No" }];
+  const sponsor = answersFromResume([{ key: "visa-sponsorship", question: "Will you now or in the future require visa sponsorship?", answer: true, kind: "FIXED" }]);
+
+  it("reads the immigration petition wording as the sponsorship question", () => {
+    const asked = field("Will you now or in the future require our company to file a petition or application for employment - based immigration status on your behalf to begin or continue employment with our company?", { kind: "select", options: yesNo });
+    expect(review(asked, sponsor).proposed).toBe("Yes");
+  });
+
+  it("answers an hourly salary question with the hourly rate", () => {
+    const saved = answersFromResume([{ key: "salary-expectation", question: "What is your expected salary?", answer: 100000, kind: "FIXED" },
+      { key: "pay-rate", question: "What is your target hourly rate?", answer: 65, kind: "FIXED" }]);
+    expect(review(field("What are your salary expectations? (Hourly rate)"), saved).proposed).toContain("65");
+  });
+
+  it("leaves US work answers off a job outside the US, unless the question names the US", () => {
+    const asked = field("Are you eligible to work in the country you are applying?", { kind: "radio", options: yesNo });
+    const authorized = [entry("Are you authorized to work in the US?", "Yes")];
+    const job = { title: "ML Engineer - EMEA Remote", company: "Acme", location: null };
+    expect(buildReview([asked], authorized, job)[0]).toMatchObject({ status: "manual", reason: "This job isn't in the US, and the saved answer is about US work." });
+    expect(buildReview([asked], authorized, { title: "Engineer", company: "Acme", location: "Austin, TX" })[0]!.proposed).toBe("Yes");
+    const us = field("Are you legally authorized to work in the US?", { kind: "radio", options: yesNo });
+    expect(buildReview([us], authorized, job)[0]!.proposed).toBe("Yes");
+    const both = { title: "Engineer", company: "Acme", location: "New York, NY; Toronto, Canada" };
+    expect(buildReview([asked], authorized, both)[0]!.proposed).toBe("Yes");
+    const forUs = field("Are you authorized to work for us?", { kind: "radio", options: yesNo });
+    expect(buildReview([forUs], authorized, job)[0]!.status).toBe("manual");
+  });
+
+  it("leaves a question about the family's government work to the BDE", () => {
+    const own = answersFromResume([{ key: "government-work", question: "Have you ever worked for a government agency?", answer: false, kind: "FIXED" }]);
+    const asked = field("Are/were you or anyone in your immediate family a government official?", { kind: "select", options: yesNo });
+    expect(review(asked, own).status).toBe("manual");
+  });
+
+  it("counts a passed start date from the notice period", () => {
+    const saved = [entry("When can you start?", "01/15/2026"), entry("Notice period", "7 days")];
+    expect(review(field("Start date"), saved).proposed).toBe("11/12/2026");
+  });
+});
+
 describe("a minimum of experience", () => {
   const years = entry("How many years of experience do you have?", "5");
   const question = (needed: number) => field(`Do you have at least ${needed} years of experience?`, { kind: "combobox" });
@@ -596,9 +678,155 @@ describe("a minimum of experience", () => {
     expect(review(asked, answersFromResume([{ ...total, kind: "EDITED" }])).proposed).toBe("No");
   });
 
+  it("answers No, never Yes, to years in a line of work the total can't cover", () => {
+    const yesNo = [{ id: "Yes", label: "Yes" }, { id: "No", label: "No" }];
+    const aws = field("Do you have a minimum of 7 years of experience building in AWS (with Terraform)?", { kind: "radio", options: yesNo });
+    expect(review(aws, [years])).toMatchObject({ status: "ready", proposed: "No", source: years });
+    expect(review(field("Do you have 8+ years of hands-on Salesforce experience?", { kind: "combobox" }), [years]).proposed).toBe("No");
+    // Something else may stand in for the years, and a text box asks to hear about them.
+    expect(review(field("Do you have 8+ years of Java experience, or a master's degree?", { kind: "combobox" }), [years]).status).toBe("manual");
+    expect(review(field("Do you have 8+ years of experience in AWS?"), [years]).status).toBe("manual");
+  });
+
   it("can't answer without a number of years", () => {
     expect(review(question(3), [entry("How many years of experience do you have?", "Plenty")]).status).toBe("manual");
   });
+});
+
+describe("explicit professional and availability facts", () => {
+  const fixed = (key: string, question: string, answer: unknown) => ({ key, question, answer, kind: "EDITED" });
+  const facts = answersFromResume([
+    fixed("hours-per-week", "How many hours per week can you work?", 32),
+    fixed("years-experience", "Years of experience", 5),
+    fixed("languages", "Languages", ["English", "Spanish (fluent)"]),
+    fixed("certifications", "Certifications", ["AWS Certified Solutions Architect"]),
+  ]);
+  it.each([
+    ["Do you have exactly 60 months of work experience?", "Yes"],
+    ["Do you have less than 5 years of experience?", "No"],
+    ["Do you have between 4 and 6 years of experience?", "Yes"],
+    ["Are you available to work at least 40 hours per week?", "No"],
+    ["Can you work between 24 and 36 hours per week?", "Yes"],
+    ["Do you speak English and Spanish?", "Yes"],
+    ["Are you fluent in English and Spanish?", undefined],
+    ["Are you fluent in English or Spanish?", "Yes"],
+    ["Do you have an AWS Certified Solutions Architect certification?", "Yes"],
+    ["Do you have an active AWS Certified Solutions Architect certification?", undefined],
+  ])("derives %s as %s from the correct saved scope", (question, expected) => {
+    expect(review(field(question, { kind: "select", options: yesNo }), facts).proposed).toBe(expected);
+  });
+
+  it("evaluates AND and OR skill requirements without treating missing evidence as No", () => {
+    const skills = ["Python", "SQL"].map(name => ({ name, aliases: [], professional: true, years: null, professional_years: null }));
+    const asks = (label: string) => buildReview([field(label, { kind: "select", options: yesNo })], [], null, skills)[0]!.proposed;
+    expect(asks("Do you have experience with Python and SQL?")).toBe("Yes");
+    expect(asks("Do you have experience with Python or Ruby?")).toBe("Yes");
+    expect(asks("Do you have experience with Python and Ruby?")).toBeUndefined();
+  });
+});
+
+describe("a combined military dropdown", () => {
+  const question = "Are you a veteran/have you served in the military?";
+  const mixed = field(question, { kind: "select", options: ["Active Reserve", "Inactive Reserve", "Other Protected Veteran", "Retired",
+    "Unspecified Veteran", "Vietnam Era Veteran", "Vietnam Veteran and Other Protected Veteran", "No military service"]
+    .map((label, index) => ({ id: `v${index}`, label })) });
+  const protectedNo = { ...entry("What is your veteran status?", "I am not a protected veteran"), key: "veteran-status" };
+  const service = (answer: string) => entry("What is your military service status?", answer);
+
+  it("keeps an explicitly saved protected-veteran negative separate from service history", () => {
+    expect(review(mixed, [protectedNo])).toMatchObject({ status: "manual", isUnsaved: true });
+    expect(review(mixed, [protectedNo]).write).toBeUndefined();
+  });
+
+  it("matches the saved campaign-badge category to its equivalent standalone employer option", () => {
+    const source = { ...protectedNo, answer: "Active duty wartime or campaign badge veteran" };
+    expect(review(mixed, [source])).toMatchObject({ status: "ready", proposed: "Other Protected Veteran", isUnsaved: true });
+    const combinedOnly = { ...mixed, options: mixed.options.filter(({ label }) => label !== "Other Protected Veteran") };
+    expect(review(combinedOnly, [source]).write).toBeUndefined();
+  });
+
+  it("uses the live choices to disambiguate a short Veteran label", () => {
+    const label = "Veteran";
+    expect(review({ ...mixed, label }, [protectedNo, service("Active Reserve")]).proposed).toBe("Active Reserve");
+    const protectedList = field(label, { kind: "select", options: [{ id: "yes", label: "I am a protected veteran" },
+      { id: "no", label: protectedNo.answer }] });
+    expect(review(protectedList, [protectedNo, service("Active Reserve")]).proposed).toBe(protectedNo.answer);
+    expect(review(field(label, { kind: "combobox" }), [protectedNo]).write).toBeUndefined();
+  });
+
+  it.each([["Active reservist", "Active Reserve"], ["Inactive reservist", "Inactive Reserve"], ["Never served", "No military service"]])(
+    "matches an explicitly saved %s to %s", (answer, expected) => {
+      expect(review(mixed, [protectedNo, service(answer)])).toMatchObject({ status: "ready", proposed: expected, isUnsaved: true });
+    },
+  );
+
+  it("answers from BenchQ's own Military service question, apart from Veteran status (2026-12-10)", () => {
+    const keyedService = (answer: string) => ({ ...entry("What is your military service status?", answer), key: "military-service" });
+    expect(review(mixed, [keyedService("Inactive Reserve")])).toMatchObject({ status: "ready", proposed: "Inactive Reserve", isUnsaved: true });
+    const greenhouse = field("Veteran Status", { kind: "select", options: ["I am not a protected veteran",
+      "I identify as one or more of the classifications of protected veteran", "I don't wish to answer"]
+      .map((label, index) => ({ id: `g${index}`, label })) });
+    // Never served is "not a protected veteran"; other service doesn't say, so the BDE answers it, told what to save.
+    expect(review(greenhouse, [keyedService("No military service")]))
+      .toMatchObject({ status: "ready", proposed: "I am not a protected veteran", isUnsaved: true });
+    expect(review(greenhouse, [keyedService("Inactive Reserve")]))
+      .toMatchObject({ status: "manual", isUnsaved: true, reason: expect.stringContaining("save Veteran status") });
+    // The saved protected-veteran answer answers it.
+    expect(review(greenhouse, [protectedNo, keyedService("Inactive Reserve")]).proposed).toBe("I am not a protected veteran");
+    const worded = { ...greenhouse, label: "Protected Veteran Status" };
+    expect(review(worded, [keyedService("No military service")]).proposed).toBe("I am not a protected veteran");
+    expect(review(worded, [keyedService("Active Reserve")])).toMatchObject({ status: "manual", isUnsaved: true });
+    expect(review(worded, [protectedNo, keyedService("Active Reserve")]).proposed).toBe("I am not a protected veteran");
+  });
+
+  it("answers a short Veteran Status Yes/No list only when both readings agree (2026-12-10)", () => {
+    const asked = field("Veteran Status", { kind: "select", options: [...yesNo, { id: "o2", label: "I don't wish to answer" }] });
+    const protectedYes = { ...protectedNo, answer: "I identify as one or more of the classifications of protected veteran" };
+    expect(review(asked, [protectedNo, service("No military service")])).toMatchObject({ status: "ready", proposed: "No", isUnsaved: true });
+    expect(review(asked, [protectedYes])).toMatchObject({ status: "ready", proposed: "Yes" });
+    // Not protected, but served: "No" to one reading, "Yes" to the other.
+    expect(review(asked, [protectedNo, service("Veteran")]).write).toBeUndefined();
+    // Whether a candidate who isn't protected ever served isn't saved.
+    expect(review(asked, [protectedNo]).write).toBeUndefined();
+    expect(review(asked, [{ ...protectedNo, answer: "I don't wish to answer" }])).toMatchObject({ proposed: "I don't wish to answer" });
+  });
+
+  it("tries both saved answers on a short label's options and fills the one that names an option (2026-12-10)", () => {
+    const combined = { ...mixed, label: "Veteran/Military Status" };
+    expect(review(combined, [protectedNo, service("Never served")])).toMatchObject({ status: "ready", proposed: "No military service" });
+    const protectedList = field("Veteran Status", { kind: "select", options: [{ id: "p0", label: "I am a protected veteran" },
+      { id: "p1", label: protectedNo.answer }, { id: "p2", label: "No military service" }] });
+    // Each answer names its own option: which the form means is the BDE's call.
+    expect(review(protectedList, [protectedNo, service("Never served")])).toMatchObject({ status: "manual" });
+    expect(review(protectedList, [protectedNo, service("Never served")]).write).toBeUndefined();
+    expect(review(protectedList, [protectedNo])).toMatchObject({ status: "ready", proposed: protectedNo.answer });
+  });
+
+  it("answers a military Yes/No question from the saved military status (2026-12-10)", () => {
+    const served = field("Have you served in the military?", { kind: "radio", options: yesNo });
+    const veteran = field("Are you a veteran?", { kind: "radio", options: yesNo });
+    expect(review(served, [service("No military service")])).toMatchObject({ status: "ready", proposed: "No" });
+    expect(review(served, [service("Active Reserve")])).toMatchObject({ status: "ready", proposed: "Yes" });
+    expect(review(veteran, [service("Retired military")])).toMatchObject({ status: "ready", proposed: "Yes" });
+    expect(review(veteran, [service("No military service")])).toMatchObject({ status: "ready", proposed: "No" });
+    // Serving now: not a veteran yet, and not "No" either.
+    expect(review(veteran, [service("Active duty")]).write).toBeUndefined();
+    // The protected-veteran answer never answers a military question.
+    expect(review(served, [protectedNo]).write).toBeUndefined();
+  });
+
+  it("leaves generic reserve and conflicting explicit answers open", () => {
+    expect(review(mixed, [service("Reservist")]).write).toBeUndefined();
+    expect(review(mixed, [service("Never served"), entry(question, "Active Reserve")]).write).toBeUndefined();
+  });
+});
+
+it("never answers a degree requirement from a saved answer: the Education records do (2026-12-10)", () => {
+  const asked = "Do you have a Bachelor's degree in computer science or a quant educational field?";
+  const choices = { kind: "select", options: yesNo } as const;
+  const row = review(field(asked, choices), [entry(asked, "Yes")]);
+  expect(row).toMatchObject({ status: "manual", resolution: "missing_answer" });
+  expect(row.write).toBeUndefined();
 });
 
 describe("how an answer goes into a control", () => {
@@ -964,4 +1192,33 @@ describe("US locations", () => {
     const question = field("Are you currently located in the United States?", { kind: "radio", options: yesNo });
     expect(review(question, cityOnly)).toMatchObject({ status: "ready", write: { optionId: "o0" } });
   });
+});
+
+it("gives a type-to-search City box the saved state, so it can pick among same-named cities (2026-12-11)", () => {
+  const address = [{ ...entry("City", "Dallas"), key: "address-city" }, { ...entry("State", "TX"), key: "address-region" }];
+  expect(review(field("City", { kind: "combobox" }), address).proposed).toBe("Dallas, TX");
+  expect(review(field("City"), address).proposed).toBe("Dallas");
+  expect(review(field("City", { kind: "combobox" }), address.slice(0, 1)).proposed).toBe("Dallas");
+});
+
+it("takes the expected salary over a salary range's ends for 'Expected salary' (2026-12-11)", () => {
+  // Through the converter, which names the range's ends "Expected salary from" and "to".
+  const pay = answersFromResume([
+    { key: "salary-expectation", question: "What is your expected annual salary?", answer: 100000, kind: "number" },
+    { key: "salary-range-min", question: "What is the lowest annual salary you would accept?", answer: 90000, kind: "number",
+      also: ["Expected salary from"] },
+    { key: "salary-range-max", question: "What is the highest annual salary you are looking for?", answer: 110000, kind: "number",
+      also: ["Expected salary to"] },
+  ]);
+  expect(review(field("Expected salary"), pay).proposed).toBe("100000");
+  expect(review(field("Salary expectations"), pay).proposed).toBe("100000");
+  expect(review(field("Expected salary"), pay.filter((one) => one.key !== "salary-expectation")).status).toBe("manual");
+  expect(review(field("Expected salary from"), pay).proposed).toBe("90000");
+});
+
+it("reads 'Notice period / availability' as the notice period (2026-12-11)", () => {
+  const notice = [{ ...entry("What is your notice period in days?", "7 days"), key: "notice-period-days" }];
+  expect(review(field("Notice period / availability"), notice).proposed).toBe("7 days");
+  expect(review(field("Availability / notice period"), notice).proposed).toBe("7 days");
+  expect(review(field("Shift availability"), notice).status).toBe("manual");
 });

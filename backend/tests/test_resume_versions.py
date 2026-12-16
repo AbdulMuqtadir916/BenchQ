@@ -290,6 +290,27 @@ def test_the_name_and_email_stay_the_candidates_whatever_a_later_upload_or_save_
     assert (profile["full_name"], profile["email"]) == (c["full_name"], c["email"])
 
 
+def test_an_older_version_with_another_name_opens_and_saves_with_the_candidates(anonymous_client, test_db, world):
+    """2026-12-10: a version saved before the candidate's name and email changed opens with the candidate's, and a save
+    that still sends the version's own takes the candidate's instead of failing. Any other name is still refused."""
+    from backend.models.db import Resume
+    c = _candidate(anonymous_client, test_db, world)
+    v1 = _v(anonymous_client, world, c)
+    assert _save(anonymous_client, world, c, v1, summary="Second.").status_code == 201   # v2: the candidate's name now
+    row = test_db.get(Resume, uuid.UUID(v1["id"]))
+    row.full_name, row.email = "Ravi T", "old@example.test"
+    test_db.commit()
+    opened = _v(anonymous_client, world, c)
+    assert (opened["full_name"], opened["email"]) == (c["full_name"], c["email"])
+    stale = {**opened, "full_name": "Ravi T", "email": "old@example.test"}
+    saved = _save(anonymous_client, world, c, stale, title="Lead")
+    assert saved.status_code == 201, saved.text
+    newest = test_db.get(Resume, uuid.UUID(saved.json()["id"]))
+    assert (newest.full_name, newest.email) == (c["full_name"], c["email"])
+    other = _save(anonymous_client, world, c, opened, full_name="Someone Else")
+    assert other.status_code == 400 and other.json()["detail"] == "The candidate's name and email can't be changed."
+
+
 def test_a_profile_whose_active_resume_names_no_country_reads_none_never_us(anonymous_client, test_db, world):
     """Abdul's PR 7 review #5: no country is invented; the profile shows what the active résumé says, or none."""
     c = _candidate(anonymous_client, test_db, world)

@@ -49,6 +49,7 @@ export type ResumeAutofill = z.infer<typeof ResumeAutofillSchema>;
 /** One save (07 Q14): `built` holds the built answer the user was shown for each edited key. `onlyThis` keeps the
  * change to this version instead of every job of the candidate (07 Q30). */
 export const AutofillChangeSchema = z.object({
+  locationGuard: z.boolean().optional(),
   edit: z.record(z.string(), AutofillAnswerSchema),
   built: z.record(z.string(), AutofillAnswerSchema),
   /** Each edited or reset key's answer the user was shown (their edit, else the built one): a save over one changed

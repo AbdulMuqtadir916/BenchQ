@@ -77,7 +77,7 @@ export function fakeChrome() {
       onChanged: new FakeEvent(),
     },
     webNavigation: {
-      getAllFrames: vi.fn(async (): Promise<{ frameId: number; url: string }[] | null> => []),
+      getAllFrames: vi.fn(async (): Promise<{ frameId: number; parentFrameId?: number; url: string }[] | null> => []),
       onCreatedNavigationTarget: new FakeEvent(), onCommitted: new FakeEvent(), onCompleted: new FakeEvent(),
       onHistoryStateUpdated: new FakeEvent(), onReferenceFragmentUpdated: new FakeEvent(),
     },

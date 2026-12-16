@@ -31,6 +31,6 @@ export function connectionFor(job: Application, userId: string): NewConnection |
   if (!job.url || !job.candidate_id) return null;
   return {
     applicationId: job.id, candidateId: job.candidate_id, userId,
-    job: { title: job.title, company: job.company, url: job.url },
+    job: { title: job.title, company: job.company, url: job.url, location: job.location },
   };
 }

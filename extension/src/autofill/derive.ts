@@ -1,6 +1,7 @@
 import type { EngineFieldType } from "../engine/field-types";
-import { callingCodeIn, callingCodeOf, CANADA_REGIONS, countryNamed, INDIA_REGIONS, isKnownRegion } from "./countries";
-import { minimumYears } from "./match";
+import { getCountries, parsePhoneNumberFromString } from "libphonenumber-js/max";
+import { callingCodeIn, callingCodeOf, CANADA_REGIONS, countryNamed, INDIA_REGIONS, isCallingCode, isKnownRegion } from "./countries";
+import { CHOICE_KINDS, minimumYears, yearsInALine } from "./match";
 import { isUsState, usStateCode, withStateComma, withUsLocationSeparators } from "./options";
 import { canonical, normalize } from "./text";
 import type { BankEntry, ScannedField } from "./types";
@@ -252,7 +253,7 @@ function dateIn(days: number): string {
 const today = () => dateIn(0);
 
 /** The days a notice period runs: "2 weeks" is 14, "Immediately" is none. */
-function noticeDays(notice: string): number | null {
+export function noticeDays(notice: string): number | null {
   if (IMMEDIATE.test(notice.trim())) return 0;
   const [, count, unit] = NOTICE.exec(notice) ?? [];
   if (!count || !unit) return null;
@@ -283,7 +284,14 @@ export function shaped(type: EngineFieldType | null, answer: string, asked: Aske
   }
   if (type === "phone") return phoneFor(answer, asked);
   if (type === "middle-name" && /\bmiddle initial\b/.test(asks)) return Array.from(answer.trim())[0] ?? "";
-  if (type === "city-state") return placeWithoutPostal(answer);
+  if (type === "city-state") {
+    const place = placeWithoutPostal(answer);
+    // "Location (City, Country)" in a text box: the country goes after the place when it isn't there (2026-12-14).
+    const parts = place.split(",").map((part) => part.trim()).filter(Boolean);
+    const country = (kind === "text" || kind === "textarea") && /\bcountry\b/.test(asks) && parts.length > 1 && !countryNamed(parts.at(-1)!)
+      ? countryIn(place) : null;
+    return country ? `${place}, ${country}` : place;
+  }
   if (type === "address-region") return regionAsAsked(answer, asked);
   if (type === "address-line1" && STREET_ONLY.test(asks)) return addressParts(answer)?.street || answer;
   if (HANDLE.test(asks) && PROFILE_URL.test(answer.trim())) return profileHandle(answer.trim());
@@ -314,12 +322,31 @@ export function inTheUs(location: string): boolean {
 
 /** The country a saved location or address is in, and its calling code: "Hyderabad, Telangana, India" is India, 91. */
 function homeCountry(saved: Saved): { country: string; code: string; source: BankEntry } | null {
-  for (const source of [saved("city-state"), saved("address-line1")]) {
+  for (const source of [saved("address-country"), saved("city-state"), saved("address-line1")]) {
     const country = source ? countryIn(source.answer) : null;
     const code = country ? callingCodeIn(country) : null;
     if (country && code && source) return { country, code, source };
   }
   return null;
+}
+
+const regionNames = new Intl.DisplayNames(["en"], { type: "region" });
+const dialingRegions = new Map(getCountries().map(region => {
+  const name = regionNames.of(region) ?? region;
+  return [normalize(countryNamed(name) ?? name), region] as const;
+}));
+
+function homeNumber(value: string, home: NonNullable<ReturnType<typeof homeCountry>>) {
+  const region = dialingRegions.get(normalize(home.country));
+  if (!region) return undefined;
+  const number = parsePhoneNumberFromString(value, { defaultCountry: region, extract: false });
+  return number?.country === region && number.isValid() ? number : undefined;
+}
+
+function separateCode(saved: Saved) {
+  const source = saved("phone-country-code");
+  const code = /^(?:\+|00)?(\d{1,3})$/.exec(source?.answer.trim() ?? "")?.[1];
+  return source && code && isCallingCode(code) ? { code, source } : null;
 }
 
 /** A saved number read with the candidate's home country: digits that start with its calling code and run longer than a
@@ -331,9 +358,13 @@ function homeCountry(saved: Saved): { country: string; code: string; source: Ban
  * "+39 06 6982 1234". Any other field gets the number as saved. */
 export function withHomeCode(answer: string, asked: Asked, saved: Saved): string {
   const value = answer.trim();
-  if (splitPhone(value).dial) return answer;
+  if (INTERNATIONAL.test(value)) return answer;
+  const separate = separateCode(saved);
+  if (separate) return wantsCode(asked) ? `+${separate.code} ${value}` : answer;
   const home = homeCountry(saved);
   if (!home) return answer;
+  const number = homeNumber(value, home);
+  if (!number) return answer;
   const digits = value.replace(/\D/g, "");
   // Longer than any of the country's own numbers, or it's one of them, its area code perhaps the calling code's digits.
   if (digits.length > (LONGEST_NATIONAL[home.code] ?? 10) && digits.startsWith(home.code)) {
@@ -345,27 +376,38 @@ export function withHomeCode(answer: string, asked: Asked, saved: Saved): string
 
 /** A phone's calling code: the number's own, in any country's (`splitPhone`), else that of the country a saved location
  * or address is in, for a number saved without one (Q8): "Hyderabad, Telangana, India" is +91. +1 is shared, so it's
- * named for the country the candidate lives in when that's one of them ("Canada +1"). When no code or country is
- * available, default this dial-code control to the United States. */
+ * named for the country the candidate lives in when that's one of them ("Canada +1"). */
 function phoneCountry(saved: Saved): Derived | null {
   const phone = saved("phone");
   const home = homeCountry(saved);
-  const { dial } = splitPhone(phone && home ? withHomeCode(phone.answer, { label: "", kind: "tel" }, saved) : phone?.answer ?? "");
-  if (dial && dial !== "1") return { answer: `+${dial}`, source: phone! };
-  if (dial) return { answer: home?.code === "1" ? `${home.country} +1` : "+1", source: phone! };
-  if (!home) {
-    const digits = phone?.answer.replace(/\D/g, "") ?? "";
-    return !digits || /^\d{10}$|^1\d{10}$/.test(digits) ? { answer: "United States +1", source: phone } : null;
+  const value = phone?.answer.trim() ?? "";
+  if (INTERNATIONAL.test(value)) {
+    const { dial } = splitPhone(value);
+    return dial ? { answer: dial === "1" && home?.code === dial ? `${home.country} +1` : `+${dial}`, source: phone } : null;
   }
+  const separate = separateCode(saved);
+  if (separate) return { answer: `+${separate.code}`, source: separate.source };
+  if (!home || !homeNumber(value, home)) return null;
   return { answer: home.code === "1" ? `${home.country} +1` : `+${home.code}`, source: home.source };
 }
 
-/** "Do you have at least 5 years of experience?" Experience in a line of work is the BDE's to judge, so it never gets here. */
+/** "Do you have at least 5 years of experience?", from the candidate's total. */
 function minimumExperience(label: string, saved: Saved): Derived | null {
+  return againstTotal(minimumYears(label), saved);
+}
+
+/** "Do you have 5+ years of experience in AWS?" Experience in a line of work is the BDE's to judge. But too few years in
+ * total is too few in any line, so only that "No" is worked out, never a "Yes" (2026-12-11). */
+export function shortOfYears({ label, kind }: Asked, saved: Saved): Derived | null {
+  const derived = CHOICE_KINDS.has(kind) ? againstTotal(yearsInALine(label), saved) : null;
+  return derived?.answer === "No" ? derived : null;
+}
+
+/** "Yes" or "No" as the candidate's total years compare with the years asked. */
+function againstTotal(threshold: ReturnType<typeof minimumYears>, saved: Saved): Derived | null {
   const years = saved("years-experience");
   const total = years?.answer.trim() ?? "";
   const held = /^\d+(?:\.\d+)?(?:\s+years?)?$/i.test(total) ? Number.parseFloat(total) : NaN;
-  const threshold = minimumYears(label);
   if (!years || !Number.isFinite(held) || !threshold) return null;
   if (threshold.strict && held === threshold.years && years.mayBeRoundedDown) return null;
   const meetsThreshold = threshold.strict ? held > threshold.years : held >= threshold.years;
@@ -467,6 +509,13 @@ function postalCode(saved: Saved): Derived | null {
     if (code) return { answer: code, source };
   }
   return null;
+}
+
+/** A saved start date that has passed, with a notice period saved: the date the notice comes to from today (2026-12-11). */
+export function startAfterPassed(saved: Saved): Derived | null {
+  const start = saved("start-date");
+  const date = start ? isoDate(start.answer.trim()) : null;
+  return date && date < isoDate(today())! ? startFromNotice(saved) : null;
 }
 
 /** A date box asking when the candidate can start, from their notice period: today plus the notice. */

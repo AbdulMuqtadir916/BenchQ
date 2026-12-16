@@ -50,6 +50,28 @@ export function useOpenedResume(versionId: string) {
  * Load one version on demand (Download PDF from a list): the same query as useOpenedResume, fetched once per call, so a
  * failure is the caller's to handle and nothing refetches it in the background.
  */
+/**
+ * Downloads a saved version as an editable Word file, laid out in its template's look by the backend (the user's item
+ * 6, 2026-12-10). The browser saves it under the backend's file name, else `fallbackName`.
+ */
+export function useDownloadWord() {
+  const firmId = useFirmId();
+  return useMutation({
+    mutationFn: async ({ candidateId, versionId, templateId, fallbackName }: { candidateId: string; versionId: string; templateId?: string; fallbackName: string }) => {
+      const file = await resumesApi.wordFile(firmId, candidateId, versionId, templateId);
+      const url = URL.createObjectURL(file.blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = file.fileName ?? `${fallbackName}.docx`;
+      document.body.append(link);
+      link.click();
+      link.remove();
+      // The browser has the file once the click is handled: the address can go.
+      setTimeout(() => URL.revokeObjectURL(url), 0);
+    },
+  });
+}
+
 export function useLoadOpenedResume() {
   const firmId = useFirmId();
   const client = useQueryClient();

@@ -1,5 +1,13 @@
+import { formDefaultKind } from "./form-defaults";
 import { holdsSensitiveNumber } from "./never-fill";
 import type { AppliedField, AppliedForm, ReviewRow, TabField } from "./types";
+
+/** A signature or initials stays out of the saved form, whoever typed it (docs/02 `form_data`; v5 §1, 2026-12-08). Its
+ * row isn't marked unsaved, because the candidate-switch check skips unsaved rows and must still see a signature. */
+const isSignature = ({ field }: ReviewRow) => {
+  const kind = formDefaultKind(field);
+  return kind === "signature" || kind === "initials";
+};
 
 // backend/applications/tracking.py refuses more than this.
 const MAX_FIELDS = 200;
@@ -44,12 +52,25 @@ const isDialCodeOnly = ({ current, kind, label }: TabField) =>
   /^\+\d{1,4}$/.test(current.trim()) && kind !== "select" && kind !== "combobox" && !/\bcode\b/i.test(label)
   && (kind === "tel" || /\b(phone|mobile|cell)\b/i.test(label));
 
+/** A self-identification question: counted in the saved form, never kept (2026-12-13). */
+const SELF_ID_LABEL = /\b(gender|race|racial|ethnic\w*|hispanic|latin[aox]|veteran|disabilit\w*|sexual orientation|transgender|lgbt\w*|pronouns?)\b/i;
+
+/** A question meant for a person to answer: a puzzle, an exact-phrase check, an essay the form says to write yourself. */
+const HUMAN_ONLY = /\b(figure out|secret|encoded|exact phrase|write it yourself|in your own words|your own work|not a bot)\b/i;
+
 /** Takes in the fields on the page now. A field on another page keeps what it last held. A Social Security or card
  * number is never kept, whatever its field is called. */
 export function rememberRows(form: FormMemory, rows: ReviewRow[], autofilled: ReadonlyMap<string, string>) {
   for (const row of rows) {
     const value = filledValue(row);
-    if (!value || row.isUnsaved || holdsSensitiveNumber(value)) form.delete(row.key);
+    // A self-ID field is counted, never kept: no question, no answer (2026-12-13).
+    if (value && row.isUnsaved && row.status !== "blocked" && !row.field.requiresOnPage && SELF_ID_LABEL.test(row.field.label)
+      && !holdsSensitiveNumber(value)) {
+      form.set(row.key, { label: "Self-identification", value: "", required: row.field.required,
+        source: autofilled.get(row.key) === row.field.current ? "autofill" : "bde", self_id: true });
+      continue;
+    }
+    if (!value || row.needsOwnershipCheck || row.isUnsaved || row.field.requiresOnPage || holdsSensitiveNumber(value) || isSignature(row)) form.delete(row.key);
     else if (form.get(row.key)?.value !== value) {
       const { field, key } = row;
       const prior = form.get(key);
@@ -57,6 +78,8 @@ export function rememberRows(form: FormMemory, rows: ReviewRow[], autofilled: Re
       form.set(key, {
         label: fieldLabel(field), value, required: field.required,
         source: owned ? "autofill" : "bde",
+        ...(row.status === "kept" ? { prefilled: true as const } : {}),
+        ...(HUMAN_ONLY.test(field.label) ? { human_only: true as const } : {}),
         ...(prior?.origin ? { origin: prior.origin, key: prior.key, changed: !owned }
           : owned && row.source?.key ? { origin: "saved", key: row.source.key, changed: false } : {}),
       });

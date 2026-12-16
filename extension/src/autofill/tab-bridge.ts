@@ -1,4 +1,5 @@
-import { locationOption, LOCATION_NOT_FOUND, optionFor, pickOneReason } from "./options";
+import { agreeingOption } from "./form-defaults";
+import { locationOption, LOCATION_NOT_FOUND, noticeOptionFor, optionFor, pickOneReason } from "./options";
 import { isJobLink } from "./job-link";
 import { racePartsFor } from "./race";
 import type {
@@ -69,7 +70,7 @@ export async function scanTab(tabId: number): Promise<TabScan> {
   const scans = await inFrames<FrameScan>({ tabId, allFrames: true }, "scan", []);
   return {
     fields: scans.flatMap(({ frameId, result }) => result.fields.map((field) => ({
-      ...field, frameId, pageUrl: result.url, ...(field.isAttachmentChip ? { isGone: true } : {}),
+      ...field, frameId, pageUrl: result.url, ...(field.isAttachmentChip || field.isUploading ? { isGone: true } : {}),
     }))),
     scanIds: new Map(scans.map(({ frameId, result }) => [frameId, result.scanId])),
     signals: scans.find(({ result }) => result.signals)?.result.signals ?? null,
@@ -90,10 +91,57 @@ export async function addEntryIn(tabId: number, kind: "education" | "work", shou
   return false;
 }
 
-/** The job the tab's page shows (its top frame), for adding it to a candidate's jobs. */
-export async function readJobPage(tabId: number): Promise<PageJob | null> {
-  await chrome.scripting.executeScript({ target: { tabId, frameIds: [MAIN_FRAME] }, files: [PAGE_SCRIPT] });
-  const [found] = await inFrames<PageJob>({ tabId, frameIds: [MAIN_FRAME] }, "readJobForSave", []);
+/** The job shown in the tab's top page or a verified BenchQ preview frame. */
+export async function readJobPage(tabId: number, frameId = MAIN_FRAME, force = false): Promise<PageJob | null> {
+  const target = { tabId, frameIds: [frameId] };
+  await chrome.scripting.executeScript({ target, files: [PAGE_SCRIPT] });
+  const [found] = await inFrames<PageJob>(target, "readJobForSave", [force]);
+  const page = found?.result ?? null;
+  if (frameId !== MAIN_FRAME || !page?.jobFrame) return page;
+  const framed = await readFramedJob(tabId, page.jobFrame).catch(() => null);
+  if (framed?.isJobPage) return withFramedJob(page, framed);
+  return framed?.isExpired ? { ...page, isExpired: true } : page;
+}
+
+/** The job in a careers page's frame (its Greenhouse embed), once that frame has loaded. */
+async function readFramedJob(tabId: number, address: string): Promise<PageJob | null> {
+  const wanted = new URL(address);
+  const frames = (await chrome.webNavigation.getAllFrames({ tabId })) ?? [];
+  const frame = frames.find(({ frameId, url }) => {
+    if (frameId === MAIN_FRAME || !url.startsWith("https://")) return false;
+    const link = new URL(url);
+    return link.origin === wanted.origin && link.pathname === wanted.pathname;
+  });
+  if (!frame) return null;
+  const target = { tabId, frameIds: [frame.frameId] };
+  await chrome.scripting.executeScript({ target, files: [PAGE_SCRIPT] });
+  const [read] = await inFrames<PageJob>(target, "readJobForSave", [true]);
+  return read?.result ?? null;
+}
+
+/** A careers page's job read from its frame: the frame's title, place and facts, the longer of the two descriptions,
+ * and the page's own link, codes, company and logo (the frame's host is the job board's, not the employer's). */
+export function withFramedJob(page: PageJob, framed: PageJob): PageJob {
+  // What a reading states, less the keys left out: the frame's own address is its embed form's, never the job's link.
+  const stated = (job: PageJob, ...left: (keyof PageJob)[]) => Object.fromEntries(Object.entries(job).filter(([key, value]) =>
+    !left.includes(key as keyof PageJob) && value !== null && value !== undefined && value !== ""
+    && !(Array.isArray(value) && value.length === 0)));
+  const logoUrl = page.logoUrl || framed.logoUrl;
+  return {
+    ...stated(page, "jobFrame"), ...stated(framed, "url", "postingUrl", "links", "jobFrame", "logoUrl", "company"), isJobPage: true,
+    title: framed.title || page.title,
+    company: page.company || framed.company,
+    ...(logoUrl && { logoUrl }),
+    description: framed.description.length >= page.description.length ? framed.description : page.description,
+    location: framed.location ?? page.location,
+    ids: [...new Set([...(page.ids ?? []), ...(framed.ids ?? [])])],
+  } as PageJob;
+}
+
+export async function readLinkedInPreview(tabId: number, frameId: number): Promise<ReturnType<PageApi["readLinkedInDescription"]>> {
+  const target = { tabId, frameIds: [frameId] };
+  await chrome.scripting.executeScript({ target, files: [PAGE_SCRIPT] });
+  const [found] = await inFrames<NonNullable<ReturnType<PageApi["readLinkedInDescription"]>>>(target, "readLinkedInDescription", []);
   return found?.result ?? null;
 }
 
@@ -180,12 +228,15 @@ async function pickEach(target: Target, request: ChoiceRequest, options: FieldOp
   let result: FillResult = { status: "filled", current: request.current };
   let picked = 0;
   const rollback = async (failure: FillResult) => {
-    if (picked && !shouldStop() && failure.status === "no-match" && !request.current) await inFrames<boolean>(target, "takeBack", [request]);
-    return failure;
+    if (!picked || shouldStop()) return failure;
+    const [rolledBack] = await inFrames<boolean>(target, "rollbackChoices", [{ ...request, picked }]);
+    return rolledBack?.result ? failure
+      : { status: "failed", current: failure.current, reason: "The form kept part of this answer. Check its selections." } satisfies FillResult;
   };
   for (const label of labels) {
     if (shouldStop()) return rollback(STALE);
-    result = await pickByLabel(target, { ...request, current: result.current }, label, shouldStop);
+    const attempt = request.attempt && { ...request.attempt, step: picked };
+    result = await pickByLabel(target, { ...request, current: result.current, ...(attempt ? { attempt } : {}) }, label, shouldStop);
     if (result.status !== "filled") return rollback(result);
     picked++;
   }
@@ -193,10 +244,17 @@ async function pickEach(target: Target, request: ChoiceRequest, options: FieldOp
 }
 
 /** A dropdown's options as it shows them, for the BDE to choose from in the panel. The list closes again untouched. */
-export async function listChoices(tabId: number, frameId: number, request: ChoiceRequest): Promise<string[] | null> {
+export async function probeChoices(tabId: number, frameId: number, request: ChoiceRequest): Promise<ChoiceList | null> {
   const target = { tabId, frameIds: [frameId] };
-  const list = await askList(target, "openChoices", request);
-  await inFrames<boolean>(target, "closeChoices", [request]);
+  try {
+    return await askList(target, "openChoices", request);
+  } finally {
+    await inFrames<boolean>(target, "closeChoices", [request]);
+  }
+}
+
+export async function listChoices(tabId: number, frameId: number, request: ChoiceRequest): Promise<string[] | null> {
+  const list = await probeChoices(tabId, frameId, request);
   return list?.status === "open" ? list.options.map(({ label }) => label) : null;
 }
 
@@ -209,7 +267,10 @@ export const chooseChoice = (tabId: number, frameId: number, request: ChoiceRequ
  * or a long list's first page, so an answer not on show gets one search, in a dropdown that takes typing. `also` are
  * other wordings of the answer, tried in turn. A dropdown that keeps several choices gets each part of the answer. An
  * answer with no clear option closes the list again, untouched. */
-export async function fillChoice(tabId: number, frameId: number, request: ChoiceRequest, answer: string, also: string[] = [], shouldStop: ShouldStop = NEVER): Promise<FillResult> {
+/** What a list's catch-all is searched by, in order, when the answer isn't on it. */
+const OTHER_SEARCHES = ["Other", "Not listed"];
+
+export async function fillChoice(tabId: number, frameId: number, request: ChoiceRequest, answer: string, also: string[] = [], shouldStop: ShouldStop = NEVER, pick: { agree?: boolean; days?: number } = {}): Promise<FillResult> {
   const target = { tabId, frameIds: [frameId] };
   const ask = (method: "openChoices" | "searchChoices") => askList(target, method, request);
   let locationReason = LOCATION_NOT_FOUND;
@@ -219,9 +280,15 @@ export async function fillChoice(tabId: number, frameId: number, request: Choice
     locationReason = result.reason;
     return result.id;
   };
+  // With no wording matching: a consent's list may word its yes its own way ("Acknowledge/Confirm"), and a notice period
+  // in days goes in the list's bucket for them (2026-12-14).
   const fits = (list?: ChoiceList) => (list?.status === "open"
-    ? [answer, ...also].map((wording) => option(wording, list.options)).find(Boolean) ?? null : null);
-  const list = await ask("openChoices");
+    ? [answer, ...also].map((wording) => option(wording, list.options)).find(Boolean)
+      ?? (pick.agree ? agreeingOption(list.options)?.id : null)
+      ?? (pick.days !== undefined ? noticeOptionFor(pick.days, list.options)?.id : null) ?? null : null);
+  const list = request.searchFirst
+    ? await askList(target, "openChoices", { ...request, search: "" })
+    : await ask("openChoices");
   if (!list || list.status === "stale") return STALE;
   if (list.status === "changed") return { status: "changed", current: "" };
   if (shouldStop()) return stopIn(target, request);
@@ -229,11 +296,23 @@ export async function fillChoice(tabId: number, frameId: number, request: Choice
     const parts = (request.items ?? racePartsFor(answer, list.options) ?? answer.split(PARTS)).map((part) => part.trim()).filter(Boolean);
     if (parts.length > 1) return pickEach(target, request, list.options, parts, shouldStop);
   }
-  let optionId = fits(list) ?? (list.status === "open" ? fits(await ask("searchChoices")) : null);
+  // A notice period's bucket or a consent's own yes is worded nothing like the answer, so typing the answer would hide
+  // it: the list as it opened is looked at first (Sumo Logic's "Immediate joiner | 30 days", 2026-12-14).
+  const wordedApart = pick.days !== undefined || Boolean(pick.agree);
+  let optionId = request.searchFirst
+    ? (wordedApart ? fits(list) : null) ?? fits(await ask("searchChoices"))
+    : fits(list) ?? (list.status === "open" ? fits(await ask("searchChoices")) : null);
   if (!optionId && request.searchHint && request.searchHint !== request.search) {
     if (shouldStop()) return stopIn(target, request);
     // Search by a distinctive word, but still match each returned option against the full saved answer.
     optionId = fits(await askList(target, "searchChoices", { ...request, search: request.searchHint }));
+  }
+  // A school, field of study or source the list doesn't have takes its "Other" when the answer allows one: a searched
+  // list shows only what matches what's typed, so it's searched for (2026-12-14).
+  for (const search of request.location ? [] : OTHER_SEARCHES.filter((word) => also.some((wording) => wording.trim().toLowerCase() === word.toLowerCase()))) {
+    if (optionId) break;
+    if (shouldStop()) return stopIn(target, request);
+    optionId = fits(await askList(target, "searchChoices", { ...request, search }));
   }
   if (!optionId) {
     await inFrames<boolean>(target, "closeChoices", [request]);
@@ -250,8 +329,8 @@ export async function rejectedFields(tabId: number, frameId: number, scanId: num
   return answer?.result ?? null;
 }
 
-export async function flaggedFields(tabId: number, frameId: number, scanId: number, fieldIds: string[]): Promise<string[] | null> {
-  const [answer] = await inFrames<string[]>({ tabId, frameIds: [frameId] }, "flagged", [scanId, fieldIds]);
+export async function flaggedFields(tabId: number, frameId: number, scanId: number, fieldIds: string[], context?: WriteContext): Promise<string[] | null> {
+  const [answer] = await inFrames<string[]>({ tabId, frameIds: [frameId] }, "flagged", context ? [scanId, fieldIds, context] : [scanId, fieldIds]);
   return answer?.result ?? null;
 }
 
@@ -268,12 +347,12 @@ export async function takeBackField(tabId: number, frameId: number, target: Fiel
 
 /** Takes a file BenchQ attached off the page by its name: each frame removes it only if it attached it there, beside the
  * upload it went to. True when one was removed. */
-export async function removeFileOnPage(tabId: number, name: string): Promise<boolean> {
-  const answers = await inFrames<boolean>({ tabId, allFrames: true }, "removeFile", [name]);
+export async function removeFileOnPage(tabId: number, name: string, context?: WriteContext): Promise<boolean> {
+  const answers = await inFrames<boolean>({ tabId, allFrames: true }, "removeFile", context ? [name, context] : [name]);
   return answers.some(({ result }) => result);
 }
 
-export async function removeDetectedAttachment(tabId: number, frameId: number, target: FieldTarget & { name: string }): Promise<boolean> {
+export async function removeDetectedAttachment(tabId: number, frameId: number, target: FieldTarget & { name: string; context?: WriteContext }): Promise<boolean> {
   const [answer] = await inFrames<boolean>({ tabId, frameIds: [frameId] }, "removeAttachment", [target]);
   return answer?.result ?? false;
 }

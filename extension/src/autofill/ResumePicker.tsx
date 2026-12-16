@@ -86,7 +86,7 @@ const EYE = `grid w-11 flex-none place-items-center border-l border-[var(--color
 const MENU =
   "absolute inset-x-0 top-full z-20 mt-1 flex flex-col overflow-y-auto overscroll-contain rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface)] p-1 shadow-[var(--shadow-lg)] data-[side=above]:top-auto data-[side=above]:bottom-full data-[side=above]:mt-0 data-[side=above]:mb-1";
 const OPTIONS =
-  "grid min-h-[var(--control-sm)] max-h-60 content-start overflow-y-auto overscroll-contain [scrollbar-color:var(--color-border-strong)_transparent] [scrollbar-width:thin]";
+  "grid min-h-[var(--control-sm)] content-start overflow-y-auto overscroll-contain [scrollbar-color:var(--color-border-strong)_transparent] [scrollbar-width:thin]";
 const NO_MATCH = "px-2 py-1.5 text-caption text-[var(--color-text-3)]";
 /** One résumé in the open list: the whole row picks it; the one in use is filled blue, as Simplify's. */
 const OPTION = `group/opt flex w-full min-w-0 items-start gap-2 rounded-[var(--radius-md)] px-2.5 py-1.5 text-left transition-[background] ${MOTION} hover:bg-[var(--color-surface-2)] focus-visible:bg-[var(--color-surface-2)] aria-pressed:bg-[var(--color-primary)] aria-pressed:hover:bg-[var(--color-primary-active)] disabled:cursor-not-allowed disabled:opacity-50`;
@@ -285,7 +285,8 @@ export default function ResumePicker({
     const menu = list.current;
     if (!isListed || !trigger || !menu) return;
 
-    // The autofill stage ends above the fixed action footer. Keep the menu inside that space.
+    // The list may cover the fixed action footer, Mark applied with it, down to the panel's own foot: it used to stop
+    // above the footer, where the autofill stage ends (2026-12-08).
     const stage = trigger.closest('[data-slot="autofill-stage"]');
     const panel = trigger.closest('[data-slot="autofill-body"]');
     const pickers = trigger.closest('[data-slot="autofill-pickers"]');
@@ -295,10 +296,7 @@ export default function ResumePicker({
       const { top, bottom, height } = trigger.getBoundingClientRect();
       const viewportBottom =
         document.documentElement.clientHeight || window.innerHeight;
-      const lowerEdge = Math.min(
-        stage?.getBoundingClientRect().bottom ?? viewportBottom,
-        viewportBottom,
-      );
+      const lowerEdge = viewportBottom - gap;
       const upperEdge = Math.max(panel?.getBoundingClientRect().top ?? 0, 0);
       const below = lowerEdge - bottom - gap;
       const above = top - upperEdge - gap;

@@ -103,20 +103,22 @@ const LABELS: [EngineFieldType, string[]][] = [
     "lowest rate", "minimum hourly rate", "lowest hourly rate", "minimum pay rate", "walk away rate", "walkaway rate"]],
   ["start-date", ["start", "start date", "start day", "earliest start date", "available to start", "available from",
     "date available", "availability", "availability date", "joining date", "start a new role"]],
-  ["notice-period", ["notice period", "notice period days", "notice period in days"]],
+  ["notice-period", ["notice period", "notice period days", "notice period in days", "notice period availability",
+    "availability notice period"]],
   ["todays-date", ["todays date", "current date"]],
   ["work-authorization", ["authorized to work", "legally authorized", "eligible to work", "right to work"]],
   ["visa-sponsorship", ["sponsorship", "require sponsorship", "immigration sponsorship", "visa sponsorship",
     "future sponsorship", "now or in the future require sponsorship", "continue working"]],
   ["citizenship", ["us citizen", "us citizen or lawful permanent resident"]],
   ["visa-type", ["visa type", "visa status", "immigration status", "type of visa", "current work authorization",
-    "work authorization status"]],
+    "work authorization status", "citizenship status", "confirm citizenship status", "current citizenship status"]],
   ["work-auth-expiry", ["visa expiration date", "visa expiry date", "work authorization expiration date"]],
   ["relocation-willing", ["relocate", "willing to relocate", "open to relocate"]],
   ["remote-preference", ["remote", "remote work", "work remotely", "willing to work remotely", "open to remote"]],
   ["preferred-locations", ["preferred location", "location preference", "preferred work location"]],
-  ["education-school", ["school", "college", "university", "college university attend"]],
-  ["education-degree", ["degree", "highest degree", "most advanced degree", "highest level of education", "highest level of education completed"]],
+  ["education-school", ["school", "college", "university", "college university attend", "institution", "institution name",
+    "name of institution", "university name", "college name", "school name", "university college", "college university"]],
+  ["education-degree", ["degree", "highest degree", "most advanced degree", "highest level of education", "highest level of education completed", "qualification", "qualification gained", "degree subject"]],
   ["graduation-year", ["graduation", "graduation date", "graduation year", "expected graduation date"]],
 ];
 
@@ -128,11 +130,13 @@ const KNOWN = LABELS.map(([type, labels]) => {
 /** Words a label can add without changing what it asks. */
 const FILLER = new Set(["url", "link", "profile", "id", "contact", "primary", "total", "professional", "overall", "applicable"]);
 
-const CHOICE_KINDS = new Set<FieldKind>(["select", "radio", "combobox"]);
+export const CHOICE_KINDS = new Set<FieldKind>(["select", "radio", "combobox"]);
 /** The candidate judging themselves, which no saved answer can speak for. "Hourly rate" isn't one of these. */
 const SELF_RATING = /\b(rate (your|yourself)|would you rate|self rating|scale of|proficien\w*|expertise|how (strong|good|comfortable|confident|familiar)|familiarity|level of (experience|knowledge|skill)|(experience|skill) level)\b/;
 const FOLLOW_UP = /^if (you )?(selected|answered|chose|heard|yes|no|so|other|not)\b/;
 const MAX_WORDS_IN_A_TEXTAREA_QUESTION = 6;
+/** A heading before the question ("Sponsorship: Do you require…") isn't part of it; a condition ("If yes: …") is. */
+const TOPIC_HEADING = /^(?![^:?]*\b(?:if|yes|no|answered|when|unless|only)\b)[^:?]{1,40}:\s*(?=(?:do|does|will|would|are|is|have|has|can)\b)/i;
 const WILL_YOU = /^(do|will|would) you\b/;
 const ARE_YOU = /^(are|do) you\b/;
 /** A Yes to these isn't the candidate's usual answer: "Can you work without sponsorship?", "...for any employer?" */
@@ -141,10 +145,32 @@ const TURNED_AROUND = /\b(without|not|dont|doesnt|wont|cant|cannot|never|unless|
 const PLACE_AFTER_IN = /\b[Ii]n (?:[Tt]he )?([A-Z][\w.'-]*(?: [A-Z][\w.'-]*)*)/g;
 const LIVES_IN_US = /^(do you|are you)( currently)? (live|reside|located|based)( and work)? in (the )?(north )?us\b/;
 const MINIMUM_YEARS = /^do you have (?:(at least|over|more than|a minimum of|minimum) )?(\d+) years? of (?:work |professional )?experience$/;
-const FORMER_EMPLOYEE = /\b[Hh]ave you\b[^?]*\b(?:worked|employed|engaged)\b[^?]*\b(?:by|for|at)\s+(?:[A-Z]|this company|our company|the company\b|us\b)|\b[Ff]ormer employee\b|\b[Dd]o you currently work (?:for|at)\s+[A-Z]/;
+const FORMER_EMPLOYEE = /\b[Hh]ave you\b[^?]*\b(?:worked|working|employed|engaged)\b[^?]*\b(?:by|for|at)\s+(?:or\s+(?:\w+\s+)?(?:with|for|at|by)\s+)?(?:[A-Z]|this company|our company|the company\b|us\b)|\b[Ff]ormer employee\b|\b[Dd]o you currently work (?:for|at)\s+[A-Z]/;
 /** Questions forms word many ways, so any saved wording answers all the others. Only the bank answers them: nothing here
  * is ever worked out. From the EEOC's and OFCCP's self-ID forms, and 32 employers' application forms. */
 const TOPICS: [RegExp, EngineFieldType][] = [
+  // Wordings real forms used that BenchQ missed (92 form runs, 2026-12-13).
+  [/\b(?:zip|postal) ?code\b|\bpostcode\b|\bpin ?code\b/, "address-postal"],
+  [/^(?:what is |what was )?(?:your )?highest (?:level of )?education(?: completed| level| attained)?$/, "education-degree"],
+  [/\b(?:bound by|subject to)\b[^?]*\bagreements?\b|\bnon ?compete\b|\bnon ?solicitation\b/, "non-compete"],
+  [/^are you (?:legally )?(?:authori[sz]ed|eligible) to work (?:for any employer )?in the (?:us|u s|united states|usa)$/, "work-authorization"],
+  [/\blanguages?\b[^?]*\bfluent\b/, "languages"],
+  [/\bnotice period\b/, "notice-period"],
+  // "What is current annual salary (Fixed + Variable)?", "annual salary expectations (Fixed)" (2026-12-14). A rate, a
+  // month or a named currency stays with the BDE (NOT_THE_TYPE in review.ts).
+  [/\bcurrent (?:annual |yearly |fixed |base |gross |total )*(?:salary|ctc|compensation|package)\b/, "current-pay"],
+  [/\b(?:annual |yearly |fixed |base |gross |total )*salary expectations?\b|\bexpected (?:annual |yearly |fixed |base |gross |total )+(?:salary|ctc|compensation)\b/, "salary-expectation"],
+  // "What is your desired annual compensation (OTE)?"; "Which country do you intend to work from?" is where the candidate
+  // lives (2026-12-14).
+  [/\bdesired (?:annual |yearly |base |gross |total |target )+(?:salary|compensation|pay)\b/, "salary-expectation"],
+  [/^(?:which|what) country (?:do |will |would )?you (?:intend|plan|expect) to work from$/, "address-country"],
+  // "…indicate your agreement by typing your full name below": a typed signature (signatures are filled, plan v4).
+  [/\b(?:indicate|confirm|show) your (?:agreement|acceptance|consent) by typing your (?:full |legal )?name\b/, "full-name"],
+  // "Which University are you graduating from?" (2026-12-14).
+  [/^(?:which|what) (?:university|college|school|institution)(?: (?:are|did|will|do) you)? (?:graduat\w*|attend\w*) from$/, "education-school"],
+  // "Where is your permanent (City, Country) work location?", "Current location (City, Country)" (2026-12-14).
+  [/^(?:where is |what is )?(?:your )?(?:current|permanent|present)\b[^?]{0,30}\blocation\b(?! preference)(?!.*\b(?:within|near|commut\w*|willing|open|relocat\w*)\b)/, "city-state"],
+  [/^how did you (?:first )?(?:get to know|come to know|come across|find out) about\b/, "referral-source"],
   [/\bpronouns?\b/, "pronouns"],
   [/\bgender\b/, "eeo-gender"],
   [/\b(race|racial|ethnicit\w+)\b/, "eeo-race"],
@@ -173,6 +199,8 @@ const TOPICS: [RegExp, EngineFieldType][] = [
   [/\b(willing|open|able|prepared)\b.*\b(on ?site|hybrid|office|in person)\b/, "onsite-work"],
   [/\b(willing|open|able)\b.*\btravel\b/, "willing-to-travel"],
   [/\blanguages? (do )?you speak\b|\b(spoken languages?|language skills?)\b/, "languages"],
+  // "Which university are you graduating from?", "Which school did you attend?" (2026-12-13).
+  [/^(?:which|what) (?:university|college|school|institution)\b/, "education-school"],
 ];
 
 type Asked = Pick<ScannedField, "label" | "kind" | "autocomplete">;
@@ -182,6 +210,21 @@ export const asksForSelfRating = (label: string) => SELF_RATING.test(normalize(l
 /** Only total experience qualifies. Keep the boundary in the employer's question. */
 export function minimumYears(label: string) {
   const match = MINIMUM_YEARS.exec(canonical(label));
+  return match ? { years: Number(match[2]), strict: match[1] === "over" || match[1] === "more than" } : null;
+}
+
+/** The immigration wording of the sponsorship question: "require our company to file a petition or application for
+ * employment-based immigration status on your behalf". */
+const PETITION = /\bfile (an? )?(petition|application)\b.*\bimmigration\b/;
+/** Years asked in a line of work: "5+ years of experience in AWS", "a minimum of 7 years of hands-on Java experience". */
+const YEARS_IN_A_LINE =
+  /^do you (?:currently )?(?:have|possess) (?:(at least|over|more than|a minimum of|minimum of|minimum) )?(\d+)(?: or more)? (?:years?|yrs?)(?: or more)?(?: of)? (?:[a-z0-9]+ ){0,6}?experience\b/;
+/** Something else that could stand in for the years: then too few of them doesn't mean "No". */
+const OTHER_WAYS_IN = /\b(degree|bachelors?|masters?|phd|diploma|education\w*|certifi\w*|equivalent|combination|lieu|substitut\w*|military|volunteer\w*|willing)\b|\bor (?:are|do|have|would|can) you\b/;
+
+export function yearsInALine(label: string) {
+  const text = canonical(label);
+  const match = OTHER_WAYS_IN.test(text) ? null : YEARS_IN_A_LINE.exec(text);
   return match ? { years: Number(match[2]), strict: match[1] === "over" || match[1] === "more than" } : null;
 }
 
@@ -201,7 +244,7 @@ function namesAnotherCountry(label: string): boolean {
  * authorized to work in the country where the job is located?". Each is one choice, so it's read by its shape. Free
  * text stays out, because there it asks which kind. */
 function askedByShape({ label, kind }: Asked): EngineFieldType | null {
-  const text = canonical(label);
+  const text = canonical(label.replace(TOPIC_HEADING, ""));
   // Free text and "If you answered Yes, ..." can mention a topic in passing.
   const inPassing = FOLLOW_UP.test(text) || (kind === "textarea" && text.split(" ").length > MAX_WORDS_IN_A_TEXTAREA_QUESTION);
   if (!inPassing) {
@@ -214,7 +257,7 @@ function askedByShape({ label, kind }: Asked): EngineFieldType | null {
   if (TURNED_AROUND.test(text) || SOMEONE_ELSE.test(text) || namesAnotherCountry(label)) return null;
   if (LIVES_IN_US.test(text)) return "lives-in-us";
   const words = tokens(label);
-  if (words.has("require")) return WILL_YOU.test(text) && words.has("sponsorship") ? "visa-sponsorship" : null;
+  if (words.has("require")) return WILL_YOU.test(text) && (words.has("sponsorship") || PETITION.test(text)) ? "visa-sponsorship" : null;
   const entitled = words.has("authorized") || words.has("eligible") || hasPhrase(text, "right to work");
   return ARE_YOU.test(text) && words.has("work") && entitled ? "work-authorization" : null;
 }
@@ -287,7 +330,12 @@ const OPEN_QUESTION = /^(how|what|which|where|when|why|who|whom|describe|explain
 const PLACE = /\b(?:in|at|to|for|by|near|from)\s+(?:(?:the|our|your|a|an)\s+)?([A-Z][\w&.'-]*(?:,?\s+[A-Z][\w&.'-]*)*)/g;
 const COMPANY_WORDS = /\b(inc|llc|ltd|limited|corp|corporation|co|company|technologies|technology|group|holdings|plc|the)\b/g;
 
-const stanceOf = (text: string) => STANCES.find(([, pattern]) => pattern.test(text))?.[0] ?? null;
+/** A stance is read from the question's own clause: "an agreement that would restrict you" still asks "are you subject
+ * to" (2026-12-14). */
+const RELATIVE_CLAUSE = /\b(?:that|which|who) (?:would|could|may|might|will|can)\b.*$/is;
+/** "With a current or former employer" says which employer, not how the question stands. */
+const EMPLOYER_OF = /\b(?:current|former|previous|past|prior)(?: or (?:current|former|previous|past|prior))? employers?\b/g;
+const stanceOf = (text: string) => STANCES.find(([, pattern]) => pattern.test(text.replace(RELATIVE_CLAUSE, "").replace(EMPLOYER_OF, "employer")))?.[0] ?? null;
 const numbersIn = (text: string) => new Set(text.match(/\d+/g) ?? []);
 const placesIn = (label: string) => new Set([...label.matchAll(PLACE)].map(([, name]) => canonical(name!)).filter(Boolean));
 const bareCompany = (name: string) => canonical(name).replace(COMPANY_WORDS, " ").replace(/\s+/g, " ").trim();
@@ -318,7 +366,8 @@ export function sameAsk(type: EngineFieldType, label: string, question: string, 
   const [formStance, savedStance] = [stanceOf(form), stanceOf(saved)];
   if (formStance && savedStance && formStance !== savedStance) return false;
   if (!sameSet(numbersIn(form), numbersIn(saved))) return false;
-  const [formPlaces, savedPlaces] = [placesIn(label), placesIn(questionOf(question))];
+  // A non-compete names the employer it would restrict ("…that would restrict your employment at Amazon"): no place.
+  const [formPlaces, savedPlaces] = [placesIn(type === "non-compete" ? label.replace(RELATIVE_CLAUSE, "") : label), placesIn(questionOf(question))];
   if (ABOUT_THE_COMPANY.has(type)) return [...formPlaces, ...savedPlaces].every((name) => isTheCompany(name, company));
   return sameSet(formPlaces, savedPlaces);
 }

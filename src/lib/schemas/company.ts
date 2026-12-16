@@ -49,5 +49,11 @@ export const CompanySchema = z.object({
   atsProvider: z.string().nullable(),
   h1b: H1bDataSchema.nullable(),
   verification: CompanyVerificationSchema.nullable(),
+  /** What the employer's own page states about it (docs/02 §6.z, 2026-12-10): a few lines about it, its industry, its
+   * size in the page's words ("1,001-5,000 employees") and its headquarters. Absent or null when it doesn't say. */
+  about: z.string().nullable().optional(),
+  industry: z.string().nullable().optional(),
+  size: z.string().nullable().optional(),
+  headquarters: z.string().nullable().optional(),
 });
 export type Company = z.infer<typeof CompanySchema>;

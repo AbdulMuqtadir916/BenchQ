@@ -4,7 +4,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { confirmsSmartApplication, smartApplication } from "../autofill/smart-application";
 import { readJob, readJobForSave } from "./job";
 import { setText } from "./events";
-import { searchList, pickOption } from "./choice";
+import { closeList, searchList, pickOption } from "./choice";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -99,4 +99,46 @@ it("triggers Lever's keyboard lookup and commits the selected city", async () =>
   expect(option?.textContent).toBe("Dallas, Texas");
   pickOption(option!);
   expect(input.value).toBe("Dallas, Texas");
+});
+
+it("closes a dropdown that ignores Escape by telling it it lost focus (2026-12-11)", async () => {
+  const menu = document.createElement("input");
+  menu.setAttribute("role", "combobox");
+  menu.setAttribute("aria-expanded", "true");
+  // React hears a blur through focusout; this menu closes on that alone, never on Escape.
+  menu.addEventListener("focusout", () => menu.setAttribute("aria-expanded", "false"));
+  document.body.append(menu);
+  closeList(menu);
+  await Promise.resolve();
+  expect(menu.getAttribute("aria-expanded")).toBe("false");
+});
+
+it("sends no blur to a dropdown that Escape closed, so none picks an option on blur", async () => {
+  const menu = document.createElement("input");
+  menu.setAttribute("aria-expanded", "true");
+  menu.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") menu.setAttribute("aria-expanded", "false");
+  });
+  const blurred = vi.fn();
+  menu.addEventListener("focusout", blurred);
+  document.body.append(menu);
+  closeList(menu);
+  await Promise.resolve();
+  expect(blurred).not.toHaveBeenCalled();
+});
+
+it("closes a dropdown from its popup's search box when its own Escape doesn't, as Workable's (2026-12-11)", async () => {
+  document.body.innerHTML = '<input id="combo" aria-controls="places" aria-expanded="true">'
+    + '<div><ul id="places" role="listbox"></ul><div><input placeholder="Search"></div></div>';
+  const combo = document.getElementById("combo")!;
+  const blurred = vi.fn();
+  combo.addEventListener("focusout", blurred);
+  document.querySelector("[placeholder='Search']")!.addEventListener("keydown", (event) => {
+    if ((event as KeyboardEvent).key === "Escape") combo.setAttribute("aria-expanded", "false");
+  });
+  closeList(combo);
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(combo.getAttribute("aria-expanded")).toBe("false");
+  expect(blurred).not.toHaveBeenCalled();
 });

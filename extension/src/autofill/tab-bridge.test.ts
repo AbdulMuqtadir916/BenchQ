@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fakeChrome, type FakeChrome } from "../test/fake-chrome";
-import { addEntryIn, chooseChoice, fillChoice, fillField, flaggedFields, focusField, listChoices, readTab, rejectedFields, scanTab, undoCount, undoFills } from "./tab-bridge";
-import type { ScannedField } from "./types";
+import { addEntryIn, chooseChoice, fillChoice, fillField, flaggedFields, focusField, listChoices, readJobPage, readTab, rejectedFields, scanTab, undoCount, undoFills } from "./tab-bridge";
+import type { PageJob, ScannedField } from "./types";
 
 type Injection = { target: { tabId: number; frameIds?: number[]; allFrames?: boolean }; func?: (...args: never[]) => unknown; args?: unknown[]; files?: string[] };
 
@@ -41,6 +41,30 @@ beforeEach(() => {
 
 afterEach(() => {
   delete scope.__benchqAutofill;
+});
+
+describe("readJobPage: a job in a careers page's frame (2026-12-10)", () => {
+  const app = "https://job-boards.greenhouse.io/embed/job_app?for=okta&token=7992071";
+  const outer: PageJob = { isJobPage: true, title: "Careers at Okta", company: "Okta", description: "", location: null,
+    url: "https://www.okta.com/company/careers/job-listing/?gh_jid=7992071", ids: ["7992071"], links: [], jobFrame: app };
+  const inner: PageJob = { isJobPage: true, title: "Staff Engineer", company: "Greenhouse", description: "Build identity products. ".repeat(20),
+    location: "Remote", url: app, postingUrl: app, ids: ["7992071"], links: [app] };
+
+  it("reads the job in the frame, and keeps the page's own link and company", async () => {
+    page.readJobForSave = vi.fn().mockResolvedValueOnce(outer).mockResolvedValueOnce(inner);
+    fake.webNavigation.getAllFrames.mockResolvedValue([{ frameId: 0, url: outer.url }, { frameId: 4, url: `${app}&validityToken=abc` }]);
+    const read = await readJobPage(7);
+    expect(read).toMatchObject({ isJobPage: true, title: "Staff Engineer", company: "Okta", url: outer.url, location: "Remote", description: inner.description });
+    expect(read).not.toHaveProperty("postingUrl");
+    expect(read).not.toHaveProperty("jobFrame");
+    expect(page.readJobForSave).toHaveBeenLastCalledWith(true);
+  });
+
+  it("keeps the page's own reading while the frame hasn't loaded", async () => {
+    page.readJobForSave = vi.fn().mockResolvedValue(outer);
+    fake.webNavigation.getAllFrames.mockResolvedValue([{ frameId: 0, url: outer.url }]);
+    expect(await readJobPage(7)).toEqual(outer);
+  });
 });
 
 describe("scanTab", () => {
@@ -170,6 +194,63 @@ describe("fillField", () => {
 });
 
 describe("fillChoice", () => {
+  it("picks the notice-period bucket for the saved days on a list it opens (2026-12-14)", async () => {
+    page.openChoices!.mockResolvedValue({ status: "open", options: [{ id: "i", label: "Immediate" }, { id: "t", label: "30 days" }, { id: "s", label: "60 days" }] });
+    page.pickChoice!.mockResolvedValue({ status: "filled", current: "30 days" });
+    expect(await fillChoice(7, 0, request, "15", [], undefined, { days: 15 })).toEqual({ status: "filled", current: "30 days" });
+    expect(page.pickChoice).toHaveBeenCalledWith(expect.objectContaining({ optionId: "t" }));
+  });
+
+  it("picks the notice bucket from the list as it opened on a list it would search, before typing the days (2026-12-14)", async () => {
+    page.openChoices!.mockResolvedValue({ status: "open", options: [{ id: "i", label: "Immediate joiner" }, { id: "t", label: "30 days" }, { id: "f", label: "45 days" }] });
+    page.searchChoices!.mockResolvedValue({ status: "open", options: [] });
+    page.pickChoice!.mockResolvedValue({ status: "filled", current: "30 days" });
+    expect(await fillChoice(7, 0, { ...request, search: "15", searchFirst: true }, "15", [], undefined, { days: 15 }))
+      .toEqual({ status: "filled", current: "30 days" });
+    expect(page.pickChoice).toHaveBeenCalledWith(expect.objectContaining({ optionId: "t" }));
+    expect(page.searchChoices).not.toHaveBeenCalled();
+  });
+
+  it("still searches first for an ordinary answer on a list it would search", async () => {
+    page.openChoices!.mockResolvedValue({ status: "open", options: [{ id: "a", label: "Austin" }] });
+    page.searchChoices!.mockResolvedValue({ status: "open", options: [{ id: "d", label: "Dallas" }] });
+    page.pickChoice!.mockResolvedValue({ status: "filled", current: "Dallas" });
+    await fillChoice(7, 0, { ...request, search: "Dallas", searchFirst: true }, "Dallas");
+    expect(page.searchChoices).toHaveBeenCalled();
+    expect(page.pickChoice).toHaveBeenCalledWith(expect.objectContaining({ optionId: "d" }));
+  });
+
+  it("searches the list's Other when the school isn't on it and the answer allows Other (2026-12-14)", async () => {
+    page.openChoices!.mockResolvedValue({ status: "open", options: [] });
+    page.searchChoices!.mockImplementation(async (asked: { search: string }) => ({ status: "open",
+      options: asked.search === "Other" ? [{ id: "o", label: "Other" }] : [{ id: "s", label: "Stanford University" }] }));
+    page.pickChoice!.mockResolvedValue({ status: "filled", current: "Other" });
+    const also = ["Other", "0 - Other", "Other (Specify)", "Not listed"];
+    expect(await fillChoice(7, 0, { ...request, search: "Osmania University" }, "Osmania University", also)).toEqual({ status: "filled", current: "Other" });
+    expect(page.pickChoice).toHaveBeenCalledWith(expect.objectContaining({ optionId: "o" }));
+  });
+
+  it("never searches for Other when the answer doesn't allow it", async () => {
+    page.openChoices!.mockResolvedValue({ status: "open", options: [] });
+    page.searchChoices!.mockResolvedValue({ status: "open", options: [{ id: "s", label: "Stanford University" }] });
+    expect(await fillChoice(7, 0, { ...request, search: "Osmania University" }, "Osmania University")).toEqual({ status: "no-match", current: "" });
+    expect(page.searchChoices).not.toHaveBeenCalledWith(expect.objectContaining({ search: "Other" }));
+  });
+
+  it("picks a consent's agreeing option when none of its wordings is on the list (Acknowledge/Confirm, 2026-12-14)", async () => {
+    page.openChoices!.mockResolvedValue({ status: "open", options: [{ id: "c0", label: "Acknowledge/Confirm" }] });
+    page.pickChoice!.mockResolvedValue({ status: "filled", current: "Acknowledge/Confirm" });
+    expect(await fillChoice(7, 0, request, "Yes", ["I agree", "Acknowledged"], undefined, { agree: true })).toEqual({ status: "filled", current: "Acknowledge/Confirm" });
+    expect(page.pickChoice).toHaveBeenCalledWith(expect.objectContaining({ optionId: "c0" }));
+  });
+
+  it("never picks for an answer that isn't a consent's, and never a refusing option", async () => {
+    page.openChoices!.mockResolvedValue({ status: "open", options: [{ id: "c0", label: "Acknowledge/Confirm" }] });
+    expect(await fillChoice(7, 0, request, "Yes", ["I agree"])).toEqual({ status: "no-match", current: "" });
+    page.openChoices!.mockResolvedValue({ status: "open", options: [{ id: "c0", label: "No, I do not acknowledge" }] });
+    expect(await fillChoice(7, 0, request, "Yes", ["I agree"], undefined, { agree: true })).toEqual({ status: "no-match", current: "" });
+  });
+
   it("matches the answer to what the dropdown offers, then picks it", async () => {
     page.openChoices!.mockResolvedValue({ status: "open", options: [{ id: "c0", label: "Yes" }, { id: "c1", label: "No" }] });
     page.pickChoice!.mockResolvedValue({ status: "filled", current: "No" });
@@ -237,6 +318,17 @@ describe("fillChoice", () => {
     page.pickChoice!.mockResolvedValue({ status: "filled", current: "Purple" });
     await fillChoice(7, 0, request, "Purple");
     expect(page.searchChoices).not.toHaveBeenCalled();
+  });
+
+  it("searches an AI lookup that opens empty and selects only the returned option", async () => {
+    const lookup = { ...request, search: "Rice University", searchFirst: true };
+    page.openChoices!.mockResolvedValue({ status: "empty" });
+    page.searchChoices!.mockResolvedValue({ status: "open", options: [{ id: "searched", label: "Rice University" }] });
+    page.pickChoice!.mockResolvedValue({ status: "filled", current: "Rice University" });
+    expect((await fillChoice(7, 0, lookup, "Rice University")).status).toBe("filled");
+    expect(page.openChoices).toHaveBeenCalledWith({ ...lookup, search: "" });
+    expect(page.searchChoices).toHaveBeenCalledWith(lookup);
+    expect(page.pickChoice).toHaveBeenCalledWith({ ...lookup, optionId: "searched" });
   });
 
   it("passes on a stale or changed field", async () => {

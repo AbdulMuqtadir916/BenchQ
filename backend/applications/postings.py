@@ -48,6 +48,8 @@ class PostingJob:
     requisition_id: str | None = None
     # The employer's logo its page showed (`extension`, 2026-11-28): an http(s) link, else None.
     logo_url: str | None = None
+    # What the employer's page states about it (`extension`, 2026-12-10): `company_profile` below, else None.
+    company_profile: dict | None = None
 
 
 EMPTY = PostingJob()
@@ -80,6 +82,26 @@ def safe_url(value) -> str | None:
         return url if urlsplit(url).hostname else None
     except ValueError:
         return None
+
+
+# What the employer's page states about it (2026-12-10, the user's "store there"): its website, a few lines about it,
+# its industry, size and headquarters, each only when the page's structured data says so. Never a guess, and never the
+# description's own "About us" again: the screens show that part from the description.
+COMPANY_PROFILE = {"website": MAX_URL, "about": 2000, "industry": 120, "size": 60, "headquarters": 200}
+
+
+def company_profile(value) -> dict | None:
+    """A company profile as stored: only its known keys, each trimmed text within its length (the website an http(s)
+    link), or None when nothing is left."""
+    if not isinstance(value, dict):
+        return None
+    found = {}
+    for key, limit in COMPANY_PROFILE.items():
+        text = (safe_url(value.get(key)) if key == "website"
+                else " ".join(_text(value.get(key)).replace("\x00", "").split())[:limit].strip())
+        if text:
+            found[key] = text
+    return found or None
 
 
 def _provider_reader(source: str):
@@ -118,7 +140,8 @@ def read_content(source: str, content) -> PostingJob:
                       salary_period=period if period in PAY_PERIODS else None,
                       work_mode=mode if mode in WORK_MODES else None,
                       requisition_id=_text(found.get("requisition_id"))[:60] or None,
-                      logo_url=safe_url(found.get("logo_url")))
+                      logo_url=safe_url(found.get("logo_url")),
+                      company_profile=company_profile(found.get("company_profile")))
 
 
 PAY_PERIODS = {"hour": "an hour", "day": "a day", "week": "a week", "month": "a month", "year": "a year"}

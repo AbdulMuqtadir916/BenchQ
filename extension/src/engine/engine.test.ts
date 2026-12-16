@@ -45,6 +45,15 @@ describe("classifyField", () => {
     expect(classifyField(field("", { clues: { name: "email_address" } }))).toBe("email");
   });
 
+  it.each(["Affirmation", "Confirmation", "Capacity", "Estate", "Embrace diversity", "Namespace"])(
+    "reads no keyword buried inside a word: %s", (label) => {
+      expect(classifyField(field(label, { kind: "combobox", clues: { nearbyText: label } }))).toBeNull();
+    });
+
+  it("still reads a keyword's plural", () => {
+    expect(classifyField(field("Employers"))).toBe("current-company");
+  });
+
   it.each(["Name Pronunciation", "Start date month", "End date year"])("gives %s no reading: it wants something else", (label) => {
     expect(classifyField(field(label))).toBeNull();
   });

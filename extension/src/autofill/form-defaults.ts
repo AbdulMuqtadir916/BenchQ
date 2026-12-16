@@ -2,8 +2,8 @@ import type { EngineFieldType } from "../engine/field-types";
 import { normalize, questionOf } from "./text";
 import type { FieldOption, TabField } from "./types";
 
-/** Form defaults (plan v4, PR 10): what a form asks the candidate to agree to, sign or date. A known question keeps its
- * saved answer first. Self-ID has no default: only saved answers fill it (decided 2026-12-07). */
+/** What a form asks the candidate to agree to, sign or date. BenchQ agrees to a consent and leaves an opt-in as the form
+ * shows it, unticked; a signature, initials and the signing date stay with the BDE on the form (decided 2026-12-10). */
 export type DefaultKind = "consent" | "opt-in" | "signature" | "initials" | "sign-date";
 
 /** Terms, privacy notices, certifying the application is true, the background-check disclosure and authorization, and
@@ -17,7 +17,10 @@ const OPT_IN = /\b(marketing|newsletters?|promotion(al|s)?|special offers|job al
 const FUTURE_OPENINGS = /\b(future|other|similar) (job )?(opportunities|openings|vacancies|roles|positions|jobs)\b/;
 const SIGNATURE = /\b(signature|e ?sign\w*|sign here|digitally sign\w*|electronic(ally)? sign\w*|sign (your|with your) (full )?name|type (in )?your (full |legal )*name (to|as|below to) (sign|confirm|certify|acknowledge|agree)|(full |legal )*name as (your )?(electronic |e )?signature)\b/;
 const INITIALS = /^(your |applicants? |candidates? )?initials?$|\binitials\b|\b(initial here|please initial|initial below)\b/;
-const SIGN_DATE = /\b(todays date|date today|current date|date signed|signed date|signature date|date of signature|signing date|date of signing)\b/;
+const SIGN_DATE = /\b(date signed|signed date|signature date|date of signature|signing date|date of signing)\b/;
+/** A field headed "Affirmation" or "Attestation" is one: its words sit under the choice, which the page doesn't read. */
+const HEADED_CONSENT = /^(affirmation|attestation)$/;
+const STANDALONE_DATE = /^(?:todays date|date today|current date)$/;
 const BARE_DATE = /^date$/;
 const CHOICE_KINDS = new Set(["checkbox", "radio", "select", "combobox"]);
 
@@ -26,38 +29,58 @@ const label = (field: TabField) => normalize(questionOf(field.label));
 export const isSignature = (field: TabField) => field.kind !== "checkbox" && SIGNATURE.test(normalize(`${field.label} ${field.hints}`));
 
 /** A field with no other label than "Date": the signing date when it stands beside a signature. */
-export const isBareDate = (field: TabField) => BARE_DATE.test(label(field));
+export const isBareDate = (field: TabField) => BARE_DATE.test(label(field)) || STANDALONE_DATE.test(label(field));
 
-/** Which default a field takes, if any. `besideSignature`: a bare "Date" next to a signature is the signing date. */
-export function formDefaultKind(field: TabField, besideSignature = false, type: EngineFieldType | null = null): DefaultKind | null {
-  const asked = label(field);
-  const text = normalize(`${field.label} ${field.hints}`);
-  if (SIGN_DATE.test(asked) || (besideSignature && BARE_DATE.test(asked))) return "sign-date";
-  if (field.kind !== "checkbox" && INITIALS.test(asked)) return "initials";
-  if (isSignature(field)) return "signature";
-  // A box ticked as a signature ("Checking this box is my electronic signature") is agreed to as a consent is.
-  const isConsent = type === "consent-privacy" || CONSENT.test(text) || SIGNATURE.test(text);
-  const isOptIn = type === "consent-marketing" || (CHOICE_KINDS.has(field.kind) && OPT_IN.test(asked)) || (isConsent && (OPT_IN.test(text) || FUTURE_OPENINGS.test(text)));
-  // A form that won't go without the box gets it ticked, whatever it's about.
-  if (isOptIn) return field.required ? "consent" : "opt-in";
-  return isConsent ? "consent" : null;
-}
+export const asksForToday = (field: TabField) => STANDALONE_DATE.test(label(field));
 
-const AGREES = /^(yes|y|true|ok|i agree|agree|agreed|i accept|accept|accepted|i consent|consent|i acknowledge|acknowledged?|i certify|certified|i confirm|confirm(ed)?|i understand|understood|i authori[sz]e|authori[sz]ed?)\b/;
+/** Which field-specific declaration a form asks for, if any. `besideSignature`: a bare "Date" next to a signature is the signing date. */
+const AGREES = /^(yes|y|true|ok|i agree|agree|agreed|i accept|accept|accepted|i consent|consent|i acknowledge|acknowledged?|i certify|certified|i confirm|confirm(ed)?|i understand|understood|i authori[sz]e|authori[sz]ed?|i have read|i(?:'|’)ve read|i ve read|read and (?:agree|accept(?:ed)?|understood)|acknowledge)\b/;
 const REFUSES = /\b(no|not|dont|disagree|decline|refuse|reject)\b/;
 const OPTS_OUT = /^(no|n|false|i (do not|dont) (agree|consent|accept|wish)|opt out|decline|not now|no thanks)\b/;
 
 /** The option that agrees ("Yes", "I agree"), and the one that stays out of an opt-in ("No", "No thanks"). */
+// Only an option's first words can refuse: "Yes, I confirm … including but not limited to my résumé" agrees (2026-12-13).
 export const agreeingOption = (options: FieldOption[]) =>
-  options.find(({ label: text }) => AGREES.test(normalize(text)) && !REFUSES.test(normalize(text)));
+  options.find(({ label: text }) => AGREES.test(normalize(text)) && !REFUSES.test(normalize(text).split(" ").slice(0, 4).join(" ")));
+/** An option that is a consent of its own ("By clicking this box … you consent to our Applicant Privacy Statement"):
+ * not an opt-in, a talent pool or a refusal (2026-12-14). */
+export const isConsentStatement = (text: string) => {
+  const said = normalize(text);
+  return CONSENT.test(said) && !OPT_IN.test(said) && !FUTURE_OPENINGS.test(said) && !REFUSES.test(said.split(" ").slice(0, 4).join(" "));
+};
 export const optingOutOption = (options: FieldOption[]) => options.find(({ label: text }) => OPTS_OUT.test(normalize(text)));
 
-/** What a dropdown whose options show only once it's open is tried with, in turn. */
-export const AGREE_WORDINGS = ["Yes", "I agree", "I accept", "I acknowledge", "I consent"];
+/** Which of the candidate's consent choices (saved on the Autofill screen) a consent or opt-in is about (2026-12-13). */
+const CONSENT_KEYS: [RegExp, string][] = [
+  [/\bwhatsapp\b/, "consent-whatsapp"],
+  [/\b(sms|text messages?|texting|texts|text you)\b/, "consent-sms"],
+  [/\b(ai|artificial intelligence)\b.*\b(note ?tak\w*|transcri\w*|record\w*)\b/, "consent-ai-notetaker"],
+  [/\b(share|sharing)\b.*\b(partners?|third part(y|ies)|affiliates)\b|\b(partners?|third part(y|ies))\b.*\b(share|sharing)\b/, "consent-share-partners"],
+  [/\b(future|other|similar) (job )?(opportunities|openings|vacancies|roles|positions|jobs)\b|\btalent (pool|community|network)\b/, "consent-future-roles"],
+  [/\b(marketing|newsletters?|job alerts?|promotion(al|s)?)\b/, "consent-marketing"],
+];
+export const consentKeyOf = (field: TabField) => CONSENT_KEYS.find(([pattern]) => pattern.test(normalize(`${field.label} ${field.hints}`)))?.[1] ?? null;
 
-/** "Priya Ravi Sharma" signs "PRS". Credentials after a comma don't count. */
-export const initialsOf = (name: string) =>
-  (name.split(",")[0] ?? "").split(/[\s.-]+/).filter((word) => /^\p{L}/u.test(word)).map((word) => word[0]!.toUpperCase()).join("");
+/** What a dropdown whose options show only once it's open is tried with, in turn. */
+// The forms' own agree options seen on real forms (Celonis "I confirm", Coinbase "Confirmed", Monzo "I've read it", 2026-12-13).
+export const AGREE_WORDINGS = ["Yes", "I agree", "I accept", "I acknowledge", "I consent", "I confirm", "Confirmed", "I've read it", "I have read", "Acknowledged", "I understand"];
+
+/** The kinds the BDE completes on the form: never filled by BenchQ. */
+export const isSignedOnPage = (kind: DefaultKind | null) => kind === "signature" || kind === "initials" || kind === "sign-date";
+
+export function formDefaultKind(field: TabField, besideSignature = false, type: EngineFieldType | null = null): DefaultKind | null {
+  const asked = label(field);
+  const text = normalize(`${field.label} ${field.hints}`);
+  if (SIGN_DATE.test(asked) || (besideSignature && isBareDate(field))) return "sign-date";
+  if (field.kind !== "checkbox" && INITIALS.test(asked)) return "initials";
+  // A box ticked as a signature ("Checking this box is my electronic signature") is a signature too: the BDE's.
+  if (isSignature(field) || (field.kind === "checkbox" && SIGNATURE.test(text))) return "signature";
+  // A box ticked as a signature ("Checking this box is my electronic signature") is agreed to as a consent is.
+  const isConsent = type === "consent-privacy" || HEADED_CONSENT.test(asked) || CONSENT.test(text) || SIGNATURE.test(text);
+  const isOptIn = type === "consent-marketing" || (CHOICE_KINDS.has(field.kind) && OPT_IN.test(asked)) || (isConsent && (OPT_IN.test(text) || FUTURE_OPENINGS.test(text)));
+  if (isOptIn) return "opt-in";
+  return isConsent ? "consent" : null;
+}
 
 const DATE_FORMAT = /\b(yyyy|yy|mm?|dd?)([./-])(yyyy|yy|mm?|dd?)\2(yyyy|yy|mm?|dd?)\b/;
 

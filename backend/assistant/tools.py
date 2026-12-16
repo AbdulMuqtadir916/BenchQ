@@ -33,7 +33,7 @@ class ToolError(ValueError):
 # The use cases' names as /admin/usage shows them (src/features/admin/usage/usage-tables.tsx USE_CASE_LABELS).
 USE_CASE_LABELS = {"RESUME_TAILOR": "Résumé tailoring", "RESUME_PARSE": "Résumé parsing", "SEARCH_TITLES": "Search titles",
                    "EMAIL_CLASSIFY": "Email classification", "PRESET_TEST": "Preset tests",
-                   "ADMIN_ASSISTANT": "Admin assistant", "OTHER": "Other"}
+                   "ADMIN_ASSISTANT": "Admin assistant", "AUTOFILL": "Autofill", "OTHER": "Other"}
 
 
 def _usd(micro: int | None) -> float | None:

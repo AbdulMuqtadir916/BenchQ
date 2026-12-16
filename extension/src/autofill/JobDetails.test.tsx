@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
-import { describe, expect, it } from "vitest";
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import { describe, expect, it, vi } from "vitest";
 import type { Application, BenchqJob } from "../api";
 import { employmentWords, savedJobFacts } from "./job-details";
-import { sectionsOf } from "./JobDetails";
+import JobDetails, { sectionsOf, type JobFacts } from "./JobDetails";
 
 const shape = (description: string | null) => sectionsOf(description).map(({ title, kind, paragraphs, items }) => [title, kind, paragraphs, items]);
 
@@ -78,5 +80,39 @@ describe("a saved job as its details page shows it", () => {
     expect(facts.description).toBe(page.description);
     expect(facts.pay).toBe("$164.2k–$230k/yr");
     expect(savedJobFacts(job, listed, null, null)).toMatchObject({ pay: "$164.2k–$230k/yr", workMode: null, description: null });
+  });
+});
+
+describe("About company, below the job's details (2026-12-10)", () => {
+  const show = async (job: JobFacts) => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    document.body.innerHTML = "<div></div>";
+    const root = createRoot(document.body.firstElementChild!);
+    await act(async () => { root.render(<JobDetails job={job} onBack={() => {}} />); });
+    const about = document.querySelector("[data-slot='about-company']");
+    const sections = [...document.querySelectorAll("[data-slot='job-details-section'] h3")].map(({ textContent }) => textContent);
+    await act(async () => { root.unmount(); });
+    vi.unstubAllGlobals();
+    return { about, sections };
+  };
+  const description = "<p>Test the payments API.</p><h3>About us</h3><p>Acme moves money for banks.</p>";
+
+  it("shows what the employer's page stated, and the description's About us only there, once", async () => {
+    const { about, sections } = await show({ title: "QA Engineer", company: "Acme", description,
+      companyProfile: { website: "https://www.acme.com/", industry: "Payments", size: "250 employees", headquarters: "Austin, TX" } });
+    expect(sections).toEqual(["About the role"]);
+    expect(about?.querySelector("h3")?.textContent).toBe("About Acme");
+    expect(about?.textContent).toContain("Acme moves money for banks.");
+    expect([...about!.querySelectorAll("dt")].map(({ textContent }) => textContent)).toEqual(["Industry", "Size", "Headquarters", "Website"]);
+    const link = about!.querySelector("a")!;
+    expect([link.getAttribute("href"), link.getAttribute("target"), link.textContent]).toEqual(["https://www.acme.com/", "_blank", "acme.com (opens in a new tab)"]);
+  });
+
+  it("takes the page's own about over the description's, and says when BenchQ knows nothing about the company", async () => {
+    const stated = await show({ title: "QA Engineer", company: "Acme", description, companyProfile: { about: "Acme builds payment systems." } });
+    expect(stated.about?.textContent).toContain("Acme builds payment systems.");
+    expect(stated.about?.textContent).not.toContain("Acme moves money for banks.");
+    const unknown = await show({ title: "QA Engineer", company: "Acme", description: "<p>Test the payments API.</p>" });
+    expect(unknown.about?.textContent).toContain("BenchQ has no details about this company yet.");
   });
 });

@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import type { TreeLabels } from "@/components/app/resumes/base-folder";
 import { MatchScore } from "@/components/app/match-score";
 import { DownloadPdfButton } from "./download-pdf";
+import { DownloadWordButton } from "./download-word";
 import { copyTitle, updatedLine, versionLine } from "./resume-cards";
 
 /** A text link that opens or closes a part of the card ("See older versions (1)"). */
@@ -81,6 +82,7 @@ function JobCopy({ copy, labels, candidateName }: { copy: TreeTailored; labels: 
           {latest.matchScore !== null ? <MatchScore score={latest.matchScore} className="mr-1.5" /> : null}
           <Button asChild variant="secondary" size="sm"><Link href={toHref("resumes.studio", { id: latest.id }, { mode: "view" })} aria-label={`View the copy for ${title}`}>View</Link></Button>
           <DownloadPdfButton versionId={latest.id} fileName={`${candidateName} · ${title}`} label={`Download the copy for ${title} as PDF`} />
+          <DownloadWordButton candidateId={copy.resume.candidateId} versionId={latest.id} fileName={`${candidateName} · ${title}`} label={`Download the copy for ${title} as Word`} />
         </span>
       </div>
       {older.length ? (

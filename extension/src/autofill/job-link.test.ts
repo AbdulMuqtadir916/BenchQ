@@ -27,3 +27,9 @@ describe("the panel's copy of the job-link rule", () => {
     expect(isSameJob(search, "https://www.linkedin.com/jobs/search/?currentJobId=124")).toBe(false);
   });
 });
+
+it("knows Keka's application form as its job's page (2026-12-11)", () => {
+  const job = "https://indigrators.keka.com/careers/jobdetails/99670";
+  expect(isSameJob("https://indigrators.keka.com/careers/applyjob/99670?utm_source=freehire.me", job)).toBe(true);
+  expect(isSameJob("https://indigrators.keka.com/careers/applyjob/99671", job)).toBe(false);
+});

@@ -24,6 +24,26 @@ const MARKED = /^(?:[-•*·▪●]|\d{1,2}[.)])\s+(.+)$/;
 /** Under a heading, a line this short is one item of its list; a longer one is a paragraph of its own. */
 const ITEM_MAX = 300;
 
+/** A description's part about the employer: "About us", "Who we are", "Company overview" (not "About the role"). */
+const ABOUT = /^(?:about\s+(?:us|the\s+company|our\s+company|the\s+employer)|who\s+we\s+are|our\s+(?:company|story)|company\s+(?:overview|description|profile|information|info))$/i;
+
+/**
+ * A description's part about the employer, split from the rest (2026-12-10), so it shows once, in the company's card,
+ * and not in the description too. A heading "About <company>" counts as well. `about` is null when there is no such part.
+ */
+export function splitAboutCompany(blocks: DescriptionBlock[], company: string): { about: string | null; rest: DescriptionBlock[] } {
+  const named = `about ${company.trim().toLowerCase()}`;
+  const start = blocks.findIndex((block) => block.kind === "heading"
+    && (ABOUT.test(block.text.trim()) || (company.trim().length > 1 && block.text.trim().toLowerCase() === named)));
+  if (start < 0) return { about: null, rest: blocks };
+  let end = start + 1;
+  while (end < blocks.length && blocks[end]!.kind !== "heading") end += 1;
+  const about = blocks.slice(start + 1, end).flatMap((block) => (block.kind === "paragraph" ? [block.text]
+    : block.kind === "bullets" ? block.items : block.kind === "facts" ? block.items.map((item) => `${item.label}: ${item.value}`) : []))
+    .join("\n").trim();
+  return about ? { about, rest: [...blocks.slice(0, start), ...blocks.slice(end)] } : { about: null, rest: blocks };
+}
+
 export function describeJob(text: string): DescriptionBlock[] {
   const lines = text.split("\n").map((line) => line.trim()).filter(Boolean);
   const blocks: DescriptionBlock[] = [];

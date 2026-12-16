@@ -92,7 +92,8 @@ afterEach(async () => {
 });
 
 describe("changing the résumé on a filled form (07 Q24)", () => {
-  it("fills the form from the new résumé and takes back what only the old one answered", async () => {
+  // 3.85 s of real waits: more than the default 5 s under a loaded full run (2026-12-14).
+  it("fills the form from the new résumé and takes back what only the old one answered", { timeout: 15_000 }, async () => {
     host = document.createElement("div");
     document.body.append(host);
     root = createRoot(host);
@@ -111,8 +112,12 @@ describe("changing the résumé on a filled form (07 Q24)", () => {
     const options = [...host.querySelectorAll<HTMLButtonElement>("[data-slot='resume-option']")];
     await act(async () => { options[1]!.click(); });
     await wait(1500);
-    expect(onPage).toEqual({ a: "two@example.test", b: "", r: "" });
+    // Picking a résumé fills nothing and clears nothing (2026-12-10): Autofill comes back, and its press fills with it.
+    expect(onPage).toEqual({ a: "one@example.test", b: "Phoenix", r: "" });
     expect(slot("resume-select")!.textContent).toContain("Data Engineer");
+    await act(async () => { slot("autofill-run")!.click(); });
+    await wait(1500);
+    expect(onPage).toEqual({ a: "two@example.test", b: "", r: "" });
   });
 });
 
@@ -150,15 +155,17 @@ describe("changing the résumé where the page shows the file it took", () => {
     await act(async () => { host.querySelectorAll<HTMLButtonElement>("[data-slot='resume-option']")[1]!.click(); });
     expect(slot("fields-status")?.textContent).toBe("Updating résumé…");
     expect(slot("fields-fold")?.getAttribute("aria-expanded")).toBe("false");
-    await advance(100);
-    expect(slot("fields-status")?.textContent).toBe("Replacing résumé…");
-    for (let look = 0; look < 80 && !slot("fields-status")?.textContent?.startsWith("Autofilling"); look += 1) {
+    // The pick fills nothing and clears nothing (2026-12-10): once its answers are in, Autofill comes back.
+    for (let look = 0; look < 80 && !slot("autofill-run"); look += 1) await advance(100);
+    expect(onPage).toEqual({ r: "Priya - Java Developer.pdf", a: "one@example.test", b: "Phoenix" });
+    expect(removeFileOnPage).not.toHaveBeenCalled();
+    // Its press takes the old file off through the page's own control and attaches the new one.
+    await act(async () => { slot("autofill-run")!.click(); });
+    for (let look = 0; look < 80 && !/^(?:Replacing|Autofilling)/.test(slot("fields-status")?.textContent ?? ""); look += 1) {
       await advance(100);
     }
-    expect(slot("fields-status")?.textContent).toMatch(/^Autofilling/);
-    expect(slot("fields-fold")?.getAttribute("aria-expanded")).toBe("true");
-    expect(slot("run")).not.toBeNull();
-    await runFor(8);
+    expect(slot("fields-status")?.textContent).toMatch(/^(?:Replacing résumé…|Autofilling)/);
+    await runFor(15);
     expect(slot("autofill-step")).toBeNull();
     expect(slot("fields-fold")?.getAttribute("aria-expanded")).toBe("true");
     expect(removeFileOnPage).toHaveBeenCalledWith(7, "Priya - Java Developer.pdf");

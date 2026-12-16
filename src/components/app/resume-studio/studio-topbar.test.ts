@@ -21,7 +21,7 @@ const doc: ResumeDocument = {
 function bar(canEdit: boolean, tab: StudioTab = "build"): string {
   return renderToStaticMarkup(createElement(StudioTopbar, {
     doc, name: "Base", subtitle: "", canEdit, onSave: () => undefined, onClose: () => undefined,
-    onExport: () => undefined, tab, onTab: () => undefined, hasAutofill: true,
+    onExport: () => undefined, onExportWord: () => undefined, tab, onTab: () => undefined, hasAutofill: true,
   }));
 }
 
@@ -29,7 +29,8 @@ describe("the studio top bar", () => {
   it("whoever may edit can save and export, and is offered no tailoring", () => {
     const markup = bar(true);
     expect(markup).toContain("Save");
-    expect(markup).toContain("Export PDF");
+    expect(markup).toContain('aria-label="Export"');
+    expect(markup).toContain('aria-haspopup="menu"'); // PDF and Word (2026-12-11)
     expect(markup).not.toContain("Tailor");
   });
 
@@ -37,15 +38,15 @@ describe("the studio top bar", () => {
     expect(bar(true)).toContain("Save");
   });
 
-  it("on the Autofill tab the BDE keeps Save, and Export stays with the page tabs", () => {
+  it("on the Autofill tab the resume's Save is hidden (its footer's Save changes is the one Save), and Export stays with the page tabs (v5 §6, 2026-12-08)", () => {
     const markup = bar(true, "autofill");
-    expect(markup).toContain("Save");
-    expect(markup).not.toContain("Export PDF");
+    expect(markup).not.toContain('aria-label="Save"');
+    expect(markup).not.toContain('aria-label="Export"');
   });
 
   it("someone who may only view gets no Save, and can still export", () => {
     const markup = bar(false);
     expect(markup).not.toContain("Save");
-    expect(markup).toContain("Export PDF");
+    expect(markup).toContain('aria-label="Export"');
   });
 });
