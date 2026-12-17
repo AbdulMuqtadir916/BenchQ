@@ -27,11 +27,15 @@ def run_migrations_offline() -> None:
 
 
 def run_migrations_online() -> None:
-    # A caller (db_upgrade.py, tests) may pass its own connection through config.attributes.
+    # backend.db_schema.upgrade_database (the start scripts, the test schema) passes the connection that holds its
+    # advisory lock, opened with its connect timeout, through config.attributes (Alembic's "sharing a connection"
+    # recipe), so the migration opens no connection of its own. It hands it over outside a transaction: one already in
+    # a transaction is the caller's, and begin_transaction() below would then never commit the DDL.
     connection = context.config.attributes.get("connection")
     if connection is not None:
         _run(connection)
         return
+    # `alembic upgrade` by hand, or `command.upgrade(_config(), ...)` (operations/release/compatibility.py).
     engine = create_engine(DATABASE_URL, poolclass=pool.NullPool)
     with engine.connect() as connection:
         _run(connection)

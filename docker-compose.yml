@@ -104,6 +104,9 @@ services:
       TEST_DATABASE_URL: postgresql://jobnavigator:password@db-test:5432/jobnavigator_test
     ports:
       - "127.0.0.1:8000:8000"   # the Next.js app proxies /api/* here (BACKEND_URL)
+    # Ready (backend/scripts/check_ready.py): the settings, then the API's own /ready (backend/health.py: the database
+    # answers at this code's schema), then /health's commit and mode. /ready is public, as probes are, so the port is
+    # never published to the internet.
     healthcheck:
       test: ["CMD", "python", "-m", "backend.scripts.check_ready", "--role", "api"]
       interval: 15s
@@ -124,7 +127,8 @@ services:
       - antigravity_auth:/root/.gemini
 
   # The scheduler's own process (backend/worker.py, production layer step 3): inbox sync, email classification, and
-  # the timed jobs. Same image and settings as the backend. Run exactly ONE: every copy runs every scheduled job.
+  # the timed jobs. Same image and settings as the backend. Run exactly ONE: every copy runs every scheduled job, so a
+  # deploy stops the old worker first, then starts the new one.
   worker:
     image: benchq-backend:local
     build:
@@ -143,6 +147,9 @@ services:
     environment:
       DATABASE_URL: postgresql://jobnavigator:${POSTGRES_PASSWORD:-password}@db:5432/jobnavigator
       BENCHQ_ENV: development
+    # Ready (backend/scripts/check_ready.py): the event loop wrote the worker's heartbeat file in the last 30 s, for
+    # this build and mode, and the database answers at this code's schema. A frozen worker restarts itself (its
+    # watchdog, backend/worker_liveness.py); this marks it unhealthy meanwhile.
     healthcheck:
       test: ["CMD", "python", "-m", "backend.scripts.check_ready", "--role", "worker"]
       interval: 15s

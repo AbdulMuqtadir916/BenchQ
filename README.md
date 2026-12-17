@@ -27,7 +27,8 @@ hot reload and local checks; container-only startup builds the frontend inside D
    `docker compose up -d`
    This starts the frontend, API, one worker, and PostgreSQL. The frontend waits for the API's health
    check, and the API waits for PostgreSQL. Test DB and Adminer remain opt-in profiles.
-   *Done when* `docker compose ps` shows the frontend, API, and DB healthy and the worker running.
+   *Done when* `docker compose ps` shows the frontend, API, worker and DB healthy, and
+   `curl http://localhost:8000/ready` returns `{"status":"ready"}` (the database answers at this code's schema).
 5. **Load the demo accounts** (local only).
    `docker compose exec backend python -m backend.scripts.seed_demo`
    *Done when* it prints `Seeded: …`.

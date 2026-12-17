@@ -251,12 +251,15 @@ def test_lines_written_during_a_request_carry_its_id(api_client, log):
     assert r.status_code == 403 and refused and f"req={r.headers['X-Request-ID']}" in refused[0]
 
 
-def test_health_is_logged_at_debug_only(anonymous_client, log):
-    anonymous_client.get("/health")
+@pytest.mark.parametrize("path", ["/health", "/ready"])
+def test_the_probes_are_logged_at_debug_only(anonymous_client, log, path):
+    from backend import health
+    health.reset()
+    anonymous_client.get(path)
     assert _access(log) == []
     logging.getLogger().setLevel(logging.DEBUG)
-    anonymous_client.get("/health")
-    assert "GET /health 200" in _access(log)[0]
+    anonymous_client.get(path)
+    assert f"GET {path} 200" in _access(log)[0]
 
 
 def test_a_super_admin_in_a_support_view_is_logged_with_the_firm_it_reads():
