@@ -391,6 +391,16 @@ def build_request(app, method: str, path: str, ids: dict) -> dict:
             else:
                 data[k] = example(v, spec, ids, k)
         out["files"], out["data"] = files or None, data or None
+    # These contracts have constraints the OpenAPI sampler cannot infer.
+    resume = "/api/firms/{firm_id}/candidates/{candidate_id}/resumes/{resume_id}"
+    if method == "PATCH" and path == f"{resume}/autofill":
+        # Exercise an ordinary saved answer. The location guard has its own concurrent-save tests.
+        key = "preferred-name"
+        out["json"] = {"edit": {key: NAME}, "built": {key: None}, "answered": {key: None}, "only_this": True}
+    elif method == "POST" and path == f"{resume}/autofill/route":
+        out["json"] = {"version": 3, "fields": [{"label": f"What is your current title, {NAME}?", "kind": "text"}]}
+    elif method == "GET" and path == f"{resume}/file":
+        params["template"] = "template_classic"
     return out
 
 
