@@ -1,5 +1,5 @@
 import { agreeingOption } from "./form-defaults";
-import { locationOption, LOCATION_NOT_FOUND, noticeOptionFor, optionFor, pickOneReason } from "./options";
+import { locationOption, LOCATION_NOT_FOUND, noticeOptionFor, optionFor, otherSchoolOption, pickOneReason, schoolOption } from "./options";
 import { isJobLink } from "./job-link";
 import { racePartsFor } from "./race";
 import type {
@@ -80,9 +80,10 @@ export async function scanTab(tabId: number): Promise<TabScan> {
 }
 
 /** Clicks the form's "Add another" for a kind of history entry (#132) in the frame that has one: whether one was found. */
-export async function addEntryIn(tabId: number, kind: "education" | "work", shouldStop: ShouldStop = NEVER, context?: WriteContext): Promise<boolean> {
+export async function addEntryIn(tabId: number, kind: "education" | "work", shouldStop: ShouldStop = NEVER, context?: WriteContext, onlyFrame?: number): Promise<boolean> {
   const frames = (await chrome.webNavigation.getAllFrames({ tabId })) ?? [];
   for (const { frameId } of frames.length > 0 ? frames : [{ frameId: MAIN_FRAME }]) {
+    if (onlyFrame !== undefined && frameId !== onlyFrame) continue;
     // Each frame's Add is a click on the page: asked again before each one (PR #140's review).
     if (shouldStop()) return false;
     const [found] = await inFrames<boolean>({ tabId, frameIds: [frameId] }, "addEntry", [kind, context]).catch(() => []);
@@ -270,7 +271,7 @@ export const chooseChoice = (tabId: number, frameId: number, request: ChoiceRequ
 /** What a list's catch-all is searched by, in order, when the answer isn't on it. */
 const OTHER_SEARCHES = ["Other", "Not listed"];
 
-export async function fillChoice(tabId: number, frameId: number, request: ChoiceRequest, answer: string, also: string[] = [], shouldStop: ShouldStop = NEVER, pick: { agree?: boolean; days?: number } = {}): Promise<FillResult> {
+export async function fillChoice(tabId: number, frameId: number, request: ChoiceRequest, answer: string, also: string[] = [], shouldStop: ShouldStop = NEVER, pick: { agree?: boolean; days?: number; school?: boolean } = {}): Promise<FillResult> {
   const target = { tabId, frameIds: [frameId] };
   const ask = (method: "openChoices" | "searchChoices") => askList(target, method, request);
   let locationReason = LOCATION_NOT_FOUND;
@@ -292,6 +293,29 @@ export async function fillChoice(tabId: number, frameId: number, request: Choice
   if (!list || list.status === "stale") return STALE;
   if (list.status === "changed") return { status: "changed", current: "" };
   if (shouldStop()) return stopIn(target, request);
+  if (pick.school) {
+    const allowedOther = also.some(wording => /^(?:other|not listed)$/i.test(wording));
+    const searches = [...new Set([request.search, request.searchHint].filter((value): value is string => Boolean(value)))];
+    let optionId = list.status === "open" ? schoolOption(answer, list.options) : null;
+    for (const search of [...searches, ...(allowedOther ? ["Other", "Not listed"] : [])]) {
+      if (optionId) break;
+      if (shouldStop()) return stopIn(target, request);
+      const found = await askList(target, "searchChoices", { ...request, search });
+      if (!found || found.status === "stale") return STALE;
+      if (found.status === "changed") return { status: "changed", current: "" };
+      if (found.status === "open") {
+        optionId = schoolOption(answer, found.options)
+          ?? (searches.includes(search) ? null : otherSchoolOption(found.options));
+      }
+    }
+    if (!optionId) {
+      await inFrames<boolean>(target, "closeChoices", [request]);
+      return { status: "no-match", current: "", reason: "The form doesn’t list a clear match for this school." };
+    }
+    if (shouldStop()) return stopIn(target, request);
+    const [picked] = await inFrames<FillResult>(target, "pickChoice", [{ ...request, optionId }]);
+    return picked?.result ?? STALE;
+  }
   if (list.status === "open" && list.multiple && !request.location) {
     const parts = (request.items ?? racePartsFor(answer, list.options) ?? answer.split(PARTS)).map((part) => part.trim()).filter(Boolean);
     if (parts.length > 1) return pickEach(target, request, list.options, parts, shouldStop);

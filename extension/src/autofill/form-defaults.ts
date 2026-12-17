@@ -53,6 +53,7 @@ export const optingOutOption = (options: FieldOption[]) => options.find(({ label
 /** Which of the candidate's consent choices (saved on the Autofill screen) a consent or opt-in is about (2026-12-13). */
 const CONSENT_KEYS: [RegExp, string][] = [
   [/\bwhatsapp\b/, "consent-whatsapp"],
+  [/\b(?:sms|text messages?|texting|texts)\b.*\b(?:marketing|promotional?|advertising)\b|\b(?:marketing|promotional?|advertising)\b.*\b(?:sms|text messages?|texting|texts)\b/, "consent-marketing"],
   [/\b(sms|text messages?|texting|texts|text you)\b/, "consent-sms"],
   [/\b(ai|artificial intelligence)\b.*\b(note ?tak\w*|transcri\w*|record\w*)\b/, "consent-ai-notetaker"],
   [/\b(share|sharing)\b.*\b(partners?|third part(y|ies)|affiliates)\b|\b(partners?|third part(y|ies))\b.*\b(share|sharing)\b/, "consent-share-partners"],

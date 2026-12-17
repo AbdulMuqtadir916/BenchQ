@@ -230,6 +230,33 @@ describe("fillChoice", () => {
     expect(page.pickChoice).toHaveBeenCalledWith(expect.objectContaining({ optionId: "o" }));
   });
 
+  it("searches for the full school before accepting Other or a different campus", async () => {
+    page.openChoices!.mockResolvedValue({ status: "open", options: [
+      { id: "other", label: "Other" }, { id: "wrong", label: "University of Texas at Austin" },
+    ] });
+    page.searchChoices!.mockResolvedValue({ status: "open", options: [
+      { id: "right", label: "The University of Texas, Dallas" },
+    ] });
+    page.pickChoice!.mockResolvedValue({ status: "filled", current: "The University of Texas, Dallas" });
+    const school = "University of Texas at Dallas";
+    const result = await fillChoice(7, 0, { ...request, search: school }, school, ["Other"], undefined, { school: true });
+    expect(result.current).toBe("The University of Texas, Dallas");
+    expect(page.searchChoices).toHaveBeenCalledTimes(1);
+    expect(page.pickChoice).toHaveBeenCalledWith(expect.objectContaining({ optionId: "right" }));
+  });
+
+  it("uses Other only when a school lookup finishes without an exact campus", async () => {
+    page.openChoices!.mockResolvedValue({ status: "empty" });
+    page.searchChoices!.mockResolvedValueOnce({ status: "open", options: [
+      { id: "wrong", label: "University of Texas at Austin" },
+    ] }).mockResolvedValueOnce({ status: "open", options: [{ id: "other", label: "Other" }] });
+    page.pickChoice!.mockResolvedValue({ status: "filled", current: "Other" });
+    const school = "University of Texas at Dallas";
+    expect((await fillChoice(7, 0, { ...request, search: school }, school, ["Other"], undefined, { school: true })).current).toBe("Other");
+    expect(page.searchChoices).toHaveBeenNthCalledWith(1, expect.objectContaining({ search: school }));
+    expect(page.searchChoices).toHaveBeenNthCalledWith(2, expect.objectContaining({ search: "Other" }));
+  });
+
   it("never searches for Other when the answer doesn't allow it", async () => {
     page.openChoices!.mockResolvedValue({ status: "open", options: [] });
     page.searchChoices!.mockResolvedValue({ status: "open", options: [{ id: "s", label: "Stanford University" }] });

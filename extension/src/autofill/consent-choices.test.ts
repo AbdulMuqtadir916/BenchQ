@@ -15,6 +15,16 @@ describe("the candidate's own consent choices (2026-12-13)", () => {
   const sms = field("We may use SMS during the hiring process. Do you give us permission to text you?", { options: options("Yes", "No") });
   const whatsapp = field("WhatsApp", { kind: "radio", options: options("Yes - I consent to receiving WhatsApp messages", "No - I do not consent to receiving WhatsApp messages") });
 
+  it("applies separate choices to recruiter SMS and promotional SMS", () => {
+    const questions = [
+      field("I would like recruiter updates about my application via text and/or SMS.", { options: options("Yes", "No") }),
+      field("I would like to receive promotional texts and SMS messages about recruiting events.", { options: options("Yes", "No") }),
+    ];
+    expect(buildReview(questions, [choice("consent-sms", "Yes"), choice("consent-marketing", "No")])
+      .map(row => row.proposed)).toEqual(["Yes", "No"]);
+    expect(buildReview([questions[1]!], [choice("consent-sms", "Yes")])[0]?.proposed).toBe("No");
+  });
+
   it("fills a consent with the saved Yes, and the opt-out option with a saved No", () => {
     expect(buildReview([sms], [choice("consent-sms", "Yes")])[0]?.proposed).toBe("Yes");
     expect(buildReview([whatsapp], [choice("consent-whatsapp", "Yes")])[0]?.proposed).toBe("Yes - I consent to receiving WhatsApp messages");

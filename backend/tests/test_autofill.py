@@ -686,3 +686,26 @@ def test_autofill_completes_only_missing_school_fields_and_adds_another():
     assert result["education-grade"] == "3.7"
     assert version.educations == [{"institution": "First College"}]
     assert save([rows[0], {"school": "Updated College"}])
+
+
+def test_autofill_employment_dates_preserve_resume_content():
+    from types import SimpleNamespace
+    version = SimpleNamespace(experiences=[{"company": "Example", "job_title": "Engineer",
+                                           "start": "2020-01", "current": True}], autofill={})
+    before = autofill.shown({}, version, TODAY)
+    original = before["work-history"][0]
+
+    def save(row):
+        change = autofill.checked_change({"work-history": [row]}, [], {}, [])
+        return autofill.change({}, version, change, before, TODAY, is_opened=True)
+
+    with pytest.raises(autofill.Refused):
+        save({**original, "company": "Other"})
+    with pytest.raises(autofill.Refused):
+        save({**original, "end": "2019-12", "current": False})
+    with pytest.raises(autofill.Refused):
+        save({**original, "end": "2024-04"})
+    row = {**original, "end": "2024-04", "current": False}
+    version.autofill = save(row)
+    assert autofill.shown({}, version, TODAY)["work-history"] == [row]
+    assert version.experiences[0]["current"] is True

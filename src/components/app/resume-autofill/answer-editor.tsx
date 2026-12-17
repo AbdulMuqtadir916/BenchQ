@@ -34,6 +34,7 @@ type AnswerEditorProps = {
 /** One answer being written in the control its type takes. Escape discards its draft. */
 export function AnswerEditor(props: AnswerEditorProps) {
   if (props.answerKey === "education-history") return <Schools {...props} />;
+  if (props.answerKey === "work-history") return <EmploymentDates {...props} />;
   if (props.answerKey === "country-rights" || props.answerKey === "regional-pay") return <CountryRecords {...props} />;
   return <SimpleEditor {...props} />;
 }
@@ -260,6 +261,60 @@ const schoolFields = {
   start: "Start date", graduation_date: "Graduation date", status: "Study status", grading: "Grading system",
   grade: "GPA or grade", scale: "Grade scale", country: "Country", city: "City", honors: "Honors",
 };
+
+function EmploymentDates({ original, initial, isSaving, onSave, onCancel, blocked, conflict, draftRow }: AnswerEditorProps) {
+  const records = (value: AutofillAnswer | undefined) =>
+    Array.isArray(value) ? value.filter((row): row is Record<string, unknown> => typeof row === "object") : [];
+  const saved = records(initial);
+  const built = records(original);
+  const [rows, setRows] = useState(saved);
+  const [active, setActive] = useState<number | null>(saved.length === 1 ? 0 : null);
+  const same = (left: typeof rows, right: typeof rows) => JSON.stringify(left) === JSON.stringify(right);
+  const month = (value: unknown) => typeof value === "string" ? /^(\d{4}-(?:0[1-9]|1[0-2]))(?:-\d{2})?$/.exec(value)?.[1] ?? "" : "";
+  const invalid = rows.some(({start, end}) => month(start) && month(end) && month(end) < month(start));
+  useUnsavedAnswer(!same(rows, saved), draftRow, {
+    save: () => blocked || invalid ? false : onSave(same(rows, built) ? null : rows), cancel: onCancel,
+  });
+  const update = (index: number, patch: Record<string, unknown>) => setRows(previous => previous.map((row, i) =>
+    i === index ? Object.fromEntries(Object.entries({ ...row, ...patch }).filter(([, value]) => value !== undefined)) : row));
+  return <fieldset disabled={isSaving} className="min-w-0 space-y-4">
+    <p className="text-caption">These dates apply to Autofill for this résumé version. Edit employers and job titles in Builder.</p>
+    {rows.map((row, i) => {
+      const name = [row.title, row.company].filter(Boolean).join(" · ") || `Employment ${i + 1}`;
+      const editing = active === i;
+      return <section key={i} aria-label={name} className="rounded-lg border border-[var(--color-border)]">
+        <div className="flex items-start justify-between gap-3 px-4 py-3">
+          <div className="min-w-0">
+            <h4 className="break-words text-sm font-semibold">{name}</h4>
+            <p className="text-caption text-[var(--color-text-2)]">
+              {[row.start, row.current ? "Present" : row.end].filter(Boolean).join(" – ") || "Dates missing"}
+            </p>
+          </div>
+          <Button type="button" size="sm" variant="secondary" aria-expanded={editing}
+            disabled={active !== null && !editing} onClick={() => setActive(editing ? null : i)}>
+            {editing ? "Done editing" : "Edit dates"}
+          </Button>
+        </div>
+        {editing && <div className="grid gap-4 border-t border-[var(--color-border)] p-4 sm:grid-cols-2">
+          {(["start","end"] as const).map(part => <label key={part} className="grid gap-1.5 text-caption">
+            {part === "start" ? "Start month and year" : "End month and year"}
+            <Input type="month" value={month(row[part])} disabled={part === "end" && row.current === true}
+              onChange={event => update(i, { [part]: event.target.value || undefined })} />
+            {Boolean(row[part]) && !month(row[part]) && <span>Saved as {String(row[part])}</span>}
+          </label>)}
+          <label className="flex items-center gap-2 text-sm sm:col-span-2">
+            <input type="checkbox" checked={row.current === true}
+              onChange={event => update(i, { current: event.target.checked, ...(event.target.checked ? { end: undefined } : {}) })} />
+            I currently work here
+          </label>
+        </div>}
+      </section>;
+    })}
+    {rows.length === 0 && <p className="text-caption">Add employment in Builder before editing its dates here.</p>}
+    {invalid && <p role="alert">The end month must be on or after the start month.</p>}
+    {conflict}
+  </fieldset>;
+}
 const schoolOptions: Record<string, string[]> = {
   level: ["Secondary school", "Higher secondary", "Diploma", "Associate", "Bachelor's", "Postgraduate diploma", "Master's", "MBA", "Doctorate", "Professional", "Other"],
   grading: ["GPA", "CGPA", "Percentage", "Letter grade", "Classification", "Other"],
@@ -267,11 +322,13 @@ const schoolOptions: Record<string, string[]> = {
 };
 
 function Schools({ original, initial, isSaving, onSave, onCancel, blocked, conflict, draftRow }: AnswerEditorProps) {
+  const editorId = useId();
   const records = (value: AutofillAnswer | undefined) =>
     Array.isArray(value) ? value.filter((r): r is Record<string, unknown> => typeof r === "object") : [];
   const locked = records(original);
   const saved = records(initial);
   const [rows, setRows] = useState(saved);
+  const [active, setActive] = useState<number | null>(saved.length === 1 ? 0 : null);
   const invalid = rows.some((r,i) => (i >= locked.length && !String(r.school ?? "").trim()) ||
     (r.scale && (!Number(r.scale) || Number(r.scale) < 0 || Number(r.scale) > 100 || Number(r.grade) > Number(r.scale))));
   const same = (a: typeof rows, b: typeof rows) => a.length === b.length && a.every((r,i) =>
@@ -279,33 +336,56 @@ function Schools({ original, initial, isSaving, onSave, onCancel, blocked, confl
   useUnsavedAnswer(!same(rows, saved), draftRow, {
     save: () => blocked || invalid ? false : onSave(same(rows, locked) ? null : rows), cancel: onCancel,
   });
-  return <fieldset disabled={isSaving} className="min-w-0 space-y-3">
-    <p className="text-caption">Resume details are read-only. Complete missing details or add schools for Autofill only.</p>
-    {rows.map((row,i) => <fieldset key={i} className="min-w-0 rounded-lg border border-[var(--color-border)] p-3">
-      <legend>Education {i+1}</legend>
-      <div className="grid gap-3 sm:grid-cols-2">
-        {Object.entries(schoolFields).map(([key,label]) => {
-          const value = String(row[key] ?? "");
-          const update = (next: string) => setRows(rows.map((r,j) => {
-            if (i !== j) return r;
-            const copy = {...r};
-            if (next) copy[key] = next;
-            else delete copy[key];
-            return copy;
-          }));
-          const choices = schoolOptions[key];
-          return <label key={key} className="min-w-0 text-caption">{label}
-            {choices && !locked[i]?.[key] ? <select className="bq-input w-full" value={value} onChange={e => update(e.target.value)}>
-              <option value="">Unspecified</option>
-              {value && !choices.includes(value) && <option>{value}</option>}
-              {choices.map(v => <option key={v}>{v}</option>)}
-            </select> : <Input readOnly={!!locked[i]?.[key]} maxLength={500} value={value} onChange={e => update(e.target.value)} />}
-          </label>;
-        })}
-      </div>
-      {i >= locked.length && <Button type="button" variant="secondary" onClick={() => setRows(rows.filter((_,j) => i !== j))}>Remove education</Button>}
-    </fieldset>)}
-    <Button type="button" variant="secondary" disabled={rows.length >= 30} onClick={() => setRows([...rows,{}])}>Add education</Button>
+  return <fieldset disabled={isSaving} className="min-w-0 space-y-4">
+    <p className="text-caption">Résumé details are read-only. Complete missing details or add schools for Autofill only.</p>
+    {rows.map((row, i) => {
+      const editing = active === i;
+      const name = String(row.school || `Education ${i + 1}`);
+      const detail = [row.degree, row.field, row.graduation_date].filter(Boolean).join(" · ");
+      return <section key={i} aria-label={`Education ${i + 1}`}
+        className="min-w-0 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)]">
+        <div className="flex items-start justify-between gap-3 px-4 py-3">
+          <div className="min-w-0">
+            <h4 className="break-words text-sm font-semibold">{name}</h4>
+            {detail && <p className="mt-0.5 break-words text-caption text-[var(--color-text-2)]">{detail}</p>}
+          </div>
+          <Button type="button" size="sm" variant="secondary" disabled={active !== null && !editing}
+            aria-label={editing ? `Done editing ${name}` : `Edit ${name}`}
+            aria-expanded={editing} aria-controls={editing ? `${editorId}-fields` : undefined}
+            onClick={() => setActive(editing ? null : i)}>{editing ? "Done editing" : "Edit"}</Button>
+        </div>
+        {editing && <div id={`${editorId}-fields`} className="border-t border-[var(--color-border)] px-4 py-4">
+          <div className="grid gap-4 sm:grid-cols-2">
+            {Object.entries(schoolFields).map(([key,label]) => {
+              const value = String(row[key] ?? "");
+              const update = (next: string) => setRows(rows.map((r,j) => {
+                if (i !== j) return r;
+                const copy = {...r};
+                if (next) copy[key] = next;
+                else delete copy[key];
+                return copy;
+              }));
+              const choices = schoolOptions[key];
+              return <label key={key} className="grid min-w-0 content-start gap-1.5 text-caption">{label}
+                {choices && !locked[i]?.[key] ? <select className="bq-input w-full" value={value} onChange={e => update(e.target.value)}>
+                  <option value="">Unspecified</option>
+                  {value && !choices.includes(value) && <option>{value}</option>}
+                  {choices.map(v => <option key={v}>{v}</option>)}
+                </select> : <Input readOnly={!!locked[i]?.[key]} maxLength={500} value={value} onChange={e => update(e.target.value)} />}
+              </label>;
+            })}
+          </div>
+          {i >= locked.length && <div className="mt-5 border-t border-[var(--color-border)] pt-4">
+            <Button type="button" size="sm" variant="secondary" onClick={() => {
+              setRows(rows.filter((_, j) => j !== i));
+              setActive(null);
+            }}>Remove education</Button>
+          </div>}
+        </div>}
+      </section>;
+    })}
+    <Button type="button" variant="secondary" disabled={rows.length >= 30 || active !== null}
+      onClick={() => { setActive(rows.length); setRows([...rows, {}]); }}>Add education</Button>
     {invalid && <p role="alert">Enter a school name for each new record and check that grades fit their scales.</p>}
     {conflict}
   </fieldset>;

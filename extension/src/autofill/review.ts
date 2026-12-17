@@ -1,4 +1,5 @@
 import { academic } from "./academic";
+import { employmentValue, historyDateValue, numberedEmployment, unusedEmploymentValue } from "./employment-blocks";
 import { CITY_COUNTRY, generalAnswer } from "./general-questions";
 import { skillAnswer, type SkillFact } from "./skills";
 import type { HistoryRecords } from "./resume-answers";
@@ -66,8 +67,10 @@ import {
   noticeOptionFor,
   numberIn,
   optionFor,
+  otherSchoolOption,
   pickOneReason,
   polarity,
+  schoolOption,
 } from "./options";
 import { payUnitClash } from "./pay";
 import { similarity } from "../engine/universal-ai-autofill/signals";
@@ -218,7 +221,9 @@ function fit(field: TabField, answer: string, items?: string[]): Fit {
       const location = isLocationChoice(field)
         ? locationOption(value, field.options)
         : null;
-      const optionId = location ? location.id : optionFor(value, field.options);
+      const optionId = location ? location.id : typeOf(field) === "education-school"
+        ? schoolOption(value, field.options)
+        : optionFor(value, field.options);
       const option = field.options.find(({ id }) => id === optionId);
       // A list of countries for "Where do you live?": the saved place's country (2026-12-13).
       const country = !option && location ? countryIn(value) : null;
@@ -511,6 +516,39 @@ function suggestionsFor(
 const recordText = (value: unknown) =>
   typeof value === "string" ? value.trim() : "";
 
+type EmploymentControl = `${"start" | "end"}-${"year" | "month" | "full"}` | "current";
+const WORK_DATE = /^(?:(?:employment|job|attendance) )?(start|end)(?: date)?(?: (month|year))?(?: mm yyyy| yyyy mm| mm dd yyyy| dd mm yyyy)?$/;
+const CURRENT_ROLE = /^(?:current role|current job|i (?:currently work|still work|work) (?:here|there)|currently employed here)(?: \d+)?$/;
+const WORK_RECORD_NOTE = "Check this employment record and its dates.";
+
+type HistoryControl = { kind: "work" | "education"; part: EmploymentControl };
+function datedHistoryControls(fields: readonly TabField[]): Map<TabField, HistoryControl> {
+  const identity = (field: TabField) => (field.clues.id || field.clues.name || "").match(/(?:[-_[.])(\d+)\]?(?:$)/)?.[1];
+  const controls = new Map<TabField, HistoryControl>();
+  const anchors: { field: TabField; kind: HistoryControl["kind"] }[] = [];
+  for (const [index, field] of fields.entries()) {
+    const type = typeOf(field);
+    if (!isSomeoneElses(field) && (type === "current-company" || type === "education-school"))
+      anchors.push({ field, kind: type === "current-company" ? "work" : "education" });
+    const label = canonical(questionOf(field.label));
+    const date = WORK_DATE.exec(label);
+    if (!date && !CURRENT_ROLE.test(label)) continue;
+    if (!date && field.kind !== "checkbox" && field.kind !== "radio" && field.kind !== "select" && field.kind !== "combobox") continue;
+    const group = identity(field);
+    const section = normalize(field.clues.sectionHeading);
+    const linked = anchors.slice().reverse().find(({ field: anchor, kind }) =>
+      anchor.frameId === field.frameId && anchor.formId === field.formId && (date || kind === "work") &&
+      (group !== undefined && identity(anchor) === group ||
+       /\b(?:employment|work history|work experience|education)\b/.test(section) && normalize(anchor.clues.sectionHeading) === section));
+    const previous = fields[index - 1];
+    const afterWorkDate = !date && previous?.frameId === field.frameId && previous.formId === field.formId
+      && controls.get(previous)?.kind === "work";
+    const kind = linked?.kind ?? (afterWorkDate ? "work" : null);
+    if (kind) controls.set(field, { kind, part: date ? `${date[1] as "start" | "end"}-${(date[2] || "full") as "year" | "month" | "full"}` : "current" });
+  }
+  return controls;
+}
+
 /** Which value of a school or job record a field of a history block takes. */
 const FROM_RECORD: Partial<
   Record<
@@ -523,6 +561,7 @@ const FROM_RECORD: Partial<
   "job-location": ["work", (record) => recordText(record.location)],
   "education-school": ["education", (record) => recordText(record.school)],
   "education-degree": ["education", (record) => recordText(record.degree)],
+  "education-block-grade": ["education", (record) => recordText(record.grade)],
   // The last year of a range ("2013 – 2017"), as the backend's graduation year reads it.
   "graduation-year": [
     "education",
@@ -557,6 +596,7 @@ const OTHER_ENTRY =
  * one the review would fill from another record than the one its block picked is left to the BDE. */
 function historyType(field: TabField) {
   const label = canonical(questionOf(field.label));
+  if (/^(?:(?:overall|cumulative) )?(?:gpa|cgpa|grade point average)$/.test(label)) return "education-block-grade";
   if (/^(job|employment|position) type$/.test(label) && /\b(work history|employment history|experience)\b/.test(canonical(field.clues.sectionHeading))) return "employment-kind";
   if (/^(major|field of study|specialization|discipline)$/.test(label))
     return "education-field";
@@ -571,17 +611,31 @@ function historyType(field: TabField) {
   return typeOf(field);
 }
 
+export function isEducationRecordField(field: TabField): boolean {
+  const type = historyType(field);
+  return Boolean(type && FROM_RECORD[type]?.[0] === "education");
+}
+
 export function withHistory(
   rows: ReviewRow[],
   history: HistoryRecords,
 ): ReviewRow[] {
+  const fields = rows.map(row => row.field);
+  const dateControls = datedHistoryControls(fields);
+  const numbered = numberedEmployment(fields);
+  const gradeFields = rows.filter(row => historyType(row.field) === "education-block-grade").length;
+  const schoolFields = rows.filter(row => historyType(row.field) === "education-school").length;
+  // A standalone GPA on a multi-school résumé has no school anchor.
+  const repeatedGrades = gradeFields > 1 && gradeFields === schoolFields;
   // Each kind's records in the order the blocks take them: the one the first block holds or was given, then the rest.
   const anchors = new Map<
     keyof HistoryRecords,
     { type: string; value: string }
   >();
   for (const row of rows) {
+    if (numbered.has(row.field)) continue;
     const type = historyType(row.field);
+    if (type === "education-block-grade") continue;
     const from = type ? FROM_RECORD[type] : undefined;
     const value = row.proposed || row.field.current;
     if (type && from && takesRecord(row) && value && !anchors.has(from[0]))
@@ -615,10 +669,13 @@ export function withHistory(
   // record. A form that asks question by question (every school, then every degree) counts each question.
   // A reference's "Company" takes no slot: before it, the candidate's own Company got their second employer.
   const asked = rows.map((row) => {
-    if (isSomeoneElses(row.field)) return null;
+    if (numbered.has(row.field) || isSomeoneElses(row.field)) return null;
+    const control = dateControls.get(row.field);
+    if (control) return { type: `history-control-${control.kind}-${control.part}`, from: [control.kind, recordText] as const, control };
     const type = historyType(row.field);
+    if (type === "education-block-grade" && !repeatedGrades) return null;
     const from = type ? FROM_RECORD[type] : undefined;
-    return type && from ? { type, from } : null;
+    return type && from ? { type, from, control: undefined } : null;
   });
   const byQuestion = new Set<keyof HistoryRecords>();
   for (const kind of new Set(
@@ -636,6 +693,26 @@ export function withHistory(
   >();
   const counts = new Map<string, number>();
   return rows.map((row, n) => {
+    const slot = numbered.get(row.field);
+    if (slot) {
+      if (row.field.current.trim() || row.status === "blocked" || row.field.requiresOnPage || isSomeoneElses(row.field))
+        return row;
+      const record = history.work[slot.index];
+      const employer = slot.anchor.current.trim();
+      if (employer && (record ? canonical(employer) !== canonical(recordText(record.company)) : canonical(employer) !== "n a"))
+        return { ...row, reason: OTHER_ENTRY };
+      const value = record ? employmentValue(row.field, slot.part, record)
+        : slot.allowNA && history.work.length > 0 ? unusedEmploymentValue(row.field, slot.part) : undefined;
+      if (value && slot.part === "current" && value === "Yes" && row.field.kind === "checkbox" && row.field.options.length === 1) {
+        const option = row.field.options[0]!;
+        return { ...row, reason: undefined, status: "ready", proposed: option.label,
+          write: { type: "check", checked: true, optionIds: [option.id] } };
+      }
+      if (value) return rowFor({ key: row.key, field: row.field, isUnsaved: !record }, value);
+      return { ...row, reason: !record ? "The résumé has no employer for this block."
+        : slot.part.startsWith("end-") && record.current === true ? "This is a current role with no end date."
+        : "No saved answer for this employer field." };
+    }
     const one = asked[n];
     if (!one) return row;
     const { type, from } = one;
@@ -652,10 +729,33 @@ export function withHistory(
       block.asked.add(type);
       index = block.index;
     }
-    const recordOnly = type === "employment-kind" || type === "education-field" || type === "job-location";
+    const blockGrade = type === "education-block-grade";
+    if (one.control) {
+      if (row.field.current.trim() || row.status === "blocked" || row.field.requiresOnPage) return row;
+      const record = recordsOf(one.control.kind)[index];
+      if (!record) return row;
+      const base = { key: row.key, field: row.field };
+      if (one.control.part === "current") {
+        if (record.current !== true) return row;
+        if (row.field.kind === "checkbox" && row.field.options.length === 1) {
+          const option = row.field.options[0]!;
+          return { ...base, status: "ready", proposed: option.label,
+            write: { type: "check", checked: true, optionIds: [option.id] } };
+        }
+        return rowFor(base, "Yes");
+      }
+      const [edge, part] = one.control.part.split("-");
+      if (edge === "end" && record.current === true) return row;
+      const value = historyDateValue(row.field,
+        recordText(record[edge === "end" && one.control.kind === "education" ? "graduation_date" : edge!]), part);
+      return value ? rowFor(base, value) : row;
+    }
+    const recordOnly = type === "employment-kind" || type === "education-field" || type === "job-location" || blockGrade;
+    if (blockGrade && row.field.current.trim()) return row;
     if (
       !takesRecord(row) &&
-      !(recordOnly && row.status === "manual" && row.reason === NO_ANSWER)
+      !(recordOnly && row.status === "manual" && (row.reason === NO_ANSWER ||
+        (blockGrade && row.reason === "Check the education record and grading scale.")))
     )
       return row;
     const base = { key: row.key, field: row.field, isUnsaved: row.isUnsaved };
@@ -672,6 +772,11 @@ export function withHistory(
         : row;
     }
     const record = recordsOf(from[0])[index];
+    if (blockGrade) {
+      const grade = record && academic(row.field, { education: [record], work: [] });
+      return grade ? rowFor(base, grade)
+        : { ...base, status: "manual", isUnsaved: true, reason: "Check the education record and grading scale." };
+    }
     const value = record ? from[1](record) : "";
     return value
       ? rowFor(base, value)
@@ -1710,6 +1815,8 @@ export function buildReview(
     counts.set(label, (counts.get(label) ?? 0) + 1);
   }
   const seen = new Map<string, number>();
+  const dateControls = datedHistoryControls(fields);
+  const numbered = numberedEmployment(fields);
   return withSpecify(notApplicable(handBackRepeats(
     fields.map((field, position) => {
       const label = normalize(field.label);
@@ -1737,6 +1844,14 @@ export function buildReview(
         return option ? rowFor({ key, field }, option.label)
           : { key, field, status: "manual" as const, reason: "Pick the currency or period the form asks for." };
       }
+      const dateControl = dateControls.get(field);
+      if (numbered.has(field)) {
+        const blocked = neverFillReason(field);
+        return { key, field, status: blocked ? "blocked" : field.current.trim() ? "kept" : "manual",
+          isUnsaved: true, reason: blocked ?? WORK_RECORD_NOTE };
+      }
+      if (dateControl) return { key, field, status: field.current.trim() ? "kept" : "manual",
+        isUnsaved: true, reason: dateControl.kind === "work" ? WORK_RECORD_NOTE : "Check this education record and its dates." };
       const row = reviewField(
         { key, field },
         Boolean(label) && (counts.get(questionKey(field)) ?? 0) > 1,
@@ -1828,6 +1943,13 @@ function withFallbacks(row: ReviewRow, bank: readonly BankEntry[]): ReviewRow {
     return filled?.write?.type === "choice" ? { ...filled, write: { ...filled.write, also: extra } } : row;
   }
   if (row.status !== "manual" || !row.field.options.length || row.field.current.trim()) return row;
+  if (type === "education-school") {
+    const id = otherSchoolOption(row.field.options);
+    const fallback = row.field.options.find(option => option.id === id);
+    return fallback && row.proposed && (row.field.kind === "select" || row.field.kind === "radio")
+      ? { ...row, status: "ready", reason: undefined, proposed: fallback.label, write: { type: "option", optionId: fallback.id } }
+      : row;
+  }
   const picks = extra.map((wording) => optionFor(wording, row.field.options)).filter((id): id is string => Boolean(id));
   const option = row.field.options.find(({ id }) => id === picks[0]);
   return option ? rowFor({ key: row.key, field: row.field }, option.label) : row;

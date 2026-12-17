@@ -247,7 +247,7 @@ export function RowEditor({ entry, reloads = 0, conflicted, isSaving, onSave, on
     }
     return onSave((onlyThis) => (shown.kind === "CUSTOM"
       ? { edit: {}, built: {}, reset: [], add: { [shown.question]: String(answer) }, remove: [], answered: { [shown.question]: shown.answer ?? null }, onlyThis }
-      : editChange(shown, answer, shown.key === "education-history" || onlyThis)));
+      : editChange(shown, answer, shown.key === "education-history" || shown.key === "work-history" || onlyThis)));
   };
   return (
     <AnswerEditor question={shown.question} type={shown.type} initial={shown.answer} original={shown.kind === "EDITED" ? shown.built : shown.answer} isSaving={isSaving} draftRow={draftRowOf(shown)}

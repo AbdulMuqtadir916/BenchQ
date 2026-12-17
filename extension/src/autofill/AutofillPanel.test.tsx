@@ -2151,6 +2151,7 @@ describe("the summary a run leaves", () => {
     expect(
       host.querySelector("[data-slot='autofill-done-no-file']")!.textContent,
     ).toContain("The resume isn't on the form yet. Attach it by hand.");
+    expect(host.querySelector("[data-slot='autofill-done-go']")?.classList.contains("bq-secondary")).toBe(true);
   });
 
   it("warns when the site took the upload away and no chip names the file (#148)", () => {

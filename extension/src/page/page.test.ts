@@ -1615,6 +1615,18 @@ describe("fields inside components (shadow DOM)", () => {
 });
 
 describe("adding a school or job block (#132)", () => {
+  it("adds the first education section through an enabled, local control", () => {
+    document.body.innerHTML = `<form><h3>Education</h3>
+      <button type="submit">Add education</button>
+      <a href="https://example.test/">Add college</a>
+      <button type="button" disabled>Add school</button>
+      <button type="button">Add attachment</button>
+      <button type="button" id="first" aria-label="Add another education record">+</button></form>`;
+    const clicked = vi.fn();
+    element("#first").addEventListener("click", clicked);
+    expect(addEntry(document, "education")).toBe(true);
+    expect(clicked).toHaveBeenCalledTimes(1);
+  });
   it("clicks the form's Add button for that kind, by its own words or its section's heading", () => {
     document.body.innerHTML = `<button id="cart">Add to cart</button><section><h3>Education</h3><button id="edu">+ Add another</button></section>`
       + `<button id="work">Add work experience</button>`;

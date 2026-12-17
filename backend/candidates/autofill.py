@@ -848,6 +848,12 @@ def _checked(key: str, answer, current: Mapping):
     kind = ANSWER_TYPES.get(key)
     if kind is None:
         raise Refused(f"No question has the key {key!r}.")
+    if key == "work-history":
+        if answer == []:
+            raise Refused("Change it in the résumé itself.")
+        if not isinstance(answer, list) or len(answer) > 100 or any(not isinstance(row, dict) for row in answer):
+            raise Refused("Check the employment records.")
+        return answer
     if key == "education-history":
         fields = {"degree", "school", "field", "grade", "graduation_date", "level", "minor", "start",
                   "status", "grading", "scale", "country", "city", "honors"}
@@ -1019,6 +1025,30 @@ def change(candidate, version, change: dict, before: dict, today: date, *, is_op
         return is_opened or _same(now.get(slot), before.get(slot)) or (answers and now.get(slot) is None)
 
     for key, answer in change["edit"].items():
+        if key == "work-history":
+            original = built.get(key) or []
+            if not is_opened:
+                continue
+            editable = {"start", "end", "current"}
+            if len(answer) != len(original):
+                raise Refused("Add or remove employment records in the resume.")
+            for row, source in zip(answer, original):
+                if {k: v for k, v in row.items() if k not in editable} != {
+                        k: v for k, v in source.items() if k not in editable}:
+                    raise Refused("Only employment dates and current status can be changed here.")
+                if type(row.get("current")) is not bool:
+                    raise Refused("Choose whether the role is current.")
+                for part in ("start", "end"):
+                    value = row.get(part)
+                    if value != source.get(part) and value is not None and (
+                            not isinstance(value, str) or not re.fullmatch(r"(?:19|20)\d{2}-(?:0[1-9]|1[0-2])", value)):
+                        raise Refused("Enter the month and year for each employment date.")
+                start, end = row.get("start"), row.get("end")
+                if row.get("current") and end and (end != source.get("end") or not source.get("current")):
+                    raise Refused("A current role cannot have an end date.")
+                if isinstance(start, str) and isinstance(end, str) and re.fullmatch(
+                        r"\d{4}-\d{2}", start) and re.fullmatch(r"\d{4}-\d{2}", end) and end < start:
+                    raise Refused("The end month must be on or after the start month.")
         if key == "education-history":
             original = built.get(key) or []
             if not is_opened and not _same(original, before.get(key) or []):

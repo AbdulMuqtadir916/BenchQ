@@ -8,6 +8,21 @@ import { canonical, hasPhrase } from "./text";
 
 export { polarity } from "./polarity";
 
+/** Compare the whole institution, preserving qualifiers that identify different campuses. */
+export function schoolOption(answer: string, options: readonly FieldOption[]): string | null {
+  const name = (value: string) => canonical(value.replace(/&/g, " and "))
+    .replace(/^the /, "").replace(/\bat\s+/g, "").trim();
+  const wanted = name(answer);
+  const matches = options.filter(({ label }) => wanted && name(label) === wanted);
+  return matches.length === 1 ? matches[0]!.id : null;
+}
+
+export function otherSchoolOption(options: readonly FieldOption[]): string | null {
+  const matches = options.filter(({ label }) =>
+    /^(?:0 )?(?:others?(?: specify| please specify)?|not listed|school not listed)$/.test(canonical(label)));
+  return matches.length === 1 ? matches[0]!.id : null;
+}
+
 /** An option that says no, or not: "Not Hispanic or Latino", "None of these apply". */
 const NEGATED = /\b(not|no|non|none|never|dont)\b/;
 /** Short answers, spelled out the way forms list them. */

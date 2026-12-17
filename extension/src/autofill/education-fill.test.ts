@@ -1,7 +1,7 @@
 import { optionFor as matchGrade } from "./options";
 import { describe, expect, it } from "vitest";
 import { answersFromResume } from "./resume-answers";
-import { buildReview } from "./review";
+import { buildReview, withHistory } from "./review";
 import type { TabField } from "./types";
 
 /** A form's education questions, filled from a résumé's answers as the backend sends them (docs/02 §8.1): the highest
@@ -75,4 +75,97 @@ it("preserves decimal precision when a dynamic GPA list opens", () => {
   const options = ["3.00","3.70","4.00"].map(label => ({id:label,label}));
   expect(matchGrade("3.7", options)).toBe("3.70");
   expect(matchGrade("3.75", options)).toBeNull();
+});
+
+it("keeps each GPA with its school when the form repeats education blocks", () => {
+  const history = { work: [], education: [
+    { school: "University of Texas at Dallas", degree: "M.S. Computer Science", grade: "3.8", scale: "4" },
+    { school: "Rice University", degree: "B.S. Computer Science", grade: "3.5", scale: "4" },
+  ] };
+  const fields = [field("School"), field("GPA"), field("School"), field("GPA")];
+  const review = buildReview(fields, answersFromResume(education), null, [], history);
+  expect(withHistory(review, history).map(row => row.proposed)).toEqual([
+    "University of Texas at Dallas", "3.8", "Rice University", "3.5",
+  ]);
+});
+
+it("fills split employment dates from their own jobs and never uses availability", () => {
+  const jobField = (label: string, id: string, overrides: Partial<TabField> = {}) => {
+    const input = field(label, overrides);
+    return { ...input, clues: { ...input.clues, id } };
+  };
+  const fields = [0, 1].flatMap(index => [
+    jobField("Company name", `company-name-${index}`),
+    jobField("Start date month", `start-date-month-${index}`),
+    jobField("Start date year", `start-date-year-${index}`),
+    jobField("End date year", `end-date-year-${index}`),
+    jobField("Current role", "", { kind: "checkbox" }),
+  ]);
+  const answers = answersFromResume([
+    fixed("current-company", "What is your current company?", "Example Systems"),
+    fixed("start-date", "When can you start?", "2027-01-01"),
+  ]);
+  const history = { education: [], work: [
+    { company: "Example Systems", start: "2020-01", current: true },
+    { company: "Previous Systems", start: "2018-04", end: "2019-11", current: false },
+  ] };
+  const base = buildReview(fields, answers, null, [], history);
+  expect(base[2]?.proposed).toBeUndefined();
+  const resolved = withHistory(base, history);
+  expect(resolved.map(row => row.proposed)).toEqual([
+    "Example Systems", "January", "2020", undefined, "Checked",
+    "Previous Systems", "April", "2018", "2019", undefined,
+  ]);
+});
+
+it("uses the school dates when split date controls follow the school", () => {
+  const eduField = (label: string, id: string) => {
+    const input = field(label);
+    return { ...input, clues: { ...input.clues, id } };
+  };
+  const fields = [eduField("School", "school--0"), eduField("Start date year", "start-year--0"),
+    eduField("End date month", "end-month--0"), eduField("End date year", "end-year--0")];
+  const history = { work: [], education: [{ school: "Rice University", start: "2018-08", graduation_date: "May 2022" }] };
+  const answers = answersFromResume([
+    fixed("education-school", "Which school did you attend?", "Rice University"),
+    fixed("start-date", "When can you start?", "2027-01-01"),
+  ]);
+  const review = buildReview(fields, answers, null, [], history);
+  expect(withHistory(review, history).map(row => row.proposed)).toEqual(["Rice University", "2018", "May", "2022"]);
+});
+
+it("separates numbered employer blocks and uses N/A only in permitted unused fields", () => {
+  const fields = [field('Please provide your employment history below. If you have not had 5 employers, please fill what you can and write "N/A" for the remainder of your answers.'),
+    ...[1, 2, 3].flatMap(i => [
+      field(`${i}. Employer Name`),
+      field("Employer Location (City, State, Zip)"),
+      field("Employment Start Date (MM/YYYY)"),
+      field("Employment End Date (MM/YYYY)"),
+      field("Is this your current employer?", { kind: "radio", options: [{ id: "y", label: "Yes" }, { id: "n", label: "No" }] }),
+      field("Job Title"),
+      field("Summarize the nature of the work performed & job responsibilities"),
+      field("Employer Phone Number", { kind: "tel" }),
+    ]), field("Please provide professional references below"), field("Job Title")];
+  const history = { education: [], work: [
+    { company: "Example Systems", start: "2021-01", current: true, location: "Austin, TX", title: "Engineer", bullets: ["Built tests"] },
+    { company: "Example Quality Labs", start: "2018-03", end: "2020-12", current: false, location: "Atlanta, GA", title: "Analyst" },
+  ] };
+  const run = () => withHistory(buildReview(fields, [], null, [], history), history).map(row => row.proposed);
+  expect(run().slice(1, 25)).toEqual([
+    "Example Systems", "Austin, TX", "01/2021", undefined, "Yes", "Engineer", "Built tests", undefined,
+    "Example Quality Labs", "Atlanta, GA", "03/2018", "12/2020", "No", "Analyst", undefined, undefined,
+    "N/A", "N/A", undefined, undefined, undefined, "N/A", "N/A", undefined,
+  ]);
+  fields[0] = field("Please provide employment history");
+  expect(run()[17]).toBeUndefined();
+  fields[1]!.current = "User-entered employer";
+  expect(run()[2]).toBeUndefined();
+});
+
+it("does not invent a day for native or explicitly day-specific full dates", () => {
+  const fields = [field("1. Employer Name"), field("Employment Start Date", { kind: "month" }),
+    field("Employment End Date (MM/DD/YYYY)", { kind: "date" })];
+  const history = { education: [], work: [{ company: "Example", start: "2021-01", end: "2022-04", current: false }] };
+  expect(withHistory(buildReview(fields, [], null, [], history), history).map(row => row.proposed))
+    .toEqual(["Example", "2021-01", undefined]);
 });

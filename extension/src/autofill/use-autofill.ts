@@ -21,7 +21,7 @@ import { withJobSite } from "./job-site";
 import { answersFromResume, historyOf, type HistoryRecords } from "./resume-answers";
 import { afterSwitch } from "./candidate-switch";
 import { agreeingOption } from "./form-defaults";
-import { buildReview, isLocationChoice, sponsorshipFor, suggestedRow, typeOf, withHistory } from "./review";
+import { buildReview, isEducationRecordField, isLocationChoice, sponsorshipFor, suggestedRow, typeOf, withHistory } from "./review";
 import { builtAnswers, saveOffer, shownAnswers } from "./save-answer";
 import { missingAccess, requestAccess, type SiteAccess } from "./site-access";
 import { questionOf } from "./text";
@@ -1054,16 +1054,16 @@ export function useAutofill({ connection, firmId, resumeId, draftCompany = null,
       const request = { scanId: scanId ?? 0, fieldId: field.id, current: field.current, ...(attempt ? { attempt } : {}) };
       const context = matching ?? writeContext;
       const isLocation = write.type === "choice" && isLocationChoice(field);
+      const isSchool = write.type === "choice" && typeOf(field) === "education-school";
       const fill = write.type === "choice"
-        ? fillChoice(tabId, field.frameId, { ...request, search: isLocation ? locationSearch(write.value) : write.value.split(",")[0]!.trim(),
+        ? fillChoice(tabId, field.frameId, { ...request, search: isLocation ? locationSearch(write.value) : isSchool ? write.value.trim() : write.value.split(",")[0]!.trim(),
             ...(isLocation ? { location: true } : {}), ...(write.items ? { items: write.items } : {}),
             ...(matching?.matchingId && field.choiceMode === "search" ? { searchFirst: true } : {}),
             ...(context ? { context } : {}),
-            ...(/^(?:school|discipline)(?:\s*[*✱])?$/i.test(field.label.trim()) ? {
-              searchHint: write.value.split(/[^\p{L}\p{N}]+/u).filter(word => word.length > 2 && !/^(?:university|college|the|and|institute)$/i.test(word))
+            ...(isSchool || /^discipline(?:\s*[*✱])?$/i.test(field.label.trim()) ? {
+              searchHint: write.value.split(/[^\p{L}\p{N}]+/u).filter(word => word.length > 2 && !/^(?:university|college|the|and|institute|school|technology)$/i.test(word))
                 .sort((a, b) => b.length - a.length)[0],
-            } : {}) }, write.value, write.also, runShouldStop, ...(write.agree || write.days !== undefined
-              ? [{ ...(write.agree ? { agree: true } : {}), ...(write.days !== undefined ? { days: write.days } : {}) }] as const : [] as const))
+            } : {}) }, write.value, write.also, runShouldStop, { agree: write.agree, days: write.days, school: isSchool })
         : fillField(tabId, field.frameId, { ...request, write, runId: String(runCount.current),
             ...(context || /(?:^|\.)adp\.com$/i.test(hostOf(field.pageUrl)) ? { context: context ?? { applicationId, userId, generation } } : {}) });
       const result = scanId === undefined ? STALE : await fill.catch(() => STALE);
@@ -1395,8 +1395,42 @@ export function useAutofill({ connection, firmId, resumeId, draftCompany = null,
     const blocksOf = (type: string) => (shownRows.current ?? []).filter((row) => typeOf(row.field) === type).length;
     // Bound to the résumé picked when it starts: another one picked meanwhile stops it, so the old one's records stay off.
     const picked = resume.current;
+    const page = loadOf.current;
+    const interrupted = () => shouldStop() || resume.current !== picked || loadOf.current !== page;
+    const educationWanted = Math.min((bank.current?.history ?? NO_HISTORY).education.length, MAX_ENTRIES);
+    if (educationWanted > 0) {
+      const educationRows = () => (shownRows.current ?? []).filter(({ field }) => !field.isGone && isEducationRecordField(field));
+      const educationFrames = new Set(educationRows().map(({ field }) => field.frameId));
+      // An empty section can start in the top frame. If several frames already have education fields, leave adding to the user.
+      if (educationFrames.size <= 1) {
+        const frame = educationFrames.values().next().value ?? TOP_FRAME;
+        const count = () => {
+          const counts = new Map<string, number>();
+          for (const { field } of educationRows()) {
+            if (field.frameId !== frame) continue;
+            const type = typeOf(field);
+            if (type === "education-school" || type === "education-degree") counts.set(type, (counts.get(type) ?? 0) + 1);
+          }
+          return Math.max(0, ...counts.values());
+        };
+        let blocks = count();
+        for (let clicks = 0; clicks < educationWanted && blocks < educationWanted && !interrupted(); clicks += 1) {
+          if (!await addEntryIn(tabId, "education", interrupted, writeContext, frame).catch(() => false)) break;
+          for (let look = 0; look < 3 && !interrupted() && count() <= blocks; look += 1) {
+            await new Promise((resolve) => setTimeout(resolve, ENTRY_MS));
+            if (!interrupted()) await scan(undefined, true);
+          }
+          const now = count();
+          if (interrupted() || now <= blocks) break;
+          blocks = now;
+          // Some forms require completing the just-added block before enabling Add again.
+          if (!await fillRows(educationRows().filter(isFillable), PASSES, interrupted)) break;
+        }
+      }
+    }
+    if (interrupted()) return;
     let added = false;
-    for (const [kind, type] of [["education", "education-school"], ["work", "current-company"]] as const) {
+    for (const [kind, type] of [["work", "current-company"]] as const) {
       const wanted = Math.min((bank.current?.history ?? NO_HISTORY)[kind].length, MAX_ENTRIES);
       let blocks = blocksOf(type);
       while (blocks > 0 && blocks < wanted && !shouldStop() && await addEntryIn(tabId, kind, shouldStop, writeContext).catch(() => false)) {

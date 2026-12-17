@@ -82,11 +82,39 @@ it("shows shared country records with distinct sponsorship periods and unknown v
   expect(markup.match(/Remove country/g)).toHaveLength(2);
 });
 
-it("locks only existing resume values and permits additional schools", () => {
+it("keeps multiple schools in compact cards until one is edited", () => {
   const markup = renderToStaticMarkup(<AnswerEditor answerKey="education-history" question="Education" type="entries"
     original={[{school:"First College"}]} initial={[{school:"First College",grade:"3.7"},{school:"Second College"}]}
     isSaving={false} isMultiline={false} onSave={() => {}} onCancel={() => {}} draftRow="education-history" />);
-  expect(markup.match(/readonly/gi)).toHaveLength(1);
-  expect(markup.match(/Remove education/g)).toHaveLength(1);
+  expect(markup).toContain("Edit First College");
+  expect(markup).toContain("Edit Second College");
+  expect(markup.match(/aria-expanded="false"/g)).toHaveLength(2);
+  expect(markup).not.toContain("<input");
+  expect(markup).not.toContain("Remove education");
   expect(markup).toContain("Add education");
+});
+
+it("keeps an existing school read-only and a new school's details editable", () => {
+  const renderSchool = (original: { school: string }[]) => renderToStaticMarkup(
+    <AnswerEditor answerKey="education-history" question="Education" type="entries"
+      original={original} initial={[{ school: "First College" }]} isSaving={false} isMultiline={false}
+      onSave={() => {}} onCancel={() => {}} draftRow="education-history" />,
+  );
+  const existing = renderSchool([{ school: "First College" }]);
+  expect(existing).toMatch(/readOnly=""/i);
+  expect(existing).not.toContain("Remove education");
+  const added = renderSchool([]);
+  expect(added).not.toMatch(/readOnly=""/i);
+  expect(added).toContain("Remove education");
+  expect(added.indexOf("Remove education")).toBeGreaterThan(added.indexOf("GPA or grade"));
+});
+
+it("shows month and year controls and the current-role toggle in employment", () => {
+  const history = [{ title: "Engineer", company: "Example", current: true, start: "2020-01" }];
+  const markup = renderToStaticMarkup(<AnswerEditor answerKey="work-history" question="Employment" type="entries"
+    original={history} initial={history} isSaving={false} isMultiline={false} onSave={() => {}}
+    onCancel={() => {}} draftRow="work-history" />);
+  expect(markup.match(/type="month"/g)).toHaveLength(2);
+  expect(markup).toContain("2020-01");
+  expect(markup).toContain("I currently work here");
 });
