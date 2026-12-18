@@ -406,6 +406,12 @@ function locationParts(value: string) {
 
 export const locationSearch = (answer: string) => locationParts(answer).cityLabel;
 
+/** A regional eligibility list can ask where someone lives while offering only states. */
+export function usLocationRegion(answer: string): string | null {
+  const { country, region } = locationParts(answer);
+  return country === "United States" && isUsState(region) ? region : null;
+}
+
 /** Match an actual city label. Equivalent city and region results keep the dropdown's order. */
 export function locationOption(answer: string, options: FieldOption[]) {
   const listed = new Set<string>();

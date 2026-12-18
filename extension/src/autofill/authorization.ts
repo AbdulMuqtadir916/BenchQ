@@ -8,6 +8,24 @@ import type { FieldOption } from "./types";
 
 export type WorkStatus = { authorized: boolean | null; needsSponsorship: boolean | null };
 
+/** A status list can put the authorization and sponsorship claims in its options. */
+export function workStatementOption(options: FieldOption[], rights: Record<string, unknown>): FieldOption | null | undefined {
+  const scoped = options.map(option => ({ option, text: canonical(option.label) }));
+  const sponsorship = scoped.filter(({ text }) =>
+    /^(?:i )?(?:require(?: will require)?|will require|need(?: will need)?|will need)\b.*\bsponsorship to (?:obtain|secure) work authorization\b/.test(text)
+    && !/\b(?:not|never|unless|except|dependent|spouse)\b/.test(text));
+  const anyEmployer = scoped.filter(({ text }) =>
+    /^(?:i am )?(?:legally )?authori[sz]ed to work for any employer\b/.test(text)
+    && !/\b(?:not|only|unless|except|sponsor\w*)\b/.test(text));
+  if (!sponsorship.length || !anyEmployer.length) return undefined;
+  if (rights.now === false && rights.transfer === true) return null;
+  const needs = rights.now === true || rights.future === true || rights.transfer === true;
+  const unrestricted = rights.authorized === true && rights.now === false && rights.future === false && rights.transfer !== true
+    && rights.unrestricted !== false;
+  const choices = needs ? sponsorship : unrestricted ? anyEmployer : [];
+  return choices.length === 1 ? choices[0]!.option : null;
+}
+
 const NOT_AUTHORIZED = /\b(not (legally |currently |yet )?(authori[sz]ed|eligible|permitted)|unauthori[sz]ed|no (work )?(authori[sz]ation|permit|right to work))\b/;
 /** Answers that hold a right to work without saying yes: "US Citizen", "Green card holder", "H-1B", "Authorized". */
 const HOLDS_RIGHT = /\b(us citizen|citizen|green card|permanent resident|gc|ead|h 1b|h1b|h 4 ead|h4 ead|l 1|l1|tn|opt|cpt|e 3|o 1|authori[sz]ed|eligible)\b/;

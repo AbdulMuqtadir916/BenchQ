@@ -46,7 +46,7 @@ _LOCAL_TEXT = re.compile(
 _IDENTITY_VALUE = re.compile(
     r"@|https?://|www\.|(?<!\d)(?:\+?\d[\s().-]*){9,}\d(?!\d)|"
     r"\b\d{1,6}\s+(?:[\w.-]+\s+){1,5}(?:street|road|avenue|drive|lane|boulevard|court|way)\b", re.I)
-_DRAFTABLE = re.compile(r"^(?:please )?(?:describe|summari[sz]e|share|explain|tell us|why|how have you|give an example)\b",
+_DRAFTABLE = re.compile(r"^(?:please )?(?:describe|summari[sz]e|share|explain|tell us|why|how (?:have|do) you|give an example)\b",
                         re.I)
 # A draft's note about what the facts don't show ("date obtained not provided"): nothing a candidate would submit.
 _NOTES_MISSING = re.compile(r"\b(?:date|status|information|details?)\b[^.;]{0,40}\bnot (?:been )?"
@@ -56,7 +56,9 @@ _NOTES_MISSING = re.compile(r"\b(?:date|status|information|details?)\b[^.;]{0,40
 
 def names_in(text, names):
     folded = text.casefold()
-    return any(re.search(r"(?<!\w)" + re.escape(name) + r"(?!\w)", folded) for name in names if name)
+    # "Test automation" is a technical phrase, even when Test is a name token.
+    return any(re.search(r"(?<!\w)" + re.escape(name) + r"(?!\w)" + (r"(?! automation\b)" if name == "test" else ""),
+                         folded) for name in names if name)
 
 
 def identity_in(text, names=()):

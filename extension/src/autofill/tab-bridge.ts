@@ -1,7 +1,8 @@
 import { agreeingOption } from "./form-defaults";
-import { locationOption, LOCATION_NOT_FOUND, noticeOptionFor, optionFor, otherSchoolOption, pickOneReason, schoolOption } from "./options";
+import { locationOption, LOCATION_NOT_FOUND, noticeOptionFor, optionFor, otherSchoolOption, pickOneReason, schoolOption, usStateCode } from "./options";
 import { isJobLink } from "./job-link";
 import { racePartsFor } from "./race";
+import { canonical } from "./text";
 import type {
   ChoiceList, ChoiceRequest, FieldOption, FieldTarget, FillRequest, FillResult, FrameRead, FrameScan, PageApi, PageJob, PageSignals, TabField,
   UndoResult,
@@ -271,11 +272,15 @@ export const chooseChoice = (tabId: number, frameId: number, request: ChoiceRequ
 /** What a list's catch-all is searched by, in order, when the answer isn't on it. */
 const OTHER_SEARCHES = ["Other", "Not listed"];
 
-export async function fillChoice(tabId: number, frameId: number, request: ChoiceRequest, answer: string, also: string[] = [], shouldStop: ShouldStop = NEVER, pick: { agree?: boolean; days?: number; school?: boolean } = {}): Promise<FillResult> {
+export async function fillChoice(tabId: number, frameId: number, request: ChoiceRequest, answer: string, also: string[] = [], shouldStop: ShouldStop = NEVER, pick: { agree?: boolean; days?: number; school?: boolean; binaryOnly?: boolean; region?: string } = {}): Promise<FillResult> {
   const target = { tabId, frameIds: [frameId] };
   const ask = (method: "openChoices" | "searchChoices") => askList(target, method, request);
   let locationReason = LOCATION_NOT_FOUND;
   const option = (wording: string, options: FieldOption[]) => {
+    if (pick.binaryOnly) {
+      const matches = options.filter(({ label }) => label.trim().toLowerCase() === wording.trim().toLowerCase());
+      return matches.length === 1 ? matches[0]!.id : null;
+    }
     if (!request.location) return optionFor(wording, options);
     const result = locationOption(wording, options);
     locationReason = result.reason;
@@ -330,6 +335,17 @@ export async function fillChoice(tabId: number, frameId: number, request: Choice
     if (shouldStop()) return stopIn(target, request);
     // Search by a distinctive word, but still match each returned option against the full saved answer.
     optionId = fits(await askList(target, "searchChoices", { ...request, search: request.searchHint }));
+  }
+  if (!optionId && request.location && pick.region && locationReason === LOCATION_NOT_FOUND) {
+    if (shouldStop()) return stopIn(target, request);
+    const found = await askList(target, "searchChoices", { ...request, search: pick.region });
+    if (!found || found.status === "stale") return STALE;
+    if (found.status === "changed") return { status: "changed", current: "" };
+    const code = usStateCode(pick.region);
+    const matches = found.status === "open" && code
+      ? found.options.filter(({ label }) => usStateCode(canonical(label)) === code)
+      : [];
+    if (matches.length === 1) optionId = matches[0]!.id;
   }
   // A school, field of study or source the list doesn't have takes its "Other" when the answer allows one: a searched
   // list shows only what matches what's typed, so it's searched for (2026-12-14).

@@ -127,6 +127,11 @@ def test_the_batch_keeps_identity_self_id_and_criminal_questions_local_and_sends
             "Are you a US citizen?", "City", "Do you consent to a background check?", "Expected hourly rate")
     assert all(autofill_context.stays_local(label) for label in local)
     assert not any(autofill_context.stays_local(label) for label in sent)
+    names = ("amanda", "test")
+    assert not autofill_context.stays_local("Which test automation frameworks have you worked with?", names)
+    assert not autofill_context.stays_local("How do you ensure test automation scripts are maintainable?", names)
+    assert autofill_context.stays_local("Amanda Test uses automation", names)
+    assert autofill_context.stays_local("Email address for test automation", names)
 
 
 def test_the_batch_puts_what_repeats_first_and_the_job_only_with_a_draft():

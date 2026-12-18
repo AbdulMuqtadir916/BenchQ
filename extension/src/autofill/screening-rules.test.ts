@@ -17,6 +17,38 @@ const rights = {education: [], work: [], rights: [
 const inAustin = [keyed("address-city", "Austin"), keyed("address-region", "TX"), keyed("address-country", "United States")];
 const ask = (label: string, bank: BankEntry[]) => generalAnswer(field(label), bank, undefined, null, []);
 
+it("uses the saved city and state for a searchable residence and remote work location", () => {
+  const prompt = field("As this role will be remote, please select where you reside and plan to work from remotely.", {
+    kind: "combobox", choiceMode: "search",
+  });
+  expect(typeOf(prompt)).toBe("city-state");
+  expect(buildReview([prompt], inAustin)[0]?.write).toMatchObject({ type: "choice", value: "Austin, TX, United States" });
+});
+
+it("uses country-specific future sponsorship without treating historical questions the same way", () => {
+  const job = { title: "Engineer", company: "Example", location: "Chicago, US" };
+  const history = { education: [], work: [], rights: [{ country: "US", now: false, future: true }] };
+  const future = field("Will you ever in the future need visa sponsorship to work for any employer?");
+  const past = field("Have you ever needed visa sponsorship?");
+  expect(buildReview([future, past], [], job, [], history).map(row => row.proposed)).toEqual(["Yes", undefined]);
+});
+
+it("matches an authorization option only when the saved facts support its extra claim", () => {
+  const prompt = field("Are you legally authorized to work in the United States?", {
+    kind: "combobox", options: [
+      { id: "none", label: "Yes, and I will not require employer sponsorship." },
+      { id: "future", label: "Yes, but I may require employer sponsorship in the future." },
+      { id: "current", label: "Yes, through a current employer-sponsored visa or permit." },
+    ],
+  });
+  const run = (record: Record<string, unknown>) => buildReview([prompt], [], null, [], {
+    education: [], work: [], rights: [{ country: "US", authorized: true, ...record }],
+  })[0];
+  expect(run({ now: false, future: true })?.proposed).toBe(prompt.options[1]?.label);
+  expect(run({ now: true, future: true, transfer: true })?.status).toBe("manual");
+  expect(run({ now: true, future: true, transfer: true, basis: "H-1B" })?.proposed).toBe(prompt.options[2]?.label);
+});
+
 describe("where the candidate is, from the saved address (2026-12-13)", () => {
   it("answers Yes for the saved city, state or country", () => {
     expect(ask("Are you based in Austin?", inAustin)).toBe("Yes");
@@ -99,6 +131,12 @@ describe("N/A in a required follow-up after a No (2026-12-13)", () => {
     expect(buildReview([parent, ...followUps], [{ ...saved, answer: "Yes" }])[1]?.status).toBe("manual");
     const optional = buildReview([parent, { ...followUps[0]!, required: false }], [saved]);
     expect(optional[1]?.status).toBe("manual");
+  });
+
+  it("does not use a No from a different application section", () => {
+    const government = { ...parent, clues: { ...parent.clues, sectionHeading: "Government affiliations" } };
+    const unrelated = { ...followUps[0]!, clues: { ...followUps[0]!.clues, sectionHeading: "Company referrals" } };
+    expect(buildReview([government, unrelated], [saved])[1]?.proposed).toBeUndefined();
   });
 });
 
@@ -630,4 +668,83 @@ it("uses local sponsorship rather than work eligibility for permit support", () 
   expect(buildReview([selected], [], job, [], rights)[0]?.proposed).toBeUndefined();
   const other = field("If you selected Other please tell us how you found the role.");
   expect(buildReview([other], [], job, [], rights)[0]?.isUnsaved).toBe(true);
+});
+
+it("distinguishes work authorization from authorization without sponsorship", () => {
+  const q = field("Are you legally authorized to work in the United States without sponsorship?");
+  const test = (record: Record<string, unknown>, question = q) =>
+    buildReview([question], [], null, [], { education: [], work: [], rights: [{ country: "US", ...record }] })[0];
+  expect(test({ authorized: true, now: true, transfer: true })?.proposed).toBe("No");
+  expect(test({ authorized: true, now: false, future: true })?.proposed).toBe("Yes");
+  expect(test({ authorized: true, now: false, future: true },
+    field("Are you legally authorized to work in the United States without sponsorship now or in the future?"))?.proposed).toBe("No");
+  expect(test({ authorized: true })?.status).toBe("manual");
+  expect(test({ authorized: true, now: false, transfer: true })?.status).toBe("manual");
+  expect(test({ authorized: true, now: true }, { ...q, kind: "combobox" })?.write)
+    .toMatchObject({ type: "choice", value: "No", binaryOnly: true });
+  expect(test({ authorized: true, now: true }, { ...q, kind: "radio", options: [{ id: "no", label: "No, I am not authorized" }] })?.status).toBe("manual");
+});
+
+it("matches the scoped work authorization statement after the employer options are known", () => {
+  const values = [
+    "I am authorized to work for any employer in the country in which this position is based.",
+    "I require/will require Lyft's sponsorship to obtain work authorization in the country in which this position is based (e.g. H-1B, TN, etc.)",
+    "My status to work in the country in which this position is based is unknown.",
+  ];
+  const prompt = field("Work Authorization", { kind: "combobox", choiceMode: "load-on-open",
+    options: values.map((label, index) => ({ id: String(index), label })) });
+  const job = { title: "Engineer", company: "Example", location: "San Francisco, CA" };
+  const sponsored = { education: [], work: [], rights: [{ country: "US", authorized: true, now: true, future: true, transfer: true }] };
+  expect(buildReview([prompt], [], job, [], sponsored)[0]?.write).toMatchObject({ type: "choice", value: values[1], binaryOnly: true });
+  expect(buildReview([{ ...prompt, options: [] }], [], job, [], sponsored)[0]?.status).toBe("manual");
+  expect(buildReview([prompt], [], { ...job, location: "Toronto, Canada" }, [], sponsored)[0]?.status).toBe("manual");
+  const open = { ...sponsored, rights: [{ country: "US", authorized: true, now: false, future: false }] };
+  expect(buildReview([prompt], [], job, [], open)[0]?.proposed).toBe(values[0]);
+});
+
+it("keeps a named relocation question manual unless there is a specific location answer", () => {
+  const prompt = field("Are you currently based in the Los Angeles area or willing to relocate to the Los Angeles area?");
+  const bank = [...inAustin, keyed("relocation-willing", "Yes"), keyed("preferred-locations", "Austin", ["Austin"])];
+  expect(buildReview([prompt], bank)[0]).toMatchObject({ status: "manual", isUnsaved: true });
+  const prefersLosAngeles = [...bank.slice(0, -1), keyed("preferred-locations", "Los Angeles", ["Los Angeles"])];
+  expect(buildReview([prompt], prefersLosAngeles)[0]?.proposed).toBe("Yes");
+});
+
+it("explains the scoped citizenship catch-all only after the form confirms the selection", () => {
+  const other = "6) Other (please explain)";
+  const prompt = field("Citizenship Status", { kind: "combobox", formId: "application", options: [
+    { id: "national", label: "1) U.S. citizen or national of the United States" },
+    { id: "other", label: other },
+  ] });
+  const next = field('If "Other", please explain', { id: "explain", formId: "application" });
+  const bank = [keyed("work-auth-status", "H-1B")];
+  const history = { education: [], work: [], rights: [{ country: "US", citizen: false }] };
+  expect(buildReview([prompt, next], bank, null, [], history).map(row => row.proposed)).toEqual([other, undefined]);
+  expect(buildReview([{ ...prompt, current: other }, next], bank, null, [], history)[1]?.proposed).toBe("H-1B");
+  expect(buildReview([{ ...prompt, current: other }, { ...next, clues: { ...next.clues, sectionHeading: "Earlier question" } }],
+    bank, null, [], history)[1]?.proposed).toBe("H-1B");
+  expect(buildReview([{ ...prompt, current: other }, { ...next, formId: "other" }], bank, null, [], history)[1]?.proposed).toBeUndefined();
+  expect(buildReview([{ ...prompt, current: other }, { ...next, current: "Already explained" }], bank, null, [], history)[1]?.proposed).not.toBe("H-1B");
+});
+
+it("answers backend language only from scoped experience or an explicit saved answer", () => {
+  const prompt = field("Do you have hands on experience with any of the programming language? If yes, which backend programming language?");
+  const bank = [keyed("strongest-language", "C#")];
+  const skills = [{ name: "C#", aliases: ["c sharp"], years: null, professional: false, professional_years: null }];
+  const work = { education: [], work: [{ title: ".NET developer", bullets: ["Maintained production applications."] }] };
+  expect(buildReview([prompt], bank, null, skills, work)[0]).toMatchObject({ status: "manual", isUnsaved: true });
+  const backed = { ...work, work: [{ ...work.work[0], bullets: ["Built billing REST APIs using C# and Azure."] }] };
+  expect(buildReview([prompt], bank, null, skills, backed)[0]?.proposed).toBe("Yes — C#");
+  const projects = { ...work, projects: [{ name: "Payments backend", technologies: "C#, Azure" }] };
+  expect(buildReview([prompt], bank, null, skills, projects)[0]?.proposed).toBe("Yes — C#");
+  const saved = { id: "saved", question: prompt.label, answer: "Yes, Python", category: "EXPERIENCE" };
+  expect(buildReview([prompt], [...bank, saved], null, skills, work)[0]?.proposed).toBe("Yes, Python");
+});
+
+it("keeps a named hybrid schedule manual without evidence for the office location", () => {
+  const prompt = field("This role requires you to be in office 3 days a week (Location - Bangalore), are you willing to visit office on Hybrid basis?");
+  const bank = [...inAustin, keyed("relocation-willing", "Yes"), keyed("office-days", "3"), keyed("work-settings", "Hybrid", ["Hybrid"])];
+  expect(buildReview([prompt], bank)[0]).toMatchObject({ status: "manual", isUnsaved: true });
+  const prefersBangalore = [...bank, keyed("preferred-locations", "Bangalore", ["Bangalore"])];
+  expect(buildReview([prompt], prefersBangalore)[0]?.proposed).toBe("Yes");
 });

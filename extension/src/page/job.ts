@@ -254,12 +254,13 @@ function fromPosting(posting: JsonRecord): Omit<PageJob, "url" | "isJobPage"> {
 const JOB_SITES = /^(greenhouse|lever|ashby|workable|smartrecruiters|workday|icims|jobvite|bamboohr|breezy( hr)?|recruitee|linkedin|indeed|adzuna|oorwin|adp)$/i;
 
 const MAX_COMPANY = 60;
+const BOARD_PREFIX = /\b(?:career opportunities|job opportunities|opportunities|careers|jobs)\s+(?:at|with)\s+/gi;
 
 /** The company a page's title names around the job's title: "Job Application for QA Engineer at Robinhood",
  * "Zoox - QA Engineer", "QA Engineer @ OpenAI". */
 function companyFromTitle(pageTitle: string, jobTitle: string): string {
   if (!jobTitle || !pageTitle.includes(jobTitle)) return "";
-  const rest = pageTitle.replace(jobTitle, " | ").replace(/job application for|apply for|apply to/gi, " ");
+  const rest = pageTitle.replace(jobTitle, " | ").replace(/job application for|apply for|apply to/gi, " ").replace(BOARD_PREFIX, "");
   return rest.split(/\s*(?:\||–|—|·|\s-\s|@|\bat\b)\s*/i).map(collapse)
     .find((part) => part && part.length <= MAX_COMPANY && !/^(careers?|jobs?|job board)$/i.test(part) && !JOB_SITES.test(part)) ?? "";
 }
@@ -271,8 +272,9 @@ const SITE_WORDS = String.raw`(?:candidate experience(?:\s+(?:page|site))?|caree
  * Acme. The site's words go only after a space or a separator, so a name that ends in one keeps it ("AcmeJobs"), and a
  * name that is only those words is no company (PR #140's review). */
 export function companyOf(name: string): string {
-  if (/^company(?: logo)?$/i.test(name.trim())) return "";
-  const named = name.replace(/\.(?:jobs|careers|com|io|co)$/i, "").replace(/^(?:careers|jobs)\s+(?:at|with)\s+/i, "").trim();
+  if (/^(?:company(?: logo)?|opportunities)$/i.test(name.trim())) return "";
+  const named = name.replace(/\.(?:jobs|careers|com|io|co)$/i, "")
+    .replace(/^(?:career opportunities|job opportunities|opportunities|careers|jobs)\s+(?:at|with)\s+/i, "").trim();
   if (new RegExp(`^${SITE_WORDS}$`, "i").test(named)) return "";
   return named.replace(new RegExp(String.raw`(?:\s*[-–|:·]\s*|\s+)${SITE_WORDS}\s*$`, "i"), "").trim();
 }

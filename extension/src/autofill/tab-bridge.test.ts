@@ -347,6 +347,26 @@ describe("fillChoice", () => {
     expect(page.searchChoices).not.toHaveBeenCalled();
   });
 
+  it("can search a residence list by saved state after the city isn't found", async () => {
+    const location = { ...request, location: true, search: "Austin" };
+    page.openChoices!.mockResolvedValue({ status: "empty" });
+    page.searchChoices!.mockResolvedValue({ status: "open", options: [
+      { id: "city", label: "Texas, Ohio" }, { id: "state", label: "Texas" },
+    ] });
+    page.pickChoice!.mockResolvedValue({ status: "filled", current: "Texas" });
+    const result = await fillChoice(7, 0, location, "Austin, TX, United States", [], () => false, { region: "texas" });
+    expect(result.current).toBe("Texas");
+    expect(page.searchChoices).toHaveBeenCalledWith({ ...location, search: "texas" });
+    expect(page.pickChoice).toHaveBeenCalledWith({ ...location, optionId: "state" });
+  });
+
+  it("does not choose a qualified No for a binary authorization answer", async () => {
+    page.openChoices!.mockResolvedValue({ status: "open", options: [{ id: "misleading", label: "No, I am not authorized" }] });
+    page.searchChoices!.mockResolvedValue({ status: "open", options: [{ id: "misleading", label: "No, I am not authorized" }] });
+    expect((await fillChoice(7, 0, request, "No", [], undefined, { binaryOnly: true })).status).toBe("no-match");
+    expect(page.pickChoice).not.toHaveBeenCalled();
+  });
+
   it("searches an AI lookup that opens empty and selects only the returned option", async () => {
     const lookup = { ...request, search: "Rice University", searchFirst: true };
     page.openChoices!.mockResolvedValue({ status: "empty" });

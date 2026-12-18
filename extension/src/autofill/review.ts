@@ -1,7 +1,7 @@
 import { academic } from "./academic";
 import { employmentValue, historyDateValue, numberedEmployment, unusedEmploymentValue } from "./employment-blocks";
-import { CITY_COUNTRY, generalAnswer } from "./general-questions";
-import { skillAnswer, type SkillFact } from "./skills";
+import { CITY_COUNTRY, generalAnswer, namedHybridSchedule, namedRelocationAlternative } from "./general-questions";
+import { backendLanguages, skillAnswer, type SkillFact } from "./skills";
 import type { HistoryRecords } from "./resume-answers";
 import { bankForType, closestBankEntry, indexBankByType } from "../engine/bank";
 import { classifyField } from "../engine/classify";
@@ -24,6 +24,7 @@ import {
   employerMatch,
   fieldTypeFor,
   matchBank,
+  REMOTE_RESIDENCE,
   sameAsk,
 } from "./match";
 import { neverFillReason, staysOutOfSavedForm } from "./never-fill";
@@ -61,6 +62,7 @@ import {
   sponsorshipWordsIn,
   statusAnswer,
   statusOptionFor,
+  workStatementOption,
 } from "./authorization";
 import {
   locationOption,
@@ -71,6 +73,8 @@ import {
   pickOneReason,
   polarity,
   schoolOption,
+  usLocationRegion,
+  usStateCode,
 } from "./options";
 import { payUnitClash } from "./pay";
 import { similarity } from "../engine/universal-ai-autofill/signals";
@@ -327,6 +331,8 @@ function holdsAnswer(field: TabField, proposed: string): boolean {
     current &&
     (isLocationChoice(field)
       ? locationOption(proposed, [{ id: "shown", label: current }]).id !== null
+        || (REMOTE_RESIDENCE.test(canonical(field.label)) && Boolean(usLocationRegion(proposed))
+          && usStateCode(canonical(current)) === usStateCode(usLocationRegion(proposed)!))
       : dropdownHolds(current, proposed))
   )
     return true;
@@ -520,6 +526,7 @@ type EmploymentControl = `${"start" | "end"}-${"year" | "month" | "full"}` | "cu
 const WORK_DATE = /^(?:(?:employment|job|attendance) )?(start|end)(?: date)?(?: (month|year))?(?: mm yyyy| yyyy mm| mm dd yyyy| dd mm yyyy)?$/;
 const CURRENT_ROLE = /^(?:current role|current job|i (?:currently work|still work|work) (?:here|there)|currently employed here)(?: \d+)?$/;
 const WORK_RECORD_NOTE = "Check this employment record and its dates.";
+const EMPLOYER_PHONE = /^(?:(?:current|previous|former) )?(?:employer|company) (?:phone|telephone)(?: number)?$/;
 
 type HistoryControl = { kind: "work" | "education"; part: EmploymentControl };
 function datedHistoryControls(fields: readonly TabField[]): Map<TabField, HistoryControl> {
@@ -557,8 +564,11 @@ const FROM_RECORD: Partial<
   >
 > = {
   "education-field": ["education", (record) => recordText(record.field)],
+  "education-location": ["education", () => ""],
   "employment-kind": ["work", (record) => recordText(record.employment_type)],
   "job-location": ["work", (record) => recordText(record.location)],
+  "employer-phone": ["work", (record) => recordText(record.employer_phone)],
+  "job-departure": ["work", (record) => record.current === false ? recordText(record.reason_for_leaving) : ""],
   "education-school": ["education", (record) => recordText(record.school)],
   "education-degree": ["education", (record) => recordText(record.degree)],
   "education-block-grade": ["education", (record) => recordText(record.grade)],
@@ -596,10 +606,16 @@ const OTHER_ENTRY =
  * one the review would fill from another record than the one its block picked is left to the BDE. */
 function historyType(field: TabField) {
   const label = canonical(questionOf(field.label));
+  if (/\b(?:work history|employment|work experience)\b/.test(canonical(field.clues.sectionHeading))) {
+    if (EMPLOYER_PHONE.test(label)) return "employer-phone";
+    if (label === "reason for leaving") return "job-departure";
+  }
   if (/^(?:(?:overall|cumulative) )?(?:gpa|cgpa|grade point average)$/.test(label)) return "education-block-grade";
   if (/^(job|employment|position) type$/.test(label) && /\b(work history|employment history|experience)\b/.test(canonical(field.clues.sectionHeading))) return "employment-kind";
   if (/^(major|field of study|specialization|discipline)$/.test(label))
     return "education-field";
+  if (/^(?:(?:school|university|college|institution) location|location of (?:the )?(?:school|university|college|institution))\b/.test(label))
+    return "education-location";
   if (
     /^(job location|employer location)$/.test(label) ||
     (/^(city|location)$/.test(label) &&
@@ -731,26 +747,36 @@ export function withHistory(
     }
     const blockGrade = type === "education-block-grade";
     if (one.control) {
-      if (row.field.current.trim() || row.status === "blocked" || row.field.requiresOnPage) return row;
+      if (row.status === "blocked" || row.field.requiresOnPage) return row;
       const record = recordsOf(one.control.kind)[index];
       if (!record) return row;
       const base = { key: row.key, field: row.field };
+      // Populated history fields are kept unless the saved record confirms the value is already correct.
+      const check = (value: string) => {
+        const compared = rowFor(base, value);
+        return !row.field.current.trim() || compared.status === "same" ? compared : row;
+      };
       if (one.control.part === "current") {
         if (record.current !== true) return row;
+        if (row.field.kind === "checkbox" && row.field.current === CHECKED)
+          return { ...base, status: "same", proposed: CHECKED };
         if (row.field.kind === "checkbox" && row.field.options.length === 1) {
+          if (row.field.current.trim()) return row;
           const option = row.field.options[0]!;
           return { ...base, status: "ready", proposed: option.label,
             write: { type: "check", checked: true, optionIds: [option.id] } };
         }
-        return rowFor(base, "Yes");
+        return check("Yes");
       }
       const [edge, part] = one.control.part.split("-");
       if (edge === "end" && record.current === true) return row;
       const value = historyDateValue(row.field,
         recordText(record[edge === "end" && one.control.kind === "education" ? "graduation_date" : edge!]), part);
-      return value ? rowFor(base, value) : row;
+      return value ? check(value) : row;
     }
-    const recordOnly = type === "employment-kind" || type === "education-field" || type === "job-location" || blockGrade;
+    const recordOnly = type === "employment-kind" || type === "education-field" || type === "education-location"
+      || type === "job-location" || type === "employer-phone" || type === "job-departure" || blockGrade;
+    if ((type === "employer-phone" || type === "job-departure") && row.field.current.trim()) return row;
     if (blockGrade && row.field.current.trim()) return row;
     if (
       !takesRecord(row) &&
@@ -772,6 +798,17 @@ export function withHistory(
         : row;
     }
     const record = recordsOf(from[0])[index];
+    if (type === "education-location") {
+      if (!record || row.field.current.trim()) return row;
+      const label = canonical(row.field.label);
+      const requested = [
+        ["city", /\bcity\b/], ["state", /\b(?:state|province)\b/], ["country", /\bcountry\b/],
+      ] as const;
+      const parts = requested.filter(([, pattern]) => pattern.test(label));
+      const values = (parts.length ? parts : requested).map(([part]) => recordText(record[part]));
+      if (!values.every(Boolean)) return { ...row, reason: "The education record lacks part of the requested location." };
+      return rowFor(base, values.join(", "));
+    }
     if (blockGrade) {
       const grade = record && academic(row.field, { education: [record], work: [] });
       return grade ? rowFor(base, grade)
@@ -818,6 +855,7 @@ function answersField(
 }
 
 type Review = {
+  fields?: TabField[];
   history?: HistoryRecords;
   skills: SkillFact[];
   bank: BankEntry[];
@@ -1022,6 +1060,17 @@ function reviewField(
     if (/^if (?:you )?(?:selected |chose |answered )?(?:other|others)\b/.test(label))
       return {...scanned, status:"manual", isUnsaved:true, reason:"Only complete if Other was selected."};
     const language = fact("strongest-language");
+    const backend = backendLanguages(scanned.field.label, review.history, review.skills);
+    if (backend !== undefined && ["text", "textarea"].includes(scanned.field.kind)) {
+      const matching = review.bank.filter(entry => !entry.key && canonical(entry.question) === label);
+      if (matching.length === 1) return rowFor(scanned, matching[0]!.answer, matching[0]);
+      const plural = /\blanguages\b/.test(label);
+      const preferred = backend.find(item => item.toLowerCase() === language?.toLowerCase());
+      const answer = plural ? backend.join(", ") : backend.length === 1 ? backend[0] : preferred;
+      return answer && matching.length === 0
+        ? rowFor(scanned, /\bif yes\b/.test(label) ? `Yes — ${answer}` : answer)
+        : { ...scanned, status: "manual", isUnsaved: true, reason: "Confirm which languages the candidate used for backend work." };
+    }
     if (language && /\b(strongest|most proficient|most comfortable|best)\b/.test(label) && /\b(programming|coding) language\b/.test(label)
         && !/^(do|are|have|can)\b/.test(label)) return rowFor(scanned,language);
     const score = /^(?:what (?:is|was) your )?(sat|act|gre|gmat|toefl|ielts) (?:total )?score$/.exec(label);
@@ -1036,7 +1085,23 @@ function reviewField(
       if (/^how many days\b/.test(label) && /\b(can|willing|able|available)\b/.test(label)) return rowFor(scanned,days);
     }
     const remote = fact("remote-location");
+    if (remote && REMOTE_RESIDENCE.test(label)) {
+      const home = derivedAnswer("city-state", scanned.field, saved)?.answer;
+      if (home && locationOption(home, [{ id: "remote", label: remote }]).id) return rowFor(scanned, home);
+      return { ...scanned, status: "manual", isUnsaved: true, reason: "Check that the saved residence and remote work location agree." };
+    }
     if (remote && /^where (will|would|do|are) you\b.*\b(remotely|remote work)\b/.test(label)) return rowFor(scanned,remote);
+    if (isWorkLocationList(scanned.field) && !scanned.field.current) {
+      const preferred = review.bank.find(entry => entry.key === "preferred-locations");
+      if (preferred) {
+        const destinations = preferred.items ?? preferred.answer.split(";");
+        const items = scanned.field.options.filter(option => destinations.some(place =>
+          canonical(place) === canonical(option.label) || locationOption(place, scanned.field.options).id === option.id))
+          .map(option => option.label);
+        const answer = items.join(", ");
+        if (items.length) return rowFor(scanned, answer, { ...preferred, answer, items });
+      }
+    }
     const pay = compensation(scanned,review);
     if (pay) return pay;
     const study = academic(scanned.field, review.history);
@@ -1223,6 +1288,13 @@ function compensation(base: Base, review: Review): ReviewRow | null {
   const expected = /\b(expected|expectations?|desired|target|expecting)\b/.test(q);
   if (current === expected) return manual();
   const amount = (n: number) => String(lakh ? n / 100000 : n);
+  if (expected && /\brange\b/.test(q) && !/\b(?:bonus|equity|stocks?|variable|fixed|negotiable)\b/.test(q)) {
+    if (["text", "textarea"].includes(base.field.kind) && typeof pay.minimum === "number"
+      && typeof pay.maximum === "number" && pay.minimum <= pay.maximum && typeof pay.currency === "string") {
+      return rowFor(base, `${pay.currency} ${amount(pay.minimum)}–${amount(pay.maximum)}${lakh ? " LPA" : ""}`);
+    }
+    return manual();
+  }
   if (current && /\b(breakdown|break up|breakup|split|fixed and variable)\b/.test(q)) {
     if (typeof pay.fixed !== "number" || typeof pay.variable !== "number" || !["text","textarea"].includes(base.field.kind)) return manual();
     if (/\b(bonus|equity|stocks?|shares?|rsus?)\b/.test(q)) return manual();
@@ -1232,6 +1304,11 @@ function compensation(base: Base, review: Review): ReviewRow | null {
   const key = current ? "current" : /\bminimum\b/.test(q) ? "minimum" : /\bmaximum\b/.test(q) ? "maximum" : "expected";
   const value = pay[key];
   return typeof value === "number" ? rowFor(base,amount(value)) : manual();
+}
+
+function isWorkLocationList(field: TabField): boolean {
+  return field.kind === "checkbox" && field.options.length > 1
+    && /^(?:which|what) location(?:s| s)? are you (?:open to|willing to consider) working (?:from|in)$/.test(canonical(field.label));
 }
 
 /** Never use nationality as evidence of a work permit. */
@@ -1252,10 +1329,33 @@ function countryRights(base: Base, review: Review): ReviewRow | null {
   }
   const manual = (): ReviewRow => ({...base, status:"manual", isUnsaved:true, reason:"Check work rights for this country."});
   // A selection on the form can differ from the job location, or still be blank.
-  if (/\b(?:locations?|countries|country) (?:you (?:have )?)?(?:selected|chose|picked)\b|\bselected (?:locations?|countries|country)\b/.test(words)) return manual();
+  if (/\b(?:locations?|countries|country) (?:you (?:have )?)?(?:selected|chose|picked)\b|\bselected (?:locations?|countries|country)\b/.test(words)) {
+    const position = review.fields?.indexOf(field) ?? -1;
+    const preceding = review.fields?.[position - 1];
+    if (!/^do you (?:currently )?have (?:the )?(?:legal )?right to work in any of the locations you selected$/.test(words)
+      || !preceding || preceding.frameId !== field.frameId || !preceding.formId || preceding.formId !== field.formId
+      || preceding.clues.sectionHeading !== field.clues.sectionHeading || !isWorkLocationList(preceding)) return manual();
+    const labels = preceding.current.trim().split(", ");
+    const selected = labels.map(label => preceding.options.find(option => canonical(option.label) === canonical(label)));
+    if (selected.some(option => !option)) return manual();
+    const flags = selected.map(option => {
+      const names = countries(option!.label);
+      const name = names.length === 1 ? names[0] : names.length === 0 ? placeCountry(option!.label) : null;
+      const record = records.find(item => name && canonical(name) === canonical(regionName(String(item.country))));
+      return record && !(typeof record.expiry === "string" && record.expiry < new Date().toISOString().slice(0, 10))
+        ? record.authorized : undefined;
+    });
+    const answer = flags.includes(true) ? "Yes" : flags.every(flag => flag === false) ? "No" : null;
+    if (!answer) return manual();
+    const row = rowFor({ ...base, isUnsaved: true }, answer);
+    return row.write?.type === "choice" ? { ...row, write: { ...row.write, binaryOnly: true } } : row;
+  }
   const location = review.job?.location ?? "";
   let named = countries(field.label);
   if (!named.length) named = countries(field.clues.sectionHeading);
+  if (!named.length && words === "citizenship status") {
+    named = [...new Set(field.options.flatMap(option => countries(option.label)))];
+  }
   if (!named.length) {
     named = countries(location);
     const places = location.split(/[;|/]| or /i).map(placeCountry).filter(Boolean);
@@ -1264,19 +1364,58 @@ function countryRights(base: Base, review: Review): ReviewRow | null {
   if (named.length > 1) return manual();
   const where = canonical(named[0] ?? placeCountry(location) ?? "");
   const record = records.find(r => canonical(regionName(String(r.country))) === where);
+  if (/^(?:(?:current |legal )?work authori[sz]ation|working rights)(?: status)?$/.test(words) && CHOICE_KINDS.has(field.kind)) {
+    if (!field.options.length && record) return manual();
+    const statement = workStatementOption(field.options, record ?? {});
+    if (statement !== undefined) {
+      if (!statement || !record || countries(statement.label).some(country => country !== where)
+        || (typeof record.expiry === "string" && record.expiry < new Date().toISOString().slice(0, 10))) return manual();
+      const row = rowFor({ ...base, isUnsaved: true }, statement.label);
+      return row.write?.type === "choice" ? { ...row, write: { ...row.write, binaryOnly: true } } : row;
+    }
+  }
   if (!record) {
     if (isOutsideUs(review.job) && !records.length && !namesTheUs(field.label))
       return {...manual(), reason:"This job isn't in the US, and the saved answer is about US work."};
     if (where === "us" || (!where && !isOutsideUs(review.job))) return null;
     return manual();
   }
-  if (/\b(spouse|dependents?|partner|except|without|not|ever|previously|permanent resident|security clearance)\b/.test(words)) return manual();
+  // This asks about two facts. A plain authorization Yes does not establish work rights without sponsorship.
+  const withoutSponsorship = /^are you\b.*\b(?:authori[sz]ed|eligible|permitted) to work\b.*\bwithout (?:any )?(?:employer |visa )?sponsorship\b/.test(words)
+    && !/\b(?:except|unless|not|spouse|dependents?|partner)\b/.test(words);
+  if (withoutSponsorship) {
+    if (typeof record.expiry === "string" && record.expiry < new Date().toISOString().slice(0,10)) return manual();
+    if (record.now === false && record.transfer === true) return manual();
+    const future = /\b(?:future|later|eventually)\b/.test(words);
+    const requires = record.now === true || record.transfer === true || (future && record.future === true);
+    const sponsorshipKnown = record.now === false && (!future || record.future === false);
+    const value = record.authorized === false || (record.authorized === true && requires) ? "No"
+      : record.authorized === true && sponsorshipKnown ? "Yes" : null;
+    if (!value) return manual();
+    if (field.options.length && !field.options.some(option => canonical(option.label) === value.toLowerCase())) return manual();
+    const row = rowFor({ ...base, isUnsaved: true }, value);
+    return row.write?.type === "choice" ? { ...row, write: { ...row.write, binaryOnly: true } } : row;
+  }
+  if (/\b(spouse|dependents?|partner|except|without|not|previously|permanent resident|security clearance)\b/.test(words)) return manual();
   const sponsor = /\bsponsor(?:ship|ed)?\b/.test(words) ||
     (/\b(require|need)\b/.test(words) && /\b(work permit|visa|right to work)\b.*\b(support|assistance)\b/.test(words));
   const citizen = /\bcitizen(ship)?\b/.test(words);
   const auth = /\b(authori[sz]ed|eligible|permitted|entitled|right to work(?! (?:support|assistance)\b)|working rights)\b/.test(words);
+  if (/\bever\b/.test(words) && (!sponsor || !/^will you\b/.test(words) || !/\bfuture\b/.test(words))) return manual();
   if (+sponsor + +citizen + +auth > 1) return manual();
   let value: unknown;
+  if (words === "citizenship status") {
+    const category = typeof record.citizen !== "boolean" ? "" : record.citizen ? "citizen" : "non citizen";
+    const exact = field.options.filter(option => category && canonical(option.label) === category);
+    const visa = where === "us" && record.citizen === false && isH1bHolder(review.bank)
+      && !(typeof record.expiry === "string" && record.expiry < new Date().toISOString().slice(0, 10));
+    const other = visa && field.options.some(option => /\bus citizen or national\b/.test(canonical(option.label)))
+      ? field.options.filter(option => OTHER_EXPLAIN.test(canonical(option.label))) : [];
+    const selected = exact.length === 1 ? exact[0] : other.length === 1 ? other[0] : undefined;
+    if (!selected) return manual();
+    const row = rowFor({ ...base, isUnsaved: true }, selected.label);
+    return row.write?.type === "choice" ? { ...row, write: { ...row.write, binaryOnly: true } } : row;
+  }
   if (citizen && !/\b(or|and|which|what)\b/.test(words)) value = record.citizen;
   else if (/\b(expiry|expire|expiration)\b/.test(words)) value = record.expiry;
   else if (typeof record.expiry === "string" && record.expiry < new Date().toISOString().slice(0,10)) return manual();
@@ -1288,11 +1427,34 @@ function countryRights(base: Base, review: Review): ReviewRow | null {
       : record.now === true || record.future === true ? true
       : record.now === false && record.future === false ? false : undefined;
   } else if (/\b(unrestricted|unlimited)\b/.test(words)) value = record.unrestricted;
-  else if (auth) value = record.authorized;
-  else if (/\b(status|basis|type|category)\b/.test(words)) value = record.basis;
+  else if (auth) {
+    if (/\band (?:the )?location requirements?\b/.test(words)) return manual();
+    // Some forms encode an extra work-rights claim inside each Yes option.
+    if (record.authorized === true && field.options.some(option => /\bsponsor\w*\b/.test(canonical(option.label)))) {
+      const choices = field.options.filter(option => {
+        const label = canonical(option.label);
+        if (!/^yes\b/.test(label) || countries(label).some(country => country !== where)) return false;
+        if (sponsorshipWordsIn(label) === false) return record.now === false && record.future === false && record.transfer !== true;
+        if (/\b(?:current|currently)\b.*\b(?:employer sponsored|employer specific)\b/.test(label))
+          return record.now === true && record.transfer === true && /^(?:h 1b|h1b|employer specific (?:work )?permit)$/.test(canonical(String(record.basis ?? "")));
+        return /\bfuture\b/.test(label) && sponsorshipWordsIn(label) === true
+          && record.now === false && record.future === true && record.transfer !== true;
+      });
+      return choices.length === 1 ? rowFor({ ...base, isUnsaved: true }, choices[0]!.label) : manual();
+    }
+    value = record.authorized;
+  } else if (/\b(work authorization|working rights|status|basis|type|category)\b/.test(words)) {
+    value = record.basis;
+    if (field.options.length && !field.options.some(option => canonical(option.label) === canonical(String(value ?? "")))) return manual();
+  }
   if (typeof value === "boolean" && /^(what|which|please describe)\b/.test(words)) return manual();
   if (typeof value !== "boolean" && typeof value !== "string") return manual();
-  return rowFor({...base,isUnsaved:true}, typeof value === "boolean" ? value ? "Yes" : "No" : value);
+  const row = rowFor({...base,isUnsaved:true}, typeof value === "boolean" ? value ? "Yes" : "No" : value);
+  if (auth && typeof value === "boolean" && row.write?.type === "choice") {
+    if (!field.options.length && field.choiceMode !== "search") return manual();
+    return { ...row, write: { ...row.write, binaryOnly: true } };
+  }
+  return row;
 }
 
 /** What a field asks, as the engine names it: the type its answer is matched by. */
@@ -1570,7 +1732,11 @@ function reviewCore(
     return exact
       ? rowFor(base, exact.answer, exact)
       : general === null
-        ? unanswered()
+        ? namedRelocationAlternative.exec(wording)?.[2]
+          ? { ...manual("Confirm willingness to relocate to this location."), isUnsaved: true }
+          : namedHybridSchedule.test(canonical(field.label))
+            ? { ...manual("Confirm that the candidate can meet this office schedule."), isUnsaved: true }
+            : unanswered()
         : rowFor(base, general);
   }
   const hours = bank.filter((entry) => entry.key === "hours-per-week");
@@ -1788,6 +1954,7 @@ export function buildReview(
   history?: HistoryRecords,
 ): ReviewRow[] {
   const review: Review = {
+    fields,
     history,
     skills,
     bank,
@@ -1852,6 +2019,8 @@ export function buildReview(
       }
       if (dateControl) return { key, field, status: field.current.trim() ? "kept" : "manual",
         isUnsaved: true, reason: dateControl.kind === "work" ? WORK_RECORD_NOTE : "Check this education record and its dates." };
+      if (EMPLOYER_PHONE.test(canonical(questionOf(field.label))) || historyType(field) === "job-departure")
+        return { key, field, status: field.current.trim() ? "kept" : "manual", isUnsaved: true, reason: NO_ANSWER };
       const row = reviewField(
         { key, field },
         Boolean(label) && (counts.get(questionKey(field)) ?? 0) > 1,
@@ -1863,19 +2032,31 @@ export function buildReview(
         ? { key, field, status: "manual" as const, reason: `The form asks for this in ${unit}; the saved amount is in ${savedCurrency}.` }
         : fallbackRow;
     }),
-  )), bank);
+  )), bank, history);
 }
 
 /** After a list where BenchQ picked "Other" for a school it doesn't name, the "please specify" box gets the school
  * (2026-12-13). Only the next field, only when it's an empty text box asking to specify. */
-function withSpecify(rows: ReviewRow[], bank: readonly BankEntry[]): ReviewRow[] {
+const OTHER_EXPLAIN = /^(?:[a-z0-9]+ )?other (?:please )?(?:explain|specify)$/;
+
+function withSpecify(rows: ReviewRow[], bank: readonly BankEntry[], history?: HistoryRecords): ReviewRow[] {
   const school = bank.find((entry) => entry.key === "education-school")?.answer?.trim();
-  if (!school) return rows;
+  const us = history?.rights?.find(record => record.country === "US");
+  const visa = us?.citizen === false && !(typeof us.expiry === "string" && us.expiry < new Date().toISOString().slice(0, 10))
+    && isH1bHolder(bank) ? bank.find(entry => entry.key === "work-auth-status") : undefined;
+  if (!school && !visa) return rows;
   return rows.map((row, index) => {
     const before = rows[index - 1];
+    const field = row.field;
+    if (visa && before && row.status === "manual" && !field.current.trim() && !field.requiresOnPage
+      && (field.kind === "text" || field.kind === "textarea") && /^if (?:you selected )?other (?:please )?(?:explain|specify)$/.test(canonical(field.label))
+      && canonical(before.field.label) === "citizenship status" && OTHER_EXPLAIN.test(canonical(before.field.current))
+      && before.field.frameId === field.frameId && field.formId && before.field.formId === field.formId) {
+      return rowFor({ key: row.key, field, isUnsaved: true }, visa.answer, visa);
+    }
     const picked = before?.status === "ready" ? canonical(before.proposed ?? "") : "";
     const asksSpecify = /\b(?:if other|other please specify|please specify|not listed|if not listed|specify other|other university|other school|other institution)\b/.test(canonical(row.field.label));
-    return before && typeOf(before.field) === "education-school" && /\bother\b/.test(picked) && row.status === "manual"
+    return school && before && typeOf(before.field) === "education-school" && /\bother\b/.test(picked) && row.status === "manual"
       && !row.field.current.trim() && (row.field.kind === "text" || row.field.kind === "textarea") && asksSpecify
       ? rowFor({ key: row.key, field: row.field }, school) : row;
   });
@@ -1905,7 +2086,7 @@ function withFallbacks(row: ReviewRow, bank: readonly BankEntry[]): ReviewRow {
   }
   // A work-status list that doesn't name the candidate's visa ("US citizen | LPR Status | Other", "(f) Other (please
   // explain)") takes its Other; one that loads its options on opening is tried with Other after the visa (2026-12-14).
-  if (type && STATUS_TYPES.has(type) && !row.field.current.trim()) {
+  if (type && STATUS_TYPES.has(type) && canonical(row.field.label) !== "citizenship status" && !row.field.current.trim()) {
     const status = canonical(bank.find((entry) => entry.key === "work-auth-status")?.answer ?? "");
     const onVisa = Boolean(status) && !/\b(?:us citizen|usc|citizen|green card|gc|permanent resident|lpr)\b/.test(status);
     const others = row.field.options.filter(({ label }) => /^(?:[a-z0-9] )?others?\b/.test(canonical(label)));
@@ -1979,6 +2160,10 @@ function notApplicable(rows: ReviewRow[]): ReviewRow[] {
     let parent = index - 1;
     while (parent >= 0 && isFollowUp(rows[parent]!)) parent -= 1;
     const before = rows[parent];
+    if (!before || before.field.frameId !== field.frameId || before.field.formId !== field.formId) return row;
+    const section = canonical(field.clues.sectionHeading);
+    const parentSection = canonical(before.field.clues.sectionHeading);
+    if (section && parentSection && section !== parentSection) return row;
     const answer = before ? (before.status === "ready" ? before.proposed ?? "" : before.field.current) : "";
     return answer && polarity(answer) === "no" ? rowFor({ key: row.key, field }, "N/A") : row;
   });

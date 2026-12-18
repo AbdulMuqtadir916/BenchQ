@@ -90,7 +90,8 @@ export function employmentValue(field: TabField, part: WorkField, record: Record
     return;
   }
   if (part === "bullets") return Array.isArray(record.bullets) ? record.bullets.map(text).filter(Boolean).join("\n") || undefined : undefined;
-  if (part === "departure" || part === "phone") return;
+  if (part === "phone") return text(record.employer_phone) || undefined;
+  if (part === "departure") return record.current === false ? text(record.reason_for_leaving) || undefined : undefined;
   if (part === "company" || part === "title" || part === "location") return text(record[part]) || undefined;
   const [edge, unit] = part.split("-");
   if (edge === "end" && record.current === true) {

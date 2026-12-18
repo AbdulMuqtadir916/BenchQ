@@ -6,6 +6,9 @@ import type { SkillFact } from "./skills";
 import { countryIn, isoDate } from "./derive";
 import { US_STATES } from "./options";
 
+export const namedRelocationAlternative = /^are you (?:currently )?based in (?:the )?([a-z][a-z .'-]{1,40}?) or (?:ready|willing|open|able) to (?:re ?locate|move)(?: (there|to (?:the )?\1))?$/;
+export const namedHybridSchedule = /\brequires? (?:you )?to be in (?:the )?office ([1-7]) days? (?:a|per) week location ([a-z][a-z .'-]{1,40}) are you willing to (?:visit|attend)(?: the)? office on (?:a )?hybrid basis$/;
+
 /** "work from our Berlin office", "working out of the NYC HQ": the place before "office" (2026-12-14). */
 const OFFICE_AT = /\b(?:work(?:ing)?|be)(?: (?:hybrid|on ?site|in person|in office|full time|part time))? (?:from|in|at|out of) (?:our |the )?(?!(?:our|the|your|an?|one)\b)([a-z][a-z .'-]{1,30}?) (?:office|hq|headquarters|hub)\b/;
 
@@ -193,8 +196,10 @@ export function generalAnswer(
   }
   // "What is your primary mailing address?" in a text box: the whole saved address (2026-12-14). "Home address" stays the
   // street, as before: forms that ask it ask the city and state apart.
-  if ((field.kind === "text" || field.kind === "textarea") && /^(?:what is |please (?:provide|enter|share) )?(?:your )?(?:primary |permanent |current )?(?:mailing|postal) address$/.test(question)) {
+  if ((field.kind === "text" || field.kind === "textarea") && /^(?:what is |(?:please )?(?:provide|enter|share|fill out) )?(?:your )?(?:primary |permanent |current )?(?:mailing|postal|residence) address$/.test(question)) {
     const street = (saved("address-line1") ?? "").trim();
+    if (/\bresidence address$/.test(question) && street.split(",").length < 3
+      && !["address-city", "address-country"].every(key => saved(key)?.trim())) return;
     const place = [saved("address-city"), [saved("address-region"), saved("address-postal")].filter(Boolean).join(" "), saved("address-country")]
       .map((part) => String(part ?? "").trim()).filter(Boolean);
     if (street && street.split(",").length >= 3) return street;
@@ -208,6 +213,18 @@ export function generalAnswer(
   const preferredEntry = bank.find((entry) => entry.key === "preferred-locations");
   const preferred = preferredEntry?.items ?? (preferredEntry?.answer ?? "").split(";").map((place) => place.trim()).filter(Boolean);
   const wontMove = /^(?:no|false)$/.test(canonical(saved("relocation-willing") ?? ""));
+  const hybrid = namedHybridSchedule.exec(label);
+  if (hybrid) {
+    const [, days, place] = hybrid;
+    const settings = bank.find(entry => entry.key === "work-settings")?.items ?? [];
+    const capacity = saved("office-days");
+    if (capacity && Number(capacity) < Number(days)) return "No";
+    const here = placeAnswer(place!, saved);
+    if (here === "No" && wontMove && !inPreferred(place!, preferred)) return "No";
+    if (capacity && Number(capacity) >= Number(days) && settings.some(setting => canonical(setting) === "hybrid")
+      && (here === "Yes" || inPreferred(place!, preferred))) return "Yes";
+    return null;
+  }
   // A question that also asks where the candidate is now ("Are you located in the tri-state area and able to commute…")
   // never takes a preferred place for a Yes (2026-12-14).
   const asksWhereNow = /\b(?:located|based|live|living|reside|residing)\b/.test(question);
@@ -261,7 +278,7 @@ export function generalAnswer(
     if (year > 1950 && year < new Date().getFullYear()) return "No";
   }
   // Where the candidate is, wants to go, and when they can start, from saved facts (2026-12-13).
-  const either = /^are you (?:currently )?based in (?:the )?([a-z][a-z .'-]{1,40}?) or (?:ready|willing|open|able) to (?:re ?locate|move)(?: there)?$/.exec(label);
+  const either = namedRelocationAlternative.exec(label);
   const based = either ? null : /^(?:are you )?(?:currently )?(?:based|located|living|residing|resident|an? (?:current )?resident) (?:in|out of|at|of) (?:the )?((?:(?! or )[a-z .'-]){1,40}?)$/.exec(label);
   if (based?.[1]) return placeAnswer(based[1], (key) => saved(key)) ?? undefined;
   // "If not currently in the Bay Area, are you willing to relocate near our Foster City, CA Office?" reads from its
@@ -278,6 +295,7 @@ export function generalAnswer(
     if (inPreferred(place, preferred)) return "Yes";
     const willing = canonical(saved("relocation-willing") ?? "");
     if (/^(?:no|false)$/.test(willing)) return "No";
+    if (either?.[2]) return null;
     return either && /^(?:yes|true)$/.test(willing) ? "Yes" : undefined;
   }
   const join = /^(?:if (?:you are )?(?:successful|selected|hired) )?(?:would|will|are|can) you (?:be )?(?:available|able) to (?:join|start)(?: (?:in|by|from))? (january|february|march|april|may|june|july|august|september|october|november|december)(?: (\d{4}))?$/.exec(label);

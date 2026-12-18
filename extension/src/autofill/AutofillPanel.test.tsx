@@ -7,7 +7,7 @@ import { installDialog } from "../test/dialog";
 import { fakeChrome, type FakeChrome } from "../test/fake-chrome";
 import { answerPanelWindow } from "../panel-window";
 import AutofillPanel from "./AutofillPanel";
-import { finishedPages, pendingPicks } from "./pending-fill";
+import { pendingPicks } from "./pending-fill";
 import { forgetOwnFiles } from "./own-files";
 import type { AppliedForm, Connection, ReviewRow, TabField } from "./types";
 import { useAutofill } from "./use-autofill";
@@ -324,11 +324,24 @@ afterEach(() => {
   // The BDE's own file outlives the panel while the side panel is open: each test starts without one.
   forgetOwnFiles();
   pendingPicks.clear();
-  finishedPages.clear();
   vi.clearAllMocks();
 });
 
 describe("Autofill", () => {
+  it("uses the employer on a verified live posting when the connection holds the board label", () => {
+    const url = "https://job-boards.greenhouse.io/opportunities-lyft/jobs/8896680002";
+    const linked = { ...connection, job: { title: "Software Engineer", company: "Opportunities", url } };
+    const live = { ...linked.job, company: "Lyft", location: null, isJobPage: true, description: "" };
+    vi.mocked(usePageJob).mockReturnValue(live);
+    show({});
+    act(() => { root!.render(cloneElement(element, { connection: linked })); });
+    expect(host.querySelector("[data-slot='job-card-company']")?.textContent).toBe("Lyft");
+    expect(useAutofill).toHaveBeenLastCalledWith(expect.objectContaining({
+      connection: expect.objectContaining({ job: { ...linked.job, company: "Lyft" } }),
+    }));
+    vi.mocked(usePageJob).mockReturnValue(null);
+  });
+
   it("sits under the job as Simplify's big button, with the other actions fixed at the foot and the fields between, and gives no count", () => {
     show({ fillCount: 3, rows: [row("Email", true)] });
     expect(inBody()).toEqual([]);
@@ -367,9 +380,9 @@ describe("Autofill", () => {
     expect(host.querySelector("[data-slot='autofill-run']")).not.toBeNull();
   });
 
-  it("shows Autofill while a page it never finished is read", () => {
+  it("waits for the initial review before showing Autofill", () => {
     show({ rows: null, scanning: true, reviewedFor: null });
-    expect(host.querySelector("[data-slot='autofill-run']")).not.toBeNull();
+    expect(host.querySelector("[data-slot='autofill-run']")).toBeNull();
   });
 
   it("allows an explicit run when only AI routing remains", () => {

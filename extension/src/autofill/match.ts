@@ -9,6 +9,8 @@ type BankMatch =
   | { status: "tie"; entries: BankEntry[] }
   | { status: "none" };
 
+export const REMOTE_RESIDENCE = /^(?:as this role (?:is|will be) remote )?(?:please )?(?:select|choose|enter) where you (?:currently )?(?:live|reside) and (?:will|plan to) work (?:from remotely|remotely from)$/;
+
 const CATEGORY_HINTS: [string, RegExp][] = [
   ["WORK_AUTH", /\b(authorized|sponsorship|visa|citizen|permit|green card)\b/],
   ["COMPENSATION", /\b(salary|compensation|pay|rate|ctc)\b/],
@@ -164,6 +166,7 @@ const TOPICS: [RegExp, EngineFieldType][] = [
   // lives (2026-12-14).
   [/\bdesired (?:annual |yearly |base |gross |total |target )+(?:salary|compensation|pay)\b/, "salary-expectation"],
   [/^(?:which|what) country (?:do |will |would )?you (?:intend|plan|expect) to work from$/, "address-country"],
+  [REMOTE_RESIDENCE, "city-state"],
   // "…indicate your agreement by typing your full name below": a typed signature (signatures are filled, plan v4).
   [/\b(?:indicate|confirm|show) your (?:agreement|acceptance|consent) by typing your (?:full |legal )?name\b/, "full-name"],
   // "Which University are you graduating from?" (2026-12-14).

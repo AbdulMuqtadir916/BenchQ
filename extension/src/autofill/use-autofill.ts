@@ -9,10 +9,11 @@ import { TRACE_AUTOFILL, traceAutofill } from "./autofill-trace";
 import { educationWording, NEEDS_CREDENTIAL } from "./education-question";
 import { routedAnswer } from "./route-operation";
 import { accepts, documentOf, DOCX_MIME, fileKey, fitsUpload, formatFor, PDF_MIME, resumeUploadOf, uploadOf, withCoverLetterFile, withResumeFile, type DocumentKind } from "./documents";
-import { locationSearch } from "./options";
+import { locationSearch, usLocationRegion } from "./options";
+import { REMOTE_RESIDENCE } from "./match";
 import { appliedForm, cannotVerifyForm, fieldLabel, forgetForms, formOf, needsRequiredAnswer, rememberRows } from "./form-memory";
 import { forgetOwnFiles } from "./own-files";
-import { finishedPages, pendingPicks } from "./pending-fill";
+import { pendingPicks } from "./pending-fill";
 import { ownOptions, writeFor, writeForEach } from "./choices";
 import { ambiguousVeteranLabel, asksMilitaryService } from "./military";
 import { sendToBackground } from "./connection-store";
@@ -24,7 +25,7 @@ import { agreeingOption } from "./form-defaults";
 import { buildReview, isEducationRecordField, isLocationChoice, sponsorshipFor, suggestedRow, typeOf, withHistory } from "./review";
 import { builtAnswers, saveOffer, shownAnswers } from "./save-answer";
 import { missingAccess, requestAccess, type SiteAccess } from "./site-access";
-import { questionOf } from "./text";
+import { canonical, questionOf } from "./text";
 import {
   addEntryIn, chooseChoice, fileShownOnPage, fillChoice, fillField, flaggedFields, focusField, keepPageMemory, listChoices, probeChoices, readTab, recallPageMemory, rejectedFields, removeDetectedAttachment, removeFileOnPage, scanTab, takeBackField, undoCount, undoFills,
   type TabScan,
@@ -206,14 +207,14 @@ function memoryOf({ tabId, applicationId, userId, generation }: Connection): Tab
  * reload of the page starts afresh, and closing the tab drops it. It holds the form's answers, so none of it goes into
  * Chrome storage (docs/team/arbaz.md, `form_data`; PR #169's review). */
 type Stored<T> = T extends Map<infer K, infer V> ? [K, V][] : T extends Set<infer V> ? V[] : T;
-type StoredMemory = { [K in keyof Omit<TabMemory, "optionProbes" | "contextualAnswers">]: Stored<TabMemory[K]> } & { loadId: string };
+type StoredMemory = { [K in keyof Omit<TabMemory, "contextualAnswers">]: Stored<TabMemory[K]> } & { loadId: string };
 type MemoryOwner = Pick<Connection, "tabId" | "applicationId" | "userId" | "generation">;
 /** By the BDE and the application: another BDE signed in on this browser never takes it up. */
 const memoryKey = ({ applicationId, userId, generation }: MemoryOwner) => generation ? JSON.stringify([userId, applicationId, generation]) : `${userId}:${applicationId}`;
 
 function saveMemory(owner: MemoryOwner, memory: TabMemory, loadId: string | null | undefined) {
   if (!loadId) return;
-  const { optionProbes: _options, contextualAnswers: _answers, ...pageState } = memory;
+  const { contextualAnswers: _answers, ...pageState } = memory;
   const stored = { ...Object.fromEntries(Object.entries(pageState).map(([name, value]) =>
     [name, value instanceof Map || value instanceof Set ? [...value] : value])), loadId };
   void Promise.resolve().then(() => keepPageMemory(owner.tabId, memoryKey(owner), stored)).catch(() => undefined);
@@ -232,7 +233,8 @@ async function restoreMemory(owner: MemoryOwner, memory: TabMemory, loadId: stri
     filledFrom: new Map(stored.filledFrom), wrote: new Map(stored.wrote), attachedId: new Map(stored.attachedId),
     attached: new Map(stored.attached), uploads: new Map(stored.uploads ?? []), saved: new Map(stored.saved), resumeRun: Boolean(stored.resumeRun),
     routed: new Set(stored.routed ?? []), routeHints: new Map(stored.routeHints ?? []),
-  } satisfies Omit<TabMemory, "optionProbes" | "contextualAnswers">);
+    optionProbes: new Map(stored.optionProbes ?? []),
+  } satisfies Omit<TabMemory, "contextualAnswers">);
   return true;
 }
 
@@ -244,7 +246,6 @@ export function forgetOpenTabs() {
 export function forgetTabs() {
   tabMemory.clear();
   pendingPicks.clear();
-  finishedPages.clear();
   forgetForms();
   forgetOwnFiles();
 }
@@ -1055,6 +1056,8 @@ export function useAutofill({ connection, firmId, resumeId, draftCompany = null,
       const context = matching ?? writeContext;
       const isLocation = write.type === "choice" && isLocationChoice(field);
       const isSchool = write.type === "choice" && typeOf(field) === "education-school";
+      const region = write.type === "choice" && isLocation && REMOTE_RESIDENCE.test(canonical(field.label))
+        ? usLocationRegion(write.value) : null;
       const fill = write.type === "choice"
         ? fillChoice(tabId, field.frameId, { ...request, search: isLocation ? locationSearch(write.value) : isSchool ? write.value.trim() : write.value.split(",")[0]!.trim(),
             ...(isLocation ? { location: true } : {}), ...(write.items ? { items: write.items } : {}),
@@ -1063,7 +1066,8 @@ export function useAutofill({ connection, firmId, resumeId, draftCompany = null,
             ...(isSchool || /^discipline(?:\s*[*✱])?$/i.test(field.label.trim()) ? {
               searchHint: write.value.split(/[^\p{L}\p{N}]+/u).filter(word => word.length > 2 && !/^(?:university|college|the|and|institute|school|technology)$/i.test(word))
                 .sort((a, b) => b.length - a.length)[0],
-            } : {}) }, write.value, write.also, runShouldStop, { agree: write.agree, days: write.days, school: isSchool })
+            } : {}) }, write.value, write.also, runShouldStop, { agree: write.agree, days: write.days, school: isSchool, binaryOnly: write.binaryOnly,
+              ...(region ? { region } : {}) })
         : fillField(tabId, field.frameId, { ...request, write, runId: String(runCount.current),
             ...(context || /(?:^|\.)adp\.com$/i.test(hostOf(field.pageUrl)) ? { context: context ?? { applicationId, userId, generation } } : {}) });
       const result = scanId === undefined ? STALE : await fill.catch(() => STALE);
@@ -1392,58 +1396,49 @@ export function useAutofill({ connection, firmId, resumeId, draftCompany = null,
    * button makes the rest (at most MAX_ENTRIES), and they fill from the next records. A form with no such block, or no
    * Add button, is left as it is. */
   const addEntries = useCallback(async () => {
-    const blocksOf = (type: string) => (shownRows.current ?? []).filter((row) => typeOf(row.field) === type).length;
-    // Bound to the résumé picked when it starts: another one picked meanwhile stops it, so the old one's records stay off.
+    // Bind both history lists to the résumé and page that started the run.
     const picked = resume.current;
     const page = loadOf.current;
     const interrupted = () => shouldStop() || resume.current !== picked || loadOf.current !== page;
-    const educationWanted = Math.min((bank.current?.history ?? NO_HISTORY).education.length, MAX_ENTRIES);
-    if (educationWanted > 0) {
-      const educationRows = () => (shownRows.current ?? []).filter(({ field }) => !field.isGone && isEducationRecordField(field));
-      const educationFrames = new Set(educationRows().map(({ field }) => field.frameId));
-      // An empty section can start in the top frame. If several frames already have education fields, leave adding to the user.
-      if (educationFrames.size <= 1) {
-        const frame = educationFrames.values().next().value ?? TOP_FRAME;
-        const count = () => {
-          const counts = new Map<string, number>();
-          for (const { field } of educationRows()) {
-            if (field.frameId !== frame) continue;
-            const type = typeOf(field);
-            if (type === "education-school" || type === "education-degree") counts.set(type, (counts.get(type) ?? 0) + 1);
-          }
-          return Math.max(0, ...counts.values());
-        };
-        let blocks = count();
-        for (let clicks = 0; clicks < educationWanted && blocks < educationWanted && !interrupted(); clicks += 1) {
-          if (!await addEntryIn(tabId, "education", interrupted, writeContext, frame).catch(() => false)) break;
-          for (let look = 0; look < 3 && !interrupted() && count() <= blocks; look += 1) {
-            await new Promise((resolve) => setTimeout(resolve, ENTRY_MS));
-            if (!interrupted()) await scan(undefined, true);
-          }
-          const now = count();
-          if (interrupted() || now <= blocks) break;
-          blocks = now;
-          // Some forms require completing the just-added block before enabling Add again.
-          if (!await fillRows(educationRows().filter(isFillable), PASSES, interrupted)) break;
-        }
-      }
-    }
-    if (interrupted()) return;
-    let added = false;
-    for (const [kind, type] of [["work", "current-company"]] as const) {
+    for (const kind of ["education", "work"] as const) {
       const wanted = Math.min((bank.current?.history ?? NO_HISTORY)[kind].length, MAX_ENTRIES);
-      let blocks = blocksOf(type);
-      while (blocks > 0 && blocks < wanted && !shouldStop() && await addEntryIn(tabId, kind, shouldStop, writeContext).catch(() => false)) {
-        await new Promise((resolve) => setTimeout(resolve, ENTRY_MS));
-        if (resume.current !== picked) return;
-        await scan(undefined, true);
-        const now = blocksOf(type);
-        if (now <= blocks) break;      // The click made no block: the form wants this one finished first.
+      if (interrupted()) return;
+      if (wanted === 0) continue;
+      const current = () => shownRows.current ?? [];
+      // A screening question can classify as current-company too ("May we contact your current employer?").
+      const anchor = ({ field }: ReviewRow) => !field.isGone && (kind === "work"
+        ? (field.kind === "text" || field.kind === "combobox") && !field.label.includes("?") &&
+          typeOf(field) === "current-company"
+        : isEducationRecordField(field));
+      const frames = new Set(current().filter(anchor).map(({ field }) => field.frameId));
+      if (frames.size > 1 || (kind === "work" && frames.size === 0)) continue;
+      const frame = frames.values().next().value ?? TOP_FRAME;
+      const count = () => {
+        const counts = new Map<string, number>();
+        for (const row of current()) {
+          if (!anchor(row) || row.field.frameId !== frame) continue;
+          const type = typeOf(row.field);
+          if (type === "education-school" || type === "education-degree" || type === "current-company")
+            counts.set(type, (counts.get(type) ?? 0) + 1);
+        }
+        return Math.max(0, ...counts.values());
+      };
+      let blocks = count();
+      for (let clicks = 0; clicks < wanted && blocks < wanted && !interrupted(); clicks += 1) {
+        if (!await addEntryIn(tabId, kind, interrupted, writeContext, frame).catch(() => false)) break;
+        for (let look = 0; look < 3 && !interrupted() && count() <= blocks; look += 1) {
+          await new Promise((resolve) => setTimeout(resolve, ENTRY_MS));
+          if (!interrupted()) await scan(undefined, true);
+        }
+        const now = count();
+        if (interrupted() || now <= blocks) break;
         blocks = now;
-        added = true;
+        // Finish this block before using Add again. Some forms disable Add until the newest block is complete.
+        const ready = current().filter(isFillable).filter(row => row.field.frameId === frame && !row.field.current.trim()
+          && (kind === "work" ? row.field.kind !== "file" : isEducationRecordField(row.field)));
+        if (!await fillRows(ready, PASSES, interrupted)) break;
       }
     }
-    if (added && resume.current === picked) await fillRows((shownRows.current ?? []).filter(isFillable), PASSES);
   }, [fillRows, scan, shouldStop, tabId, writeContext]);
 
   const replaceExisting = useCallback(async (kind: DocumentKind, file: ResumeFile | null | undefined): Promise<FillableRow | null | undefined> => {
@@ -1768,7 +1763,7 @@ export function useAutofill({ connection, firmId, resumeId, draftCompany = null,
         }
         return unread;
       };
-      /** A veteran, military or degree question among `keys` that the options read let BenchQ answer, on the rows the
+      /** A guarded question among `keys` that the options read let BenchQ answer, on the rows the
        * panel shows now. */
       const fromOptions = (keys: ReadonlySet<string>, attempted: ReadonlySet<string>) => {
         const answers = bank.current;
@@ -1778,7 +1773,13 @@ export function useAutofill({ connection, firmId, resumeId, draftCompany = null,
           if (probe?.status !== "open" || row.needsOwnershipCheck || attempted.has(memoKeyOf(row))) return [];
           const withOptions = { ...row.field, options: probe.options };
           // A list whose one option acknowledges goes through the rules too (2026-12-14).
-          const derived = ambiguousVeteranLabel(row.field.label) || asksMilitaryService(row.field.label)
+          const hasWorkRights = row.reason === "Check work rights for this country.";
+          const current = hasWorkRights ? shownRows.current ?? [] : [];
+          const position = current.indexOf(row);
+          const derived = position >= 0
+            ? buildReview(current.map((entry, index) => index === position ? withOptions : entry.field),
+                answers.entries, job, answers.skills, answers.history)[position]
+            : ambiguousVeteranLabel(row.field.label) || asksMilitaryService(row.field.label)
             || (probe.options.length === 1 && agreeingOption(probe.options))
             ? buildReview([withOptions], answers.entries, job, answers.skills, answers.history)[0]
             : educationFill({ ...row, field: withOptions }, answers.history.education);

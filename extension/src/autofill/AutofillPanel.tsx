@@ -71,7 +71,7 @@ import {
 import { useResumes, type ApplicationContextStatus } from "./use-resumes";
 import TailorResume from "./TailorResume";
 import { useTailoring } from "./use-tailoring";
-import { fillContext, finishedPages, pendingPicks, type PendingFill } from "./pending-fill";
+import { fillContext, pendingPicks, type PendingFill } from "./pending-fill";
 
 type AutofillPanelProps = {
   connection: Connection;
@@ -286,13 +286,6 @@ export default function AutofillPanel({
   }, [job.url, tabUrl]);
   const verifiedForm =
     verified?.posting === job.url && verified.form === tabUrl ? tabUrl : null;
-  const reviewConnection = useMemo(
-    () =>
-      verifiedForm
-        ? { ...connection, job: { ...connection.job, url: verifiedForm } }
-        : connection,
-    [connection, verifiedForm],
-  );
   const movedAway = Boolean(
     !verifiedForm &&
     tabUrl &&
@@ -300,8 +293,9 @@ export default function AutofillPanel({
     tabUrl !== keptUrl &&
     isOtherJobOnSite(tabUrl, job.url),
   );
-  // The job's page as the tab shows it now, for its details page: read as it opens, while the tab still shows the job.
-  const pageJob = usePageJob(connection.tabId, isDetailsShown && !movedAway);
+  // Older postings can have the board's boilerplate saved where the employer name belongs.
+  const hasBoardName = /^opportunities$/i.test((job.company || details?.company || "").trim());
+  const pageJob = usePageJob(connection.tabId, (isDetailsShown || hasBoardName) && !movedAway);
   // A saved job BenchQ holds no description for keeps the one its page shows, for tailoring (2026-12-10).
   useKeepDescription({
     firmId,
@@ -316,6 +310,11 @@ export default function AutofillPanel({
     onSaved: retryPosting,
   });
   const live = pageJob && isThisJob(pageJob, job, details) ? pageJob : null;
+  const liveCompany = hasBoardName ? live?.company : undefined;
+  const reviewConnection = useMemo(() => verifiedForm || liveCompany
+    ? { ...connection, job: { ...connection.job, url: verifiedForm ?? connection.job.url, company: liveCompany || connection.job.company } }
+    : connection, [connection, verifiedForm, liveCompany]);
+  const displayJob = reviewConnection.job;
   const { resumes, pick, retry, refresh, refreshFailed, source } = useResumes({
     firmId,
     userId: connection.userId,
@@ -679,19 +678,9 @@ export default function AutofillPanel({
   }, [filling, isResumeTransition]);
   // Once nothing is left to fill, Mark applied is the next step, so it takes the main button.
   const hasRunnableFields = fillCount > 0 || state.hasOptionWork || state.hasRouteWork;
-  // Back on a page it had finished (another tab picked, then this one): Autofill stays away while the page is read
-  // again, and comes back only if that review finds something to fill (2026-12-08).
-  const [wasFinished] = useState(() => finishedPages.has(context));
-  const [isFirstReview, setIsFirstReview] = useState(true);
-  if (isFirstReview && reviewMatches && rows !== null) setIsFirstReview(false);
-  const isRereadingFinished = wasFinished && isFirstReview && !filling && !error;
+  // The first review restores page memory before reporting work. Wait for it before offering another run.
   const hasFillsLeft =
-    canReview && !isRereadingFinished && (filling || !reviewMatches || hasRunnableFields || rows === null);
-  useEffect(() => {
-    if (!reviewMatches || rows === null || filling) return;
-    if (hasFillsLeft) finishedPages.delete(context);
-    else finishedPages.add(context);
-  }, [context, filling, hasFillsLeft, reviewMatches, rows]);
+    canReview && (filling || (reviewMatches && rows !== null && hasRunnableFields));
   const isComplete = reviewMatches && !isResumeTransition && !error && !hasFillsLeft && Boolean(outcome?.filled);
   const hasForm = currentRows !== null && currentRows.length > 0;
   // A page BenchQ read and found nothing on it can fill (a form it can't reach, or none): the BDE fills it (2026-12-10).
@@ -715,7 +704,7 @@ export default function AutofillPanel({
     !movedAway && !state.needsAccess && hasForm ? emptyRequired.length : 0;
   // Every field of the form, the résumé's upload and the cover letter's too, as Simplify lists them.
   const rest = currentRows ?? [];
-  const jobLine = `${job.title || "Untitled role"}${job.company ? ` at ${job.company}` : ""} · for ${candidateName}`;
+  const jobLine = `${job.title || "Untitled role"}${displayJob.company ? ` at ${displayJob.company}` : ""} · for ${candidateName}`;
   const goTo = (row: ReviewRow) => void state.goToField(row);
   // Another application in this tab whose résumés aren't ready yet: the form still holds the last one's fills.
   const contextChanged = readyContext !== null && readyContext !== context;
@@ -744,7 +733,7 @@ export default function AutofillPanel({
     onApply?.(form, picked?.id ?? null);
   };
 
-  const jobName = `${job.title || "Untitled role"}${job.company ? ` at ${job.company}` : ""}`;
+  const jobName = `${job.title || "Untitled role"}${displayJob.company ? ` at ${displayJob.company}` : ""}`;
   // Wait for the tab or site-access question before showing the form review.
   const isOpen = !movedAway && !state.needsAccess;
   // Open fields take the room under the job. Closing them brings the résumé and cover letter back above the heading.
@@ -815,7 +804,7 @@ export default function AutofillPanel({
     ) : null;
   // A question about the tab comes first, in Autofill.
   const shown = isOpen ? view : "autofill";
-  const showAutofill = (hasFillsLeft || isNewResume) && !isResumeTransition;
+  const showAutofill = (hasFillsLeft || (isNewResume && reviewMatches)) && !isResumeTransition;
   // Résumés that couldn't be loaded aren't a candidate with none: no run, so the error and Try again stay in view.
   const canStartAutofill = showAutofill && !isWorking && reviewMatches && !scanning && (hasRunnableFields || isNewResume) && !needsConfirmation
     && resumes.status !== "error";
@@ -925,7 +914,7 @@ export default function AutofillPanel({
       <div data-slot="autofill" className="flex min-h-0 flex-1 flex-col">
         <AppliedPage
           title={job.title || details?.title || "Untitled role"}
-          company={job.company || details?.company || ""}
+          company={displayJob.company || details?.company || ""}
           logoUrl={details?.logoUrl}
           candidateName={candidateName}
           viewUrl={
@@ -982,7 +971,7 @@ export default function AutofillPanel({
         className="flex min-h-0 flex-1 flex-col gap-2.5 pt-2.5"
       >
         <JobCard
-          job={job}
+          job={displayJob}
           details={details}
           candidateName={candidateName}
           onDisconnect={onCloseTab}

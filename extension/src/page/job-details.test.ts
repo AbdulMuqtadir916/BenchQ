@@ -139,6 +139,13 @@ describe("where a job's description starts", () => {
 });
 
 describe("a company as a site names itself", () => {
+  it("uses Lyft instead of the careers board's Opportunities label", () => {
+    const doc = page('<main><h1>Software Engineer</h1><a href="#apply">Apply</a></main>');
+    doc.title = "Job Application for Software Engineer at Opportunities at Lyft";
+    expect(readJob(doc, "https://job-boards.greenhouse.io/opportunities-lyft/jobs/8896680002").company).toBe("Lyft");
+    expect(companyOf("Opportunities at Lyft")).toBe("Lyft");
+  });
+
   it("drops the site's own words", () => {
     expect(["Amazon.jobs", "JPMC Candidate Experience page", "Careers at Acme", "Globex Careers", "Initech"].map(companyOf))
       .toEqual(["Amazon", "JPMC", "Acme", "Globex", "Initech"]);

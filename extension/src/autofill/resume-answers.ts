@@ -68,7 +68,7 @@ function workedOut(bank: BankEntry[]): BankEntry[] {
 }
 
 /** The résumé's schools and jobs, one record each in the résumé's order (#132): `education-history` and `work-history`. */
-export type HistoryRecords = { pay?: Record<string, unknown>[]; rights?: Record<string, unknown>[]; education: Record<string, unknown>[]; work: Record<string, unknown>[] };
+export type HistoryRecords = { pay?: Record<string, unknown>[]; rights?: Record<string, unknown>[]; projects?: Record<string, unknown>[]; education: Record<string, unknown>[]; work: Record<string, unknown>[] };
 
 export function historyOf(entries: unknown): HistoryRecords {
   const list = Array.isArray(entries) ? entries : [];
@@ -78,7 +78,9 @@ export function historyOf(entries: unknown): HistoryRecords {
   };
   const pay = recordsOf("regional-pay");
   const rights = recordsOf("country-rights");
-  return { ...(pay.length ? {pay} : {}), ...(rights.length ? { rights } : {}), education: recordsOf("education-history"), work: recordsOf("work-history") };
+  const projects = recordsOf("projects");
+  return { ...(pay.length ? {pay} : {}), ...(rights.length ? { rights } : {}), ...(projects.length ? { projects } : {}),
+    education: recordsOf("education-history"), work: recordsOf("work-history") };
 }
 
 /** The answers in `entries`, as the network gave them: anything that isn't a question with an answer is skipped, and a

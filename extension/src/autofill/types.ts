@@ -91,7 +91,7 @@ export type FieldWrite =
   | { type: "check"; checked: boolean; optionIds?: string[] }
   /** `also`: other wordings of the answer, tried in turn when the dropdown has no option for `value`, like the status a
    * candidate's authorization answers come to. */
-  | { type: "choice"; value: string; items?: string[]; also?: string[]; agree?: boolean; days?: number }
+  | { type: "choice"; value: string; items?: string[]; also?: string[]; agree?: boolean; days?: number; binaryOnly?: boolean }
   /** The picked résumé's own file, for the form's résumé upload (07 Q49–Q52). `data` is the file in base64, as a
    * message to the page carries it. */
   | { type: "file" } & ResumeFile;

@@ -606,7 +606,7 @@ def _answers(candidate, version, today: date) -> dict:
         "graduation-year": _graduation_year(school),
         "education-grade": text(school.get("grade")),
         "education-history": _entries({
-            **{k: text(details(e).get(k)) for k in ("level", "minor", "start", "status", "grading", "scale", "country", "city", "honors")},
+            **{k: text(details(e).get(k)) for k in ("level", "minor", "start", "status", "grading", "scale", "country", "state", "city", "honors")},
             "degree": text(e.get("degree")), "field": text(details(e).get("major")) or _field_of_study(e.get("degree")), "school": text(e.get("institution")),
             "graduation_date": text(e.get("graduation_date")), "grade": text(e.get("grade"))} for e in schools),
         "projects": _entries({
@@ -856,7 +856,7 @@ def _checked(key: str, answer, current: Mapping):
         return answer
     if key == "education-history":
         fields = {"degree", "school", "field", "grade", "graduation_date", "level", "minor", "start",
-                  "status", "grading", "scale", "country", "city", "honors"}
+                  "status", "grading", "scale", "country", "state", "city", "honors"}
         if not isinstance(answer, list) or len(answer) > 30:
             raise Refused("Check education records.")
         for row in answer:
@@ -1029,15 +1029,22 @@ def change(candidate, version, change: dict, before: dict, today: date, *, is_op
             original = built.get(key) or []
             if not is_opened:
                 continue
-            editable = {"start", "end", "current"}
+            editable = {"start", "end", "current", "employer_phone", "reason_for_leaving"}
             if len(answer) != len(original):
                 raise Refused("Add or remove employment records in the resume.")
             for row, source in zip(answer, original):
                 if {k: v for k, v in row.items() if k not in editable} != {
                         k: v for k, v in source.items() if k not in editable}:
-                    raise Refused("Only employment dates and current status can be changed here.")
+                    raise Refused("Employer, title, and résumé responsibilities are edited in Builder.")
                 if type(row.get("current")) is not bool:
                     raise Refused("Choose whether the role is current.")
+                phone = row.get("employer_phone")
+                reason = row.get("reason_for_leaving")
+                if phone is not None and (not isinstance(phone, str) or not re.fullmatch(r"[+()\d .-]{7,35}", phone)
+                        or not 7 <= len(re.sub(r"\D", "", phone)) <= 15):
+                    raise Refused("Enter a valid employer phone number.")
+                if reason is not None and (not isinstance(reason, str) or not reason.strip() or len(reason) > 500 or row.get("current")):
+                    raise Refused("Enter a reason for leaving a past job in up to 500 characters.")
                 for part in ("start", "end"):
                     value = row.get(part)
                     if value != source.get(part) and value is not None and (

@@ -82,6 +82,7 @@ function SaveAnswer({ row, isFilling, onSave }: { row: ReviewRow; isFilling: boo
 const isFilled = (row: ReviewRow) => Boolean(filledValue(row));
 const isUpload = ({ field }: ReviewRow) => field.kind === "file";
 const isKept = (row: ReviewRow) => row.status === "kept";
+const canReplace = (row: ReviewRow) => isKept(row) && Boolean(row.write && row.proposed);
 /** Answers the BDE typed and can keep, or kept already (07 Q58). */
 const isOfferedIn = (canSave: boolean) => (row: ReviewRow) => (typeof row.saveOffer === "object" || row.saveOffer === "saved") && canSave;
 
@@ -273,7 +274,7 @@ export default function ReviewList({ rows, onReplace, ...actions }: ReviewListPr
   // A saved one stays there, saying so, rather than folding away the moment it's kept.
   const isOffered = isOfferedIn(Boolean(onSave));
   // The uploads too, the résumé's and the cover letter's among them: fields like any other.
-  const fields = rows.filter((row) => !isKept(row) && !isOffered(row));
+  const fields = rows.filter((row) => !canReplace(row) && !isOffered(row));
   const required = fields.filter(({ field }) => field.required);
   const optional = fields.filter(({ field }) => !field.required);
   const isOptionalLeft = optional.some((row) => !isFilled(row));
@@ -282,7 +283,7 @@ export default function ReviewList({ rows, onReplace, ...actions }: ReviewListPr
   const isRequiredLeft = required.some((row) => !isFilled(row));
   // In the panel's fields section, which scrolls between the résumé and the actions, as Simplify's field list does.
   return <div data-slot="review" className="grid grid-cols-[minmax(0,1fr)] gap-3">
-    <KeptGroup rows={rows.filter(isKept)} onReplace={onReplace} {...actions} />
+    <KeptGroup rows={rows.filter(canReplace)} onReplace={onReplace} {...actions} />
     <Group title="Save for next time" count={String(rows.filter(isOffered).length)} rows={rows.filter(isOffered)} {...actions} />
     <Group title="Required" count={filledOf(required)} slot={isRequiredLeft ? "review-needed" : undefined} rows={required} {...actions} />
     <Group title="Optional" count={filledOf(optional)} slot={!isRequiredLeft && isOptionalLeft ? "review-needed" : undefined} rows={optional} {...actions} />

@@ -24,10 +24,18 @@ export function AnswerView({ answerKey, answer }: { answerKey: string | null; an
         <ul className="space-y-1.5">
           {shown.map((record, index) => {
             const [first, second] = recordLines(answerKey, record);
+            const bullets = answerKey === "work-history" && Array.isArray(record.bullets)
+              ? record.bullets.filter((item): item is string => typeof item === "string" && Boolean(item.trim())) : [];
             return (
               <li key={index} className="border-l-2 border-[var(--color-border-strong)] pl-2.5">
                 <p className="text-body-strong text-[var(--color-text)] break-words">{first}</p>
                 {second ? <p className="text-sm text-[var(--color-text-3)] break-words">{second}</p> : null}
+                {bullets.length > 0 && <details className="mt-2 text-sm">
+                  <summary className="cursor-pointer rounded-sm text-[var(--color-primary-subtle-fg)]">Résumé responsibilities</summary>
+                  <ul className="mt-1 list-disc space-y-1 pl-5">
+                    {bullets.map((bullet, i) => <li className="break-words" key={i}>{bullet}</li>)}
+                  </ul>
+                </details>}
               </li>
             );
           })}

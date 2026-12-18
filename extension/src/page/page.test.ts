@@ -1640,6 +1640,17 @@ describe("adding a school or job block (#132)", () => {
     document.body.innerHTML = `<h3>Education</h3><input aria-label="School"><button>Submit application</button>`;
     expect(addEntry(document, "education")).toBe(false);
   });
+
+  it("selects Greenhouse's employment Add without clicking Education or a submit control", () => {
+    document.body.innerHTML = `<form><button type="submit">Add work experience</button>
+      <div class="education--container"><button type="button" id="education-add">Add another</button></div>
+      <div class="employment--container"><button type="button" id="work-add">Add another</button></div></form>`;
+    const clicks = vi.fn();
+    document.querySelector("form")!.addEventListener("click", clicks);
+    expect(addEntry(document, "work")).toBe(true);
+    expect((clicks.mock.calls[0]?.[0].target as Element).id).toBe("work-add");
+    expect(clicks).toHaveBeenCalledOnce();
+  });
 });
 
 it("finds Workable's radios and consent box, which keep a hidden native input inside the styled one (2026-12-11)", () => {

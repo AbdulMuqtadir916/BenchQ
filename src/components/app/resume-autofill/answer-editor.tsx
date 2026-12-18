@@ -259,7 +259,7 @@ function CountryRecords({ answerKey, initial, isSaving, onSave, onCancel, blocke
 const schoolFields = {
   school: "School name", degree: "Degree", level: "Degree level", field: "Major", minor: "Minor",
   start: "Start date", graduation_date: "Graduation date", status: "Study status", grading: "Grading system",
-  grade: "GPA or grade", scale: "Grade scale", country: "Country", city: "City", honors: "Honors",
+  grade: "GPA or grade", scale: "Grade scale", country: "Country", state: "State or province", city: "City", honors: "Honors",
 };
 
 function EmploymentDates({ original, initial, isSaving, onSave, onCancel, blocked, conflict, draftRow }: AnswerEditorProps) {
@@ -271,14 +271,16 @@ function EmploymentDates({ original, initial, isSaving, onSave, onCancel, blocke
   const [active, setActive] = useState<number | null>(saved.length === 1 ? 0 : null);
   const same = (left: typeof rows, right: typeof rows) => JSON.stringify(left) === JSON.stringify(right);
   const month = (value: unknown) => typeof value === "string" ? /^(\d{4}-(?:0[1-9]|1[0-2]))(?:-\d{2})?$/.exec(value)?.[1] ?? "" : "";
-  const invalid = rows.some(({start, end}) => month(start) && month(end) && month(end) < month(start));
+  const invalidDates = rows.some(({start, end}) => month(start) && month(end) && month(end) < month(start));
+  const invalidPhone = rows.some(({employer_phone}) => typeof employer_phone === "string"
+    && (!/^[+()\d .-]{7,35}$/.test(employer_phone) || !/^\d{7,15}$/.test(employer_phone.replace(/\D/g, ""))));
   useUnsavedAnswer(!same(rows, saved), draftRow, {
-    save: () => blocked || invalid ? false : onSave(same(rows, built) ? null : rows), cancel: onCancel,
+    save: () => blocked || invalidDates || invalidPhone ? false : onSave(same(rows, built) ? null : rows), cancel: onCancel,
   });
   const update = (index: number, patch: Record<string, unknown>) => setRows(previous => previous.map((row, i) =>
     i === index ? Object.fromEntries(Object.entries({ ...row, ...patch }).filter(([, value]) => value !== undefined)) : row));
   return <fieldset disabled={isSaving} className="min-w-0 space-y-4">
-    <p className="text-caption">These dates apply to Autofill for this résumé version. Edit employers and job titles in Builder.</p>
+    <p className="text-caption">These details apply to Autofill for this résumé version. Edit employer names, job titles and responsibilities in Builder.</p>
     {rows.map((row, i) => {
       const name = [row.title, row.company].filter(Boolean).join(" · ") || `Employment ${i + 1}`;
       const editing = active === i;
@@ -292,7 +294,7 @@ function EmploymentDates({ original, initial, isSaving, onSave, onCancel, blocke
           </div>
           <Button type="button" size="sm" variant="secondary" aria-expanded={editing}
             disabled={active !== null && !editing} onClick={() => setActive(editing ? null : i)}>
-            {editing ? "Done editing" : "Edit dates"}
+            {editing ? "Done editing" : "Edit details"}
           </Button>
         </div>
         {editing && <div className="grid gap-4 border-t border-[var(--color-border)] p-4 sm:grid-cols-2">
@@ -304,14 +306,25 @@ function EmploymentDates({ original, initial, isSaving, onSave, onCancel, blocke
           </label>)}
           <label className="flex items-center gap-2 text-sm sm:col-span-2">
             <input type="checkbox" checked={row.current === true}
-              onChange={event => update(i, { current: event.target.checked, ...(event.target.checked ? { end: undefined } : {}) })} />
+              onChange={event => update(i, { current: event.target.checked, ...(event.target.checked ? { end: undefined, reason_for_leaving: undefined } : {}) })} />
             I currently work here
           </label>
+          <label className="grid gap-1.5 text-caption">
+            Employer phone number
+            <Input type="tel" maxLength={35} value={String(row.employer_phone ?? "")}
+              onChange={event => update(i, { employer_phone: event.target.value || undefined })} />
+          </label>
+          {row.current !== true && <label className="grid gap-1.5 text-caption">
+            Reason for leaving
+            <Input maxLength={500} value={String(row.reason_for_leaving ?? "")}
+              onChange={event => update(i, { reason_for_leaving: event.target.value || undefined })} />
+          </label>}
         </div>}
       </section>;
     })}
     {rows.length === 0 && <p className="text-caption">Add employment in Builder before editing its dates here.</p>}
-    {invalid && <p role="alert">The end month must be on or after the start month.</p>}
+    {invalidDates && <p role="alert">The end month must be on or after the start month.</p>}
+    {invalidPhone && <p role="alert">Enter a valid employer phone number.</p>}
     {conflict}
   </fieldset>;
 }

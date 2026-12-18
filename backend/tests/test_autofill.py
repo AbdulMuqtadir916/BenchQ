@@ -705,7 +705,12 @@ def test_autofill_employment_dates_preserve_resume_content():
         save({**original, "end": "2019-12", "current": False})
     with pytest.raises(autofill.Refused):
         save({**original, "end": "2024-04"})
-    row = {**original, "end": "2024-04", "current": False}
+    with pytest.raises(autofill.Refused):
+        save({**original, "employer_phone": "the candidate's number"})
+    with pytest.raises(autofill.Refused):
+        save({**original, "reason_for_leaving": "Relocated"})
+    row = {**original, "end": "2024-04", "current": False,
+           "employer_phone": "+1 512-555-0190", "reason_for_leaving": "Relocated"}
     version.autofill = save(row)
     assert autofill.shown({}, version, TODAY)["work-history"] == [row]
     assert version.experiences[0]["current"] is True

@@ -6,7 +6,7 @@ import { getResumeAnswers, getResumeFile, routeQuestions, saveResumeAnswers } fr
 import { ROUTING_BUDGET_MS } from "./ai-step";
 import { fakeChrome, type FakeChrome } from "../test/fake-chrome";
 import { confirmationKey } from "./job-check";
-import { fileShownOnPage, fillChoice, fillField, flaggedFields, focusField, keepPageMemory, listChoices, probeChoices, readTab, recallPageMemory, rejectedFields, removeDetectedAttachment, removeFileOnPage, scanTab, takeBackField, undoCount, undoFills, type TabScan } from "./tab-bridge";
+import { addEntryIn, fileShownOnPage, fillChoice, fillField, flaggedFields, focusField, keepPageMemory, listChoices, probeChoices, readTab, recallPageMemory, rejectedFields, removeDetectedAttachment, removeFileOnPage, scanTab, takeBackField, undoCount, undoFills, type TabScan } from "./tab-bridge";
 import type { AppliedForm, Connection, FieldKind, FillResult, PageSignals, ResumeFile, TabField } from "./types";
 import { forgetOpenTabs, forgetTabs, useAutofill } from "./use-autofill";
 
@@ -15,6 +15,7 @@ vi.mock("./tab-bridge", () => ({
   scanTab: vi.fn(), readTab: vi.fn(), fillField: vi.fn(), fillChoice: vi.fn(), rejectedFields: vi.fn(), flaggedFields: vi.fn(), focusField: vi.fn(),
   undoFills: vi.fn(), undoCount: vi.fn(), takeBackField: vi.fn(), removeDetectedAttachment: vi.fn(), removeFileOnPage: vi.fn(), fileShownOnPage: vi.fn(),
   keepPageMemory: vi.fn(), recallPageMemory: vi.fn(), listChoices: vi.fn(), probeChoices: vi.fn(),
+  addEntryIn: vi.fn(async () => false),
 }));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -92,6 +93,28 @@ it("discovers an unanswered searchable dropdown without typing or calling AI", a
   expect(routeQuestions).not.toHaveBeenCalled();
 });
 
+it("restores researched options when the same tab and résumé reopen and allows a different résumé to run", async () => {
+  const office = field("office", "Which office would you join?", "combobox");
+  vi.mocked(scanTab).mockResolvedValue({ ...page([office], onSite), loadId: "load-1" });
+  vi.mocked(probeChoices).mockResolvedValue({ status: "open", options: [{ id: "a", label: "Austin" }] });
+  await mount();
+  expect(hook.hasOptionWork).toBe(true);
+  await run(() => hook.autofill("explicit-autofill"));
+  expect(hook.hasOptionWork).toBe(false);
+  await act(async () => { root.unmount(); });
+  forgetOpenTabs();
+  await mount();
+  expect(hook.hasOptionWork).toBe(false);
+  expect(probeChoices).toHaveBeenCalledOnce();
+  await pickResume("res-2");
+  expect(hook.hasOptionWork).toBe(true);
+  await act(async () => { root.unmount(); });
+  forgetOpenTabs();
+  vi.mocked(scanTab).mockResolvedValue({ ...page([office], onSite), loadId: "load-2" });
+  await mount();
+  expect(hook.hasOptionWork).toBe(true);
+});
+
 it.each(["select", "combobox"] as const)("answers a completed degree requirement through a %s with AI off", async (kind) => {
   const label = "Do you have a Bachelor's degree in computer science or a quant educational field?";
   const options = [{ id: "yes", label: "Yes" }, { id: "no", label: "No" }];
@@ -110,7 +133,7 @@ it.each(["select", "combobox"] as const)("answers a completed degree requirement
   }));
   else {
     expect(probeChoices).toHaveBeenCalledOnce();
-    expect(fillChoice).toHaveBeenCalledWith(7, 0, expect.objectContaining({ fieldId: "degree" }), "Yes", undefined, expect.any(Function));
+    expect(fillChoice).toHaveBeenCalledWith(7, 0, expect.objectContaining({ fieldId: "degree" }), "Yes", undefined, expect.any(Function), expect.objectContaining({ school: false }));
   }
   expect(routeQuestions).not.toHaveBeenCalled();
 });
@@ -131,7 +154,7 @@ it.each([
   expect(hook.hasOptionWork).toBe(true);
   await run(() => hook.autofill("explicit-autofill"));
   expect(probeChoices).toHaveBeenCalledOnce();
-  expect(fillChoice).toHaveBeenCalledWith(7, 0, expect.objectContaining({ fieldId: "veteran" }), expected, undefined, expect.any(Function));
+  expect(fillChoice).toHaveBeenCalledWith(7, 0, expect.objectContaining({ fieldId: "veteran" }), expected, undefined, expect.any(Function), expect.objectContaining({ school: false }));
   expect(routeQuestions).not.toHaveBeenCalled();
 });
 
@@ -150,7 +173,7 @@ it("matches the campaign-badge answer on the lazily loaded combined military dro
   expect(hook.hasOptionWork).toBe(true);
   await run(() => hook.autofill("explicit-autofill"));
   expect(fillChoice).toHaveBeenCalledWith(7, 0, expect.objectContaining({ fieldId: "service" }),
-    "Other Protected Veteran", undefined, expect.any(Function));
+    "Other Protected Veteran", undefined, expect.any(Function), expect.objectContaining({ school: false }));
   expect(routeQuestions).not.toHaveBeenCalled();
 });
 
@@ -170,7 +193,7 @@ it("keeps an answer worked out from a dropdown's options after the résumé goes
   await run(() => hook.autofill("explicit-autofill"));
   expect(fillField).toHaveBeenCalledWith(7, 0, expect.objectContaining({ fieldId: "r" }));
   expect(fillChoice).toHaveBeenCalledExactlyOnceWith(7, 0, expect.objectContaining({ fieldId: "service" }),
-    "No military service", undefined, expect.any(Function));
+    "No military service", undefined, expect.any(Function), expect.objectContaining({ school: false }));
 });
 
 beforeEach(() => {
@@ -181,6 +204,7 @@ beforeEach(() => {
   vi.mocked(getResumeFile).mockResolvedValue(null);
   vi.mocked(saveResumeAnswers).mockResolvedValue({});
   vi.mocked(scanTab).mockResolvedValue(page([field("a", "Email"), field("b", "City")], onSite));
+  vi.mocked(addEntryIn).mockResolvedValue(false);
   vi.mocked(fillField).mockResolvedValue({ status: "filled", current: "" });
   vi.mocked(fillChoice).mockResolvedValue({ status: "filled", current: "" });
   forgetTabs();
@@ -206,6 +230,38 @@ afterEach(async () => {
   await act(async () => { root.unmount(); });
   vi.clearAllMocks();
 });
+
+it("waits for slow employment blocks and fills each one before adding the next", async () => {
+  const employers = ["First studio", "Second studio", "Third studio"];
+  const values = ["First studio", "", ""];
+  let blocks = 1;
+  let readsBeforeGrowth = 0;
+  vi.mocked(getResumeAnswers).mockResolvedValue([
+    { key: "current-company", question: "Current company", answer: employers[0], kind: "FIXED" },
+    { key: "work-history", question: "List your work history.", answer: employers.map(company => ({ company })), kind: "FIXED" },
+  ]);
+  vi.mocked(scanTab).mockImplementation(async () => {
+    if (readsBeforeGrowth > 0 && --readsBeforeGrowth === 0) blocks += 1;
+    return page([
+      ...Array.from({ length: blocks }, (_, i) => field(String(i), "Company name", "text", values[i])),
+      field("contact-employer", "May we contact your current employer?", "combobox", "No"),
+    ], onSite);
+  });
+  vi.mocked(addEntryIn).mockImplementation(async (_tab, kind, _stop, _context, frame) => {
+    expect([kind, frame]).toEqual(["work", 0]);
+    expect(values[blocks - 1]).toBe(employers[blocks - 1]);
+    readsBeforeGrowth = 2;
+    return true;
+  });
+  vi.mocked(fillField).mockImplementation(async (_tab, _frame, { fieldId, write }) => {
+    if (write.type === "text") values[Number(fieldId)] = write.value;
+    return { status: "filled", current: values[Number(fieldId)]! };
+  });
+  await mount();
+  await run(() => hook.autofill("explicit-autofill"));
+  expect(addEntryIn).toHaveBeenCalledTimes(2);
+  expect(values).toEqual(employers);
+}, 12000);
 
 describe("the AI step of an Autofill run (plan v4)", () => {
   const employer = { question: "Current company", answer: "Globex", kind: "EDITED", key: "current-company", built: null };
@@ -237,7 +293,7 @@ describe("the AI step of an Autofill run (plan v4)", () => {
       expect.objectContaining({ label: "Which office would you join?", options: ["Boston", "Austin"] }),
     ], 3, expect.any(AbortSignal), "app-1");
     expect(fillChoice).toHaveBeenCalledOnce();
-    expect(fillChoice).toHaveBeenCalledWith(7, 0, expect.objectContaining({ fieldId: "office" }), "Austin", undefined, expect.any(Function));
+    expect(fillChoice).toHaveBeenCalledWith(7, 0, expect.objectContaining({ fieldId: "office" }), "Austin", undefined, expect.any(Function), expect.objectContaining({ school: false }));
     expect(hook.rows?.flatMap(row => row.contextualAnswer ? [row.contextualAnswer.answer] : [])).toEqual(["I built a parser."]);
     expect(fillField).not.toHaveBeenCalled();
 
@@ -593,7 +649,7 @@ describe("the AI step of an Autofill run (plan v4)", () => {
     await mount();
     await run(() => hook.autofill("explicit-autofill"));
     expect(vi.mocked(routeQuestions).mock.calls[0]![3][0]!.options).toEqual(["Yes", "No"]);
-    expect(fillChoice).toHaveBeenCalledWith(7, 0, expect.objectContaining({ fieldId: "y" }), "Yes", undefined, expect.any(Function));
+    expect(fillChoice).toHaveBeenCalledWith(7, 0, expect.objectContaining({ fieldId: "y" }), "Yes", undefined, expect.any(Function), expect.objectContaining({ school: false }));
   });
 
   it("does not send existing suggestions from search controls and probes unclassified controls without typing", async () => {
@@ -1089,7 +1145,7 @@ describe("autofill", () => {
     await mount();
     await run(() => hook.autofill());
     expect(fillChoice).toHaveBeenCalledWith(7, 0, { scanId: 1, fieldId: "a", current: "", search: "Phoenix", location: true,
-      attempt: { run: expect.any(String), field: expect.any(String), step: 0 } }, answer, undefined, expect.any(Function));
+      attempt: { run: expect.any(String), field: expect.any(String), step: 0 } }, answer, undefined, expect.any(Function), expect.objectContaining({ school: false }));
     expect(fillField).not.toHaveBeenCalled();
   });
 

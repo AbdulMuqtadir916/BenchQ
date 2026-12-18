@@ -116,6 +116,12 @@ it("fills split employment dates from their own jobs and never uses availability
     "Example Systems", "January", "2020", undefined, "Checked",
     "Previous Systems", "April", "2018", "2019", undefined,
   ]);
+  const populated = fields.map((input, index) => ({
+    ...input, current: index === 2 ? "2021" : resolved[index]?.proposed ?? "",
+  }));
+  const reread = withHistory(buildReview(populated, answers, null, [], history), history);
+  expect([reread[1]?.status, reread[2]?.status, reread[4]?.status]).toEqual(["same", "kept", "same"]);
+  expect(reread[2]?.write).toBeUndefined();
 });
 
 it("uses the school dates when split date controls follow the school", () => {
@@ -168,4 +174,25 @@ it("does not invent a day for native or explicitly day-specific full dates", () 
   const history = { education: [], work: [{ company: "Example", start: "2021-01", end: "2022-04", current: false }] };
   expect(withHistory(buildReview(fields, [], null, [], history), history).map(row => row.proposed))
     .toEqual(["Example", "2021-01", undefined]);
+});
+
+it("uses only the employer's own saved phone number", () => {
+  const phone = field("Employer Phone Number", { kind: "tel" });
+  const contextual = { ...phone, clues: { ...phone.clues, sectionHeading: "Employment history" } };
+  const answers = answersFromResume([fixed("phone", "What is your phone number?", "+1 555 010 1234")]);
+  const history = { education: [], work: [{ company: "Example", employer_phone: "+1 512-555-0190" }] };
+  expect(buildReview([phone], answers)[0]?.proposed).toBeUndefined();
+  const fields = [field("Company name"), contextual];
+  expect(withHistory(buildReview(fields, answers, null, [], history), history)[1]?.proposed).toBe("+1 512-555-0190");
+});
+
+it("fills a school's known location and never guesses missing parts", () => {
+  const fields = [field("School"), field("Location of Institution (City, State, Country)")];
+  const entries = answersFromResume([fixed("education-school", "Which school did you attend?", "Rice University")]);
+  const run = (state?: string) => {
+    const history = { work: [], education: [{ school: "Rice University", city: "Houston", state, country: "USA" }] };
+    return withHistory(buildReview(fields, entries, null, [], history), history)[1]?.proposed;
+  };
+  expect(run("Texas")).toBe("Houston, Texas, USA");
+  expect(run()).toBeUndefined();
 });

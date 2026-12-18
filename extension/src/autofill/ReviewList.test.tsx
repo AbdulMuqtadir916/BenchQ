@@ -49,6 +49,22 @@ afterEach(() => {
 });
 
 describe("the groups, as Simplify lists a filled form", () => {
+  it("offers Replace only when the saved answer can actually replace the value", () => {
+    show([]);
+    const matching = holding("Start date month", true, "January");
+    const kept = holding("Start date year", true, "2020", "kept", { proposed: undefined });
+    const different = holding("Email", true, "old@example.test", "kept", {
+      proposed: "saved@example.test", write: { type: "text", value: "saved@example.test" },
+    });
+    const replace = vi.fn();
+    act(() => { root!.render(<ReviewList rows={[matching, kept, different]} isFilling={false} onGoTo={onGoTo} onReplace={replace} />); });
+    const buttons = [...host.querySelectorAll("button")].filter(button => button.textContent === "Replace");
+    expect(buttons.map(button => button.getAttribute("aria-label"))).toEqual(["Replace Email with the saved answer"]);
+    expect(titles()).toContain("Required (2 of 2 filled)");
+    act(() => { buttons[0]!.click(); });
+    expect(replace).toHaveBeenCalledWith([different]);
+  });
+
   it("list the required fields, then the optional ones, each in the form's order with how many are filled, with no pill", () => {
     show([holding("First name", true, "Priya"), row("Why us?", false, "manual"), row("Email", true), holding("LinkedIn", false, "https://x.test")], false, false);
     expect(titles()).toEqual(["Required (1 of 2 filled)", "Optional (1 of 2 filled)"]);
