@@ -16,11 +16,12 @@ export const USE_CASE_LABELS: Record<AiUseCase, string> = {
   EMAIL_CLASSIFY: "Email classification",
   PRESET_TEST: "Preset tests",
   ADMIN_ASSISTANT: "Admin assistant",
+  AUTOFILL: "Autofill",
   OTHER: "Other",
 };
 const DAYS_PER_PAGE = 31;
 /** What a preset test tested, by the use case's key (docs/02 §3.2 `tested`). */
-const TESTED_LABELS: Record<string, string> = { resume_parse: "Résumé parsing", resume_tailor: "Résumé tailoring", search_titles: "Search titles", email_classification: "Email classification", admin_assistant: "Admin assistant" };
+const TESTED_LABELS: Record<string, string> = { resume_parse: "Résumé parsing", resume_tailor: "Résumé tailoring", search_titles: "Search titles", email_classification: "Email classification", admin_assistant: "Admin assistant", autofill_routing: "Autofill", autofill_draft: "Autofill drafts" };
 const SOURCE_LABELS: Record<string, string> = { indeed: "Indeed", freehire: "freehire.me", linkedin: "LinkedIn" };
 
 export interface SpendRow { id: string; label: ReactNode; totals: UsageTotals; isTotal?: boolean }

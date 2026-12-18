@@ -11,5 +11,5 @@ export type PendingFill = {
 
 /** Changing tabs rebuilds the panel. Keep explicit picks with the page that was picked for. */
 export const pendingPicks = new Map<string, PendingFill>();
-export const fillContext = ({ userId, candidateId, applicationId, tabId }: Connection) =>
+export const fillContext =({ userId, candidateId, applicationId, tabId }: Connection) =>
   JSON.stringify([userId, candidateId, applicationId, tabId]);

@@ -1,8 +1,9 @@
-"""A preset's test run (08 Q7, Q16): the Super Admin's pasted sample through the preset's model and prompts. Nothing is
+"""A preset's test run (08 Q7, Q16): a sample through the Super Admin's preset model and prompts. Nothing is
 saved, no firm data is read, and the cost is logged with no firm under `preset_test:<use case>`. Tailoring runs its
 first step (analyse), so a test costs one call rather than five."""
 import asyncio
 import json
+from types import SimpleNamespace
 
 from backend.ai.config import AiConfig
 from backend.ai.modules import PRESET_MODULES
@@ -79,7 +80,46 @@ async def _classify(cfg: AiConfig, sample: dict) -> dict:
     return {"category": result.category, "confidence": result.confidence, "probabilities": result.probabilities}
 
 
-_RUNNERS = {"resume_parse": _parse, "search_titles": _titles, "resume_tailor": _tailor, "email_classification": _classify}
+async def _autofill_route(cfg: AiConfig, _sample: dict) -> dict:
+    from backend.candidates.autofill_assist import infer
+    from backend.candidates.autofill_catalogue import ROUTE_SCHEMA, catalogue_of, parse_results, question_of, route_payload
+
+    catalogue = catalogue_of([{"key": "current-title", "answer": "Junior Developer"}], "fictional-resume", ())
+    field = question_of({"id": "q1", "label": "What job title do you currently hold?", "kind": "text",
+                         "section": "employment", "options": []}, ())
+    if field is None:
+        raise ValueError("The fictional test question is outside the routing catalogue")
+    payload = route_payload(catalogue, [field])
+    result = await infer(cfg.module, cfg, None, payload, ROUTE_SCHEMA, purpose="preset_test:autofill_routing")
+    decision = parse_results(result, [field], catalogue)["q1"]
+    if decision["action"] == "invalid":
+        raise ValueError("Invalid test routing response")
+    return result
+
+
+async def _autofill_draft(cfg: AiConfig, _sample: dict) -> dict:
+    from backend.candidates.autofill_assist import infer
+    from backend.candidates.autofill_draft import build_grounded_draft, grounded_draft_schema, validated_grounded_draft
+
+    content = {"projects": [{"bullets": [{"text": "Built a Python tool that checked inventory data for missing identifiers."}]}]}
+    job = SimpleNamespace(title="Software Developer", company="Example Studio", description="Build data quality tools.")
+    payload = build_grounded_draft("Describe a project using Python to check the quality of input data.",
+                                   content, [], job, 500, str)
+    if payload is None:
+        raise ValueError("The fictional test draft has no supporting evidence")
+    result = await infer(cfg.module, cfg, None, payload, grounded_draft_schema(),
+                         purpose="preset_test:autofill_draft")
+    return validated_grounded_draft(result, payload)
+
+
+_RUNNERS = {
+    "resume_parse": _parse,
+    "search_titles": _titles,
+    "resume_tailor": _tailor,
+    "email_classification": _classify,
+    "autofill_routing": _autofill_route,
+    "autofill_draft": _autofill_draft,
+}
 
 
 async def run_test(cfg: AiConfig, sample: dict) -> dict:

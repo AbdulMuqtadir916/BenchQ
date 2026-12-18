@@ -8,11 +8,16 @@ import type { BankEntry, JobSummary } from "./types";
  * the board its address is on. Null when neither says, as for a job saved by hand from an employer's or an applicant
  * tracking system's page: that doesn't tell how the job was found, so the saved answer, or the BDE, decides. */
 
+/** The answer for a job found on a board BenchQ can't name. */
+export const JOB_BOARD = "Job board";
+
 const FROM_SOURCE: [RegExp, string][] = [
   [/linkedin/, "LinkedIn"], [/indeed/, "Indeed"], [/zip_?recruiter/, "ZipRecruiter"], [/glassdoor/, "Glassdoor"],
   [/(^|_)dice($|_)/, "Dice"], [/monster/, "Monster"], [/careerbuilder/, "CareerBuilder"], [/simplyhired/, "SimplyHired"],
   [/wellfound|(^|_)angel(list)?($|_)/, "Wellfound"], [/builtin/, "Built In"], [/naukri/, "Naukri"], [/jobright/, "Jobright"],
   [/levels_?fyi/, "Levels.fyi"], [/google/, "Google"],
+  // FreeHire lists jobs from many boards, and forms never offer it by name (2026-12-13).
+  [/freehire/, JOB_BOARD],
 ];
 const COMPANY_PAGE = /^(direct|playwright_)/;
 /** Boards by their address. Google isn't here: careers.google.com is Google's own careers page. */
@@ -21,7 +26,7 @@ const FROM_HOST: [RegExp, string][] = [
   [/(^|\.)glassdoor\.[a-z.]+$/, "Glassdoor"], [/(^|\.)dice\.com$/, "Dice"], [/(^|\.)monster\.[a-z.]+$/, "Monster"],
   [/(^|\.)careerbuilder\.com$/, "CareerBuilder"], [/(^|\.)simplyhired\.com$/, "SimplyHired"],
   [/(^|\.)(wellfound\.com|angel\.co)$/, "Wellfound"], [/(^|\.)builtin[a-z]*\.com$/, "Built In"], [/(^|\.)naukri\.com$/, "Naukri"],
-  [/(^|\.)jobright\.ai$/, "Jobright"], [/(^|\.)levels\.fyi$/, "Levels.fyi"],
+  [/(^|\.)jobright\.ai$/, "Jobright"], [/(^|\.)levels\.fyi$/, "Levels.fyi"], [/(^|\.)freehire\.me$/, JOB_BOARD],
 ];
 
 export function jobSite({ source, url }: Partial<Pick<JobSummary, "source" | "url">>): string | null {
@@ -38,8 +43,10 @@ export function jobSite({ source, url }: Partial<Pick<JobSummary, "source" | "ur
  * the saved answer stays. */
 export function withJobSite(bank: BankEntry[], job: Partial<Pick<JobSummary, "source" | "url">>): BankEntry[] {
   const site = jobSite(job);
-  if (!site) return bank;
   const saved = new Set(indexBankByType(bank).get("referral-source") ?? []);
-  const answer: BankEntry = { id: `key:${REFERRAL}`, question: "How did you hear about us?", answer: site, category: "OTHER", key: REFERRAL };
+  // A job BenchQ can't place (saved from an employer's page, or with no source) was most likely found on a job board: the
+  // form gets "Job board", or "Other" where it has no such option, unless the candidate saved an answer (2026-12-13).
+  if (!site && saved.size) return bank;
+  const answer: BankEntry = { id: `key:${REFERRAL}`, question: "How did you hear about us?", answer: site ?? JOB_BOARD, category: "OTHER", key: REFERRAL };
   return [...bank.filter((entry) => !saved.has(entry)), answer];
 }

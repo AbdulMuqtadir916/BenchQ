@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { addJob, getCandidateJob, getSavedApplications, getSession } from "./api";
+import { addJob, getCandidateJob, getSavedApplications, getSession, markApplied, postingText } from "./api";
 
 /** The backend's RFC 9457 error bodies (step 4b): `failureOf` shows `detail` for a refused request and its own words
  * for a 5xx. */
@@ -13,6 +13,27 @@ async function failure(status: number, body: object): Promise<Error & { status?:
 }
 
 afterEach(() => { vi.unstubAllGlobals(); });
+
+const job = { id: "app", candidate_id: "candidate", status: "saved", title: "Engineer", company: "Example",
+  location: null, url: null, status_revision: 7 };
+const appliedField = { label: "Title", value: "Engineer", required: true, source: "autofill" as const };
+
+it("retries the specific legacy validation refusal with the same application command", async () => {
+  const send = vi.fn().mockResolvedValueOnce(Response.json({ detail: "Invalid form data." }, { status: 400 }))
+    .mockResolvedValueOnce(Response.json(job));
+  vi.stubGlobal("fetch", send);
+  await markApplied(job, { fields: [{ ...appliedField, origin: "saved" }] }, "resume");
+  const [[url, first], [retryUrl, retry]] = send.mock.calls;
+  expect(retryUrl).toBe(url);
+  expect(JSON.parse(retry.body)).toEqual({ ...JSON.parse(first.body), form_data: { fields: [appliedField] } });
+});
+
+it.each([403, 409])("never retries a refused or stale command (%s)", async status => {
+  const send = problem(status, { detail: "Invalid form data." });
+  vi.stubGlobal("fetch", send);
+  await expect(markApplied(job, { fields: [{ ...appliedField, origin: "saved" }] })).rejects.toMatchObject({ status });
+  expect(send).toHaveBeenCalledTimes(1);
+});
 
 it("says on every request to BenchQ that it comes from the extension", async () => {
   const send = vi.fn(async () => Response.json({ principal: null }));
@@ -86,6 +107,18 @@ it("reads a saved job's posting with what its page stated, for its details page"
     requisitionId: "R1", logoUrl: "https://reddit.example/logo.png" });
 });
 
+it("sends what the page states about the employer with Add job, and reads it back with the saved job (2026-12-10)", async () => {
+  vi.stubGlobal("chrome", { storage: { local: { set: async () => undefined, get: async () => ({}) } } });
+  const profile = { website: "https://acme.example/", industry: "Payments" };
+  const send = vi.fn().mockResolvedValueOnce(Response.json({ id: "a1", title: "Engineer", company: "Acme", status: "saved" }))
+    .mockResolvedValueOnce(Response.json({ id: "p1", title: "Engineer", company: "Acme", location: null, apply_url: null, company_profile: profile }));
+  vi.stubGlobal("fetch", send);
+  await addJob("c1", { title: "Engineer", company: "Acme", url: "https://jobs.example/42", isJobPage: true, description: "Build things.",
+    location: null, companyProfile: profile });
+  expect(JSON.parse(send.mock.calls[0]![1].body).job.company_profile).toEqual(profile);
+  expect((await getCandidateJob("f1", "c1", "p1")).companyProfile).toEqual(profile);
+});
+
 describe("reading the backend's error body", () => {
   it("shows the detail of a 422 problem, not its field errors", async () => {
     const detail = "BenchQ couldn't take this as it was sent. Refresh the page and try again.";
@@ -117,5 +150,21 @@ describe("reading the backend's error body", () => {
       type: "about:blank", title: "Unauthorized", status: 401, detail: "Sign in again.", code: "SESSION_EXPIRED", request_id: "r4",
     });
     expect(error.message).toBe("SESSION_EXPIRED");
+  });
+});
+
+describe("the posting Capture job details saves (2026-12-08)", () => {
+  const description = "We build payment services in Java and Spring Boot for a fast-growing fintech team.";
+
+  it("takes the page's description as it is when it names the job", () => {
+    expect(postingText({ title: "Java Developer", company: "Acme", description: `Java Developer\n${description}` })).toBe(`Java Developer\n${description}`);
+  });
+
+  it("leads with the page's title and company when the description doesn't name the title", () => {
+    expect(postingText({ title: "Senior Engineer", company: "Acme", description })).toBe(`Senior Engineer\nAcme\n\n${description}`);
+  });
+
+  it("has nothing to save from a page without a description", () => {
+    expect(postingText({ title: "Senior Engineer", company: "Acme", description: "Short." })).toBeNull();
   });
 });

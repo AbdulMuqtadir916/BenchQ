@@ -24,6 +24,7 @@ import SettingsDrawer from "./SettingsDrawer";
 import CandidatePicker from "./CandidatePicker";
 import AutofillPanel from "./autofill/AutofillPanel";
 import AppliedPage from "./autofill/AppliedPage";
+import AppliedJobDetails from "./autofill/AppliedJobDetails";
 import type { ApplicationContextStatus } from "./autofill/use-resumes";
 import { connectionFor, sendToBackground } from "./autofill/connection-store";
 import { forgetForm } from "./autofill/form-memory";
@@ -35,6 +36,7 @@ import { forgetTabs } from "./autofill/use-autofill";
 import { fillContext, pendingPicks } from "./autofill/pending-fill";
 import PanelNotice from "./PanelNotice";
 import { forgetPostings } from "./autofill/use-posting";
+import { forgetKeptDescriptions } from "./autofill/use-keep-description";
 import AddJobCard, { forgetJobDrafts } from "./autofill/AddJobCard";
 import { useTabConnection } from "./autofill/use-tab-connection";
 import type { AppliedForm } from "./autofill/types";
@@ -164,6 +166,8 @@ function App() {
     localStorage.getItem("benchq-theme") === "dark" ? "dark" : "light",
   );
   const [activeTab, setActiveTab] = useState<JobTab>("saved");
+  // An applied job whose details page is open over the list (2026-12-10), for the candidate it was opened for.
+  const [detailsFor, setDetailsFor] = useState<{ jobId: string; candidateId: string } | null>(null);
   // The account and settings drawer, and the button it opens from (focus goes back there).
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const userButton = useRef<HTMLButtonElement>(null);
@@ -240,6 +244,7 @@ function App() {
     localStorage.removeItem("benchq-selected-candidate");
     forgetTabs();
     forgetPostings();
+    forgetKeptDescriptions();
     setError("Your BenchQ session ended. Sign in again.");
     void sendToBackground({ type: "clear-connections" });
   }, []);
@@ -269,6 +274,12 @@ function App() {
       void sendToBackground({ type: "disconnect-tab", tabId: connectedTabId });
     if (connectedJobId !== null) forgetForm(connectedJobId);
   }, [connectedTabId, connectedJobId, connection]);
+  // The job card's Disconnect, and an expired job, close the job's tab: the page goes with it (closing it ends the
+  // connection too, background.ts), and the panel shows the candidate's jobs again (2026-12-08).
+  const closeConnectedTab = useCallback(() => {
+    disconnectTab();
+    if (connectedTabId !== null) void chrome.tabs.remove(connectedTabId).catch(() => undefined);
+  }, [connectedTabId, disconnectTab]);
   const candidateAccessLost = useCallback(() => {
     disconnectTab();
     setError(
@@ -418,6 +429,7 @@ function App() {
           forgetTabs();
           forgetJobDrafts();
           forgetPostings();
+          forgetKeptDescriptions();
           setAppliedResult(null);
           await refresh();
         }
@@ -540,6 +552,20 @@ function App() {
       );
   };
   const openJobLink = (job: Application) => {
+    if (job.status === "applied") {
+      // An applied job opens its own details page here, not its posting's site (2026-12-10).
+      return (
+        <button
+          type="button"
+          data-slot="job-details"
+          data-job={job.id}
+          className={OPEN_JOB_BUTTON}
+          onClick={() => setDetailsFor({ jobId: job.id, candidateId: job.candidate_id ?? "" })}
+        >
+          Job details
+        </button>
+      );
+    }
     if (isConnectable(job)) {
       return (
         <button
@@ -572,6 +598,17 @@ function App() {
   const selectedCandidate =
     candidates.find((candidate) => candidate.id === selectedCandidateId) ??
     null;
+  // Another candidate picked meanwhile: the details page is that job's candidate's, so it closes.
+  if (detailsFor && detailsFor.candidateId !== selectedCandidateId) setDetailsFor(null);
+  const detailsJob = detailsFor && activeTab === "applied"
+    ? appliedJobs.find((job) => job.id === detailsFor.jobId) ?? null : null;
+  const closeJobDetails = () => {
+    const id = detailsFor?.jobId;
+    setDetailsFor(null);
+    // Back where the BDE was: that job's "Job details" button.
+    requestAnimationFrame(() => Array.from(document.querySelectorAll<HTMLButtonElement>("[data-slot='job-details']"))
+      .find((each) => each.dataset.job === id)?.focus());
+  };
   const redirectedJob = !connection && !loadingJobs && sourceRedirectId && sourceCandidateId === selectedCandidate?.id
     ? jobs.find((job) => job.id === sourceRedirectId && job.candidate_id === sourceCandidateId && job.status === "saved") : null;
   const addGeneration = sessionGeneration.current;
@@ -630,7 +667,16 @@ function App() {
       </PanelNotice>}
       {addJobCard}
       {/* On a job's page the panel adds that job: the candidate and the job alone, no Saved or Applied under them. */}
-      {!(isAddJobShown && addJobCard) && (
+      {!(isAddJobShown && addJobCard) && (detailsJob ? (
+        <AppliedJobDetails
+          key={detailsJob.id}
+          job={detailsJob}
+          firmId={session?.principal.firm_id ?? null}
+          userId={session?.principal.user_id ?? ""}
+          onBack={closeJobDetails}
+          onSessionExpired={expireSession}
+        />
+      ) : (
         <>
           <JobTabs
             active={activeTab}
@@ -740,7 +786,7 @@ function App() {
             )}
           </div>
         </>
-      )}
+      ))}
     </>
   );
   return (
@@ -941,7 +987,7 @@ function App() {
               <AutofillPanel
                 // One panel per tab and job: a tab connected to another job starts afresh (its own form memory, next pages
                 // off until the BDE runs Autofill for that job).
-                key={`${connection.tabId}:${connection.applicationId}`}
+                key={`${connection.tabId}:${connection.applicationId}:${connection.generation ?? ""}`}
                 connection={connection}
                 tabUrl={
                   activeBrowserTab?.id === connection.tabId
@@ -975,6 +1021,7 @@ function App() {
                     : undefined
                 }
                 onDisconnect={disconnectTab}
+                onCloseTab={closeConnectedTab}
                 onSessionExpired={expireSession}
                 onAccessLost={candidateAccessLost}
               />

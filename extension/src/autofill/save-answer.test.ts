@@ -14,6 +14,12 @@ const own = (question: string, answer: string): BankEntry => ({ id: `custom:${qu
 const none = new Map<string, unknown>();
 
 describe("saving a typed answer for next time (07 Q58)", () => {
+  it("never offers to save an education answer: the Education records give them (2026-12-10)", () => {
+    expect(saveOffer(typed("Do you have a Bachelor's degree in Physics?", "Yes"), [], none)).toBeNull();
+    expect(saveOffer(typed("University", "JNTU"), [fixed("education-school", "Osmania")], none)).toBeNull();
+    expect(saveOffer(typed("Graduation year", "2019"), [], none)).toBeNull();
+  });
+
   it("keeps a question BenchQ has no kind for in the form's own words", () => {
     expect(saveOffer(typed("Why do you want to work here?", "Their payments work."), [], none)).toEqual({
       label: "Save for next time", change: { add: { "Why do you want to work here?": "Their payments work." } },
@@ -54,12 +60,13 @@ describe("saving a typed answer for next time (07 Q58)", () => {
   });
 
   it("saves a field of one of BenchQ's questions as an edit of its key, with the built answer shown (Q20)", () => {
-    const bank = [fixed("email", "ravi@old.test")];
-    expect(saveOffer(typed("Email", "ravi@new.test"), bank, new Map([["email", "ravi@old.test"]]))).toEqual({
-      label: "Update the saved answer (ravi@old.test → ravi@new.test)",
-      change: { edit: { email: "ravi@new.test" }, built: { email: "ravi@old.test" } },
+    const bank = [{ ...fixed("professional-title", "Engineer"), question: "What is your professional title?" }];
+    expect(saveOffer(typed("What is your professional title?", "Lead Engineer"), bank, new Map([["professional-title", "Engineer"]]))).toEqual({
+      label: "Update the saved answer (Engineer → Lead Engineer)",
+      change: { edit: { "professional-title": "Lead Engineer" }, built: { "professional-title": "Engineer" } },
     });
-    expect(saveOffer(typed("Email", "ravi@new.test"), [], none)).toMatchObject({ change: { built: { email: null } } });
+    expect(saveOffer(typed("Email", "ravi@new.test"), [], none)).toBeNull();
+    expect(saveOffer(typed("Full name", "Other Name"), [], none)).toBeNull();
   });
 
   it("offers nothing for what BenchQ works out, keeps away from, or can't read", () => {

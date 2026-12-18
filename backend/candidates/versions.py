@@ -15,6 +15,8 @@ permission checked under the lock can't change before the commit. Nothing here c
   the row stays with `deleted_at`, out of every list and the workflow, so its text and its number are kept.
 """
 import copy
+import hashlib
+import json
 import uuid
 from dataclasses import dataclass, field
 from datetime import date
@@ -180,9 +182,28 @@ def version_json(row: Resume, *, with_content: bool = False) -> dict:
 def opened_json(row: Resume, candidate, *, with_autofill: bool = False, editor: bool = False) -> dict:
     """One version as it is opened: its content and, with `with_autofill` (`?autofill=true`), its autofill, built
     for this read (`autofill.merged`: nothing is written), as the Autofill screen reads it with `editor`. Only these
-    answers carry it, never the list or a save."""
-    out = version_json(row, with_content=True)
-    return {**out, "autofill": autofill.merged(candidate, row, editor=editor)} if with_autofill else out
+    answers carry it, never the list or a save. The name and email are the candidate's, whatever an older version
+    stored (07 Q68; a version saved before they changed showed others, 2026-12-10)."""
+    out = {**version_json(row, with_content=True), **fixed_identity(candidate)}
+    if with_autofill:
+        out["autofill"] = autofill.merged(candidate, row, editor=editor)
+        if not editor:
+            from backend.candidates.autofill_catalogue import custom_key
+            from backend.candidates.autofill_skills import skill_index
+            import os
+            for answer in out["autofill"]:
+                if answer["kind"] == autofill.CUSTOM:
+                    answer["routing_key"] = custom_key(row.id, answer["question"])
+            out["skill_index"] = skill_index(out)
+            ai_enabled = os.getenv("BENCHQ_AUTOFILL_AI") == "on"
+            out["autofill_features"] = {"routing": ai_enabled,
+                                        "routing_version": 2,
+                                        "drafts": ai_enabled and os.getenv("BENCHQ_AUTOFILL_DRAFTS") == "on",
+                                        "draft_context": True}
+            if ai_enabled:
+                out["autofill_features"].update(contextual=True, context_revision=hashlib.sha256(
+                    json.dumps(out["autofill"], sort_keys=True, default=str).encode()).hexdigest())
+    return out
 
 
 def base_json(base: BaseResume, number: int) -> dict:
@@ -336,15 +357,40 @@ def _family(db, candidate, row: Resume) -> list[Resume]:
     return [item for item in newest.values() if item.id != row.id]
 
 
+def load_country_rights(db, candidate):
+    """One stable owner across base switches, promotions and soft deletes. Only read
+    this reserved key, never expose the anchor resume or copy it into new versions."""
+    anchor = scoped(db, Resume, candidate.firm_id).filter(
+        Resume.candidate_id == candidate.id, Resume.category == "BASE"
+    ).order_by(Resume.created_at, Resume.id).first()
+    candidate._country_rights = (anchor.autofill or {}).get("country-rights") if anchor else None
+    return anchor
+
+
 def save_autofill(db, actor: User, candidate, row: Resume, change: dict, *, only_this: bool, today: date) -> int:
     """`change` (from `autofill.checked_change`) made to `row`'s autofill in place, with no new version (07 Q7), and,
     unless `only_this`, to the rest of its résumé that still answers as `row` did (`autofill.change`). One activity
     entry names the questions, never the answers. How many versions changed."""
     before = autofill.shown(candidate, row, today)
     changed = 0
+    ordinary = change
+    if "country-rights" in change["edit"]:
+        anchor = load_country_rights(db, candidate)
+        if anchor is None:
+            raise autofill.Refused("A base resume is required.")
+        rights = change["edit"]["country-rights"]
+        if rights != candidate._country_rights:
+            anchor.autofill = {**(anchor.autofill or {}), "country-rights": rights}
+            candidate._country_rights = rights
+            changed = 1
+        ordinary = {**change, "edit": {k: v for k, v in change["edit"].items() if k != "country-rights"}}
     for target in [row, *([] if only_this else _family(db, candidate, row))]:
-        entries = autofill.change(candidate, target, change, before, today, is_opened=target is row)
+        if not any(ordinary.values()):
+            break
+        entries = autofill.change(candidate, target, ordinary, before, today, is_opened=target is row)
         if entries is not None:
+            if "country-rights" in (target.autofill or {}):
+                entries["country-rights"] = target.autofill["country-rights"]
             target.autofill = entries
             changed += 1
     if changed:
@@ -363,7 +409,9 @@ def save_autofill(db, actor: User, candidate, row: Resume, change: dict, *, only
 
 def save_version(db, actor: User, candidate, source: Resume, submitted: dict) -> Saved:
     """The next version of `source`'s résumé with `submitted` as its content (§4.3)."""
-    if not _same_identity(candidate, submitted):
+    # The candidate's name and email, or the ones an older version still carries (opened before they changed): the
+    # save takes the candidate's either way (2026-12-10). Any other name or email is refused.
+    if not (_same_identity(candidate, submitted) or _same_identity(source, submitted)):
         raise _bad("The candidate's name and email can't be changed.")
     before = content_of(source)
     content = {**_with_ids(before, submitted), **fixed_identity(candidate)}

@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Tag } from "@/components/ui/tag";
 import type { TreeLabels } from "@/components/app/resumes/base-folder";
 import { DownloadPdfButton } from "./download-pdf";
+import { DownloadWordButton } from "./download-word";
 import { MoreMenu, type MoreItem } from "./more-menu";
 import { copyCount, updatedLine, type ResumeCard as Card } from "./resume-cards";
 import { JobCopies, Reveal, VersionList } from "./resume-versions";
@@ -67,6 +68,7 @@ export function ResumeCard({ card, labels, candidateName, actions, onMakeJobCopy
             <>
               <Button asChild variant="secondary" size="sm"><Link href={toHref("resumes.studio", { id: latest.id }, { mode: "view" })} aria-label={`View ${title}`}>View</Link></Button>
               <DownloadPdfButton versionId={latest.id} fileName={`${candidateName} · ${title}`} label={`Download ${title} as PDF`} />
+              <DownloadWordButton candidateId={node.base.candidateId} versionId={latest.id} fileName={`${candidateName} · ${title}`} label={`Download ${title} as Word`} />
             </>
           ) : null}
           <MoreMenu label={`More actions for ${title}`} items={more} />

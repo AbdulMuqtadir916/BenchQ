@@ -27,4 +27,11 @@ describe("the Autofill screen's DTO (docs/02 §8.4)", () => {
     expect(toAutofillChangeBody({ edit: { "pay-rate": 90 }, built: { "pay-rate": 85 }, reset: [], add: {}, remove: [], onlyThis: true }))
       .toEqual({ edit: { "pay-rate": 90 }, built: { "pay-rate": 85 }, reset: [], add: {}, remove: [], only_this: true });
   });
+
+  it("maps the opt-in guard without adding an edit for unchanged locations", () => {
+    const previous = { "address-country": "US", "address-region": "TX", "address-city": null };
+    const change = { edit: { "address-city": "Plano" }, built: previous, answered: previous, reset: [], add: {}, remove: [] };
+    expect(toAutofillChangeBody({ ...change, onlyThis: true, locationGuard: true }))
+      .toEqual({ ...change, only_this: true, location_guard: true });
+  });
 });

@@ -50,6 +50,11 @@ export function usePosting(firmId: string | null, userId: string, candidateId: s
   return { posting, retry };
 }
 
+/** Forget one posting the panel read, so its next look reads it again: BenchQ changed it (2026-12-10). */
+export function forgetPosting(firmId: string, userId: string, candidateId: string, postingId: string) {
+  read.delete(JSON.stringify([firmId, userId, candidateId, postingId]));
+}
+
 /** What the panel's memory of postings loses when the panel closes or the BDE signs out. */
 export function forgetPostings() {
   sessionGeneration += 1;

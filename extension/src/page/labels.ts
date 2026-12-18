@@ -7,7 +7,21 @@ const SKIPPED_TAGS = new Set(["INPUT", "SELECT", "TEXTAREA", "BUTTON", "OPTION",
   "TEMPLATE", "UL"]);
 const CONTROLS = "input, select, textarea";
 export const PLACEHOLDER_OPTION = /^(select|choose|please select|please choose|--|—|none selected)/i;
+/** A dropdown's placeholder, which is never a question: "Select...", "Choose an option", "Please select", "-- Select --"
+ * (2026-12-10). "Select your degree" is a question. */
+const PLACEHOLDER_TEXT = /^[-–—\s]*(?:(?:please\s+)?(?:select|choose|pick)(?:\s+(?:one|an?\s+option|an?\s+answer|an?\s+item|from\s+the\s+list))?|none\s+selected)[\s.…:–—-]*$/i;
+export const isPlaceholderText = (text: string) => PLACEHOLDER_TEXT.test(text.trim());
+/** The parts of a custom dropdown that show its placeholder or its picked value inside its own box (React Select and the
+ * like): their text is the dropdown's, never the question's. */
+const WIDGET_TEXT = /placeholder|single-?value|multi-?value|selected-?value|value-?container|indicator/i;
+/** A question's help text, drawn between the question and its control (Ashby's descriptions, 2026-12-11). */
+const HELP_TEXT = /description|help-?text|hint/i;
 const MAX_LABEL = 300;
+/** A question may run longer than a label: Lever's immigration and office questions pass 300 characters, and one cut off
+ * there read as "Unlabeled field" (Match Group, 2026-12-11). */
+const MAX_QUESTION = 700;
+/** An element's class, as text: an SVG's `className` is an object. */
+const classOf = (element: Element) => element.getAttribute("class") ?? "";
 const MAX_DEPTH = 4;
 const MAX_HEADING_DEPTH = 6;
 const MAX_DATA_ATTRS = 200;
@@ -27,7 +41,10 @@ export function textOf(node: Node): string {
   if (node.nodeType !== Node.ELEMENT_NODE) return "";
   const element = node as Element;
   if (SKIPPED_TAGS.has(element.tagName.toUpperCase()) || element.getAttribute("aria-hidden") === "true") return "";
-  const nodes = Array.from(element.childNodes).filter((node) => node.nodeType !== Node.COMMENT_NODE && isShown(node));
+  // A slot shows what it is handed, not its own fallback: SmartRecruiters writes its dropdown options so (2026-12-11).
+  const slotted = element.tagName === "SLOT" ? (element as HTMLSlotElement).assignedNodes() : [];
+  const nodes = (slotted.length ? slotted : Array.from(element.childNodes))
+    .filter((node) => node.nodeType !== Node.COMMENT_NODE && isShown(node));
   // Text nodes side by side are one run of text: React writes "+1" as "+" and "1". Elements are separate words.
   const joint = (index: number) => (index > 0 && (nodes[index]!.nodeType !== Node.TEXT_NODE
     || nodes[index - 1]!.nodeType !== Node.TEXT_NODE) ? " " : "");
@@ -95,15 +112,64 @@ function ownLabel(element: HTMLElement): string {
  * past one belongs to that control. */
 function nearbyText(element: Element): string {
   let node: Element | null = element;
-  for (let depth = 0; node && depth < MAX_DEPTH && !node.matches("form, body"); depth += 1) {
+  // A custom dropdown's input sits a few boxes deep inside its own (React Select: input, its container, the value
+  // container, the control, the dropdown), so its question is further out (2026-12-10).
+  const deepest = element.matches("[role='combobox'], [aria-autocomplete]") ? MAX_DEPTH + 3 : MAX_DEPTH;
+  // A dropdown drawn as an empty button over its box shows its picked value beside the button, with nothing in its
+  // class to say so (Duolingo's careers form: "Yes" became the question once picked, 2026-12-10).
+  const picked = isDropdown(element) ? shownValue(element as HTMLElement) : "";
+  // The help text met first: a <label> above it is the question; anything else leaves the help text as the words.
+  let help = "";
+  const words = (text: string) => (text.length <= MAX_LABEL || (text.length <= MAX_QUESTION && text.includes("?")) ? text : "");
+  for (let depth = 0; node && depth < deepest && !node.matches("form, body"); depth += 1) {
     for (let previous = node.previousElementSibling; previous; previous = previous.previousElementSibling) {
-      if (previous.matches(CONTROLS) || previous.querySelector(CONTROLS)) return "";
+      if (previous.matches(CONTROLS) || previous.querySelector(CONTROLS)) return words(help);
       const text = collapse(textOf(previous));
-      if (text) return text.length <= MAX_LABEL ? text : "";
+      // A dropdown's own placeholder or picked value sits just before its input: the question is further out.
+      if (!text || isPlaceholderText(text) || WIDGET_TEXT.test(classOf(previous)) || (picked && text === picked)) continue;
+      if (!help && HELP_TEXT.test(classOf(previous))) {
+        help = text;
+        continue;
+      }
+      if (!help) return words(text);
+      const control = previous.matches("label") ? (previous as HTMLLabelElement).control : undefined;
+      return words(control === null || (control && element.contains(control)) ? text : help);
     }
     node = node.parentElement;
   }
+  return words(help);
+}
+
+const isDropdown = (element: Element) => element.matches("[role='combobox'], [aria-haspopup='listbox']");
+/** Everything a person fills in or opens: a box with another of these in it holds more than one field. */
+const FILLABLE = "input:not([type='hidden']), select, textarea, button, [role='combobox'], [aria-haspopup], [contenteditable='true']";
+
+/** A <label for> that names the box a control sits in rather than the control: Duolingo's careers form labels the group
+ * around a dropdown's button (2026-12-10). Only a box holding just this one control counts. */
+function boxLabel(element: Element): string {
+  let node = element.parentElement;
+  for (let depth = 0; node && depth < MAX_DEPTH && !node.matches("form, body"); depth += 1) {
+    if (Array.from(node.querySelectorAll(FILLABLE)).some((other) => other !== element)) return "";
+    const named = node.id ? (node.getRootNode() as ParentNode).querySelector(`label[for="${node.id.replace(/["\\]/g, "\\$&")}"]`) : null;
+    if (named) return textOf(named);
+    node = node.parentElement;
+  }
   return "";
+}
+
+/** The words an empty dropdown button is laid over: the box it covers shows the picked value (Duolingo's careers form,
+ * 2026-12-10). Words beside the button, not under it, are a question. A page not laid out (a test's) counts all. */
+function coveredText(control: HTMLElement): string {
+  const box = control.parentElement;
+  if (!box || box.querySelector("label") || Array.from(box.querySelectorAll(FILLABLE)).some((other) => other !== control)) return "";
+  const area = control.getBoundingClientRect();
+  const isUnder = (element: Element) => {
+    if (area.width === 0 && area.height === 0) return true;
+    const { left, top, width, height } = element.getBoundingClientRect();
+    const [x, y] = [left + width / 2, top + height / 2];
+    return x >= area.left && x <= area.right && y >= area.top && y <= area.bottom;
+  };
+  return collapse(Array.from(box.children).filter((child) => child !== control && isUnder(child)).map(textOf).join(" "));
 }
 
 /** What an upload is for, when its own label doesn't say: the group around it, or a heading in the block that holds it. */
@@ -127,16 +193,20 @@ function holdsSeveralFields(element: Element): boolean {
   return root instanceof ShadowRoot && root.querySelectorAll("input, select, textarea").length > 1;
 }
 
+/** Text that may name a field: not a dropdown's placeholder. */
+const unlessPlaceholder = (text: string | null) => (text && !isPlaceholderText(text) ? text : "");
+
 export function rawLabel(element: HTMLElement): string {
-  const own = collapse(ownLabel(element));
+  const own = unlessPlaceholder(collapse(ownLabel(element)));
   // An upload's own label is often just its button: "Attach".
   const isVague = (element as HTMLInputElement).type === "file" && (!own || UPLOAD_BUTTON.test(own));
   return (isVague && uploadPurpose(element))
     || own
+    || unlessPlaceholder(collapse(boxLabel(element)))
     // A component holding several fields names them all: each field's own words come first there.
-    || (holdsSeveralFields(element) ? nearbyText(element) || hostLabel(element) : hostLabel(element) || nearbyText(element))
-    || element.getAttribute("placeholder")
-    || element.getAttribute("title")
+    || unlessPlaceholder(holdsSeveralFields(element) ? nearbyText(element) || hostLabel(element) : hostLabel(element) || nearbyText(element))
+    || unlessPlaceholder(element.getAttribute("placeholder"))
+    || unlessPlaceholder(element.getAttribute("title"))
     || "";
 }
 
@@ -232,7 +302,14 @@ export function optionLabel(input: HTMLInputElement): string {
 /** What a custom dropdown shows. Its value sits beside the input, which only holds search text. */
 export function shownValue(control: HTMLElement): string {
   const plain = (text: string) => (PLACEHOLDER_OPTION.test(text) ? "" : text);
-  if (control.tagName !== "INPUT") return plain(collapse(textOf(control)));
+  if (control.tagName !== "INPUT") {
+    // A button that keeps its placeholder beside the pick ("Select answer" | "No", Carvana's): the pick (2026-12-14).
+    const picked = Array.from(control.querySelectorAll<HTMLElement>("[class*='value' i], [id$='selected' i], [class*='selected' i]"))
+      .map((part) => collapse(textOf(part))).find((text) => text && !PLACEHOLDER_OPTION.test(text));
+    if (picked) return picked;
+    const own = collapse(textOf(control));
+    return plain(own || (isDropdown(control) ? coveredText(control) : ""));
+  }
   const typed = (control as HTMLInputElement).value.trim();
   if (typed) return typed;
   const box = control.closest("[class*='__control'], [class*='-control']");
@@ -271,6 +348,8 @@ const FILE_NAME = /\S\.(?:pdf|docx?|rtf|odt|txt)$/i;
 /** The file an upload shows when the page keeps it beside an emptied input, as a chip after the upload (07 Q53). */
 export function shownFileName(input: HTMLInputElement): string {
   for (const box of uploadBoxes(input)) {
+    // A box with another upload in it shows that one's chip: Ashby's empty cover letter read as holding the résumé (2026-12-11).
+    if (Array.from(box.querySelectorAll("input[type=file]")).some((other) => other !== input)) break;
     const walker = box.ownerDocument.createTreeWalker(box, NodeFilter.SHOW_TEXT);
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
       const text = collapse(node.textContent ?? "");

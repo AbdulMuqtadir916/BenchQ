@@ -1,9 +1,11 @@
-import { BENCHQ_URL, getSavedApplications, getSession } from "./api";
+import { BENCHQ_URL, getSavedApplications, getSession, saveCandidateJob } from "./api";
+import { captureLinkedInDescription } from "./linkedin-capture";
 import { isJobLink, isSameJob } from "./autofill/job-link";
 import { connectionFor, connectionKey, connectionWrites, countConnectionWrite, sourceCandidateKey, sourceJobKey, type SourceCandidate } from "./autofill/connection-store";
 
 /** Connects the opened tab to the saved job: the link's candidate's, or, from a page without one, the one candidate who
- * has it saved. With no such job the tab stays unconnected and the panel offers Add job. */
+ * has it saved. A link that names its job and candidate saves the job when it isn't saved yet (2026-12-10). With no such
+ * job the tab stays unconnected and the panel offers Add job. */
 async function connectSource(tabId: number, source: URL, jobId: string | undefined, candidateId: string | undefined) {
   const writesBefore = connectionWrites(tabId);
   // A tab that already has a connection keeps it: Open source only connects a tab that has none. Read after the count,
@@ -12,6 +14,7 @@ async function connectSource(tabId: number, source: URL, jobId: string | undefin
   const { principal } = await getSession();
   if (principal.kind !== "firm" || principal.role !== "BDE") return;
   // The website saves the application while the source opens: look again for about nine seconds.
+  let toSave = Boolean(jobId && candidateId);
   for (const delay of [0, 300, 1000, 2500, 5000]) {
     if (delay) await new Promise(resolve => setTimeout(resolve, delay));
     const jobs = await getSavedApplications(candidateId);
@@ -21,7 +24,15 @@ async function connectSource(tabId: number, source: URL, jobId: string | undefin
     // More than one match won't settle by waiting.
     if (matches.length > 1) return;
     const job = matches[0];
-    if (!job) continue;
+    if (!job) {
+      // Not saved: a BenchQ site from before the website saved it on Open source (the store's), or a save that failed.
+      // The extension saves it, once; a save the website makes meanwhile is the same application (2026-12-10).
+      if (toSave) {
+        toSave = false;
+        await saveCandidateJob(candidateId!, jobId!).catch(() => undefined);
+      }
+      continue;
+    }
     const connection = connectionFor(job, principal.user_id);
     const frames = await chrome.webNavigation.getAllFrames({ tabId });
     const currentUrl = frames?.find(frame => frame.frameId === 0)?.url;
@@ -41,7 +52,7 @@ async function connectSource(tabId: number, source: URL, jobId: string | undefin
     // A connection made for this tab meanwhile (the BDE picked a job) wins. The check and the write are one step.
     if (connectionWrites(tabId) !== writesBefore) return;
     countConnectionWrite(tabId);
-    await chrome.storage.session.set({ [connectionKey(tabId)]: { ...connection, tabId, confirmedHosts: [] } });
+    await chrome.storage.session.set({ [connectionKey(tabId)]: { ...connection, tabId, generation: crypto.randomUUID(), confirmedHosts: [] } });
     return;
   }
 }
@@ -91,6 +102,16 @@ export function installAssistant() {
       void chrome.runtime.sendMessage({ type: "panel-window", windowId }).then(isOpen => respond(isOpen === true), () => respond(false));
     } else if (message.type === "assistant-open") {
       void chrome.sidePanel.open({ windowId }).then(() => respond(true), () => respond(false));
+    } else if (message.type === "linkedin-preview-loaded" && sender.url && new URL(sender.url).origin === BENCHQ_URL
+      && sender.tab.id !== undefined && typeof message.url === "string" && typeof message.postingId === "string") {
+      // What happened goes back to the BenchQ page (source-click.js), which shows it once BenchQ confirms (2026-12-10).
+      void captureLinkedInDescription(sender.tab.id, message.url, message.postingId).then(
+        (outcome) => respond(outcome ? { outcome } : null),
+        (error: unknown) => {
+          const status = (error as { status?: unknown } | null)?.status;
+          respond({ outcome: "failed", status: typeof status === "number" ? status : null });
+        },
+      );
     } else if (message.type === "source-click" && sender.url && new URL(sender.url).origin === BENCHQ_URL && typeof message.url === "string") {
       let source: URL;
       try { source = new URL(message.url); } catch { return false; }

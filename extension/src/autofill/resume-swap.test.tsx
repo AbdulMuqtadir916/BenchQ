@@ -107,7 +107,7 @@ it("replaces both document chips through restored uploads and preserves the pick
 
   const noop = () => {};
   const view = <AutofillPanel connection={connection} firmId="firm" candidateName="Jane Example"
-    applying={false} isApplied={false} onDisconnect={noop} onSessionExpired={noop} onAccessLost={noop} />;
+    applying={false} isApplied={false} onDisconnect={noop} onCloseTab={noop} onSessionExpired={noop} onAccessLost={noop} />;
   const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
   const click = (selector: string) => act(async () => {
     const button = shadow.querySelector<HTMLButtonElement>(selector);
@@ -139,6 +139,12 @@ it("replaces both document chips through restored uploads and preserves the pick
     root = createRoot(shadow);
     await act(async () => { root.render(view); });
     await act(async () => { finishAnswers(); });
+    await advance(1_000);
+    // The pick fills nothing and clears nothing (2026-12-10), even in a panel opened again meanwhile: Autofill comes
+    // back, and its press swaps the résumé.
+    expect(removed).toEqual([]);
+    expect(form.querySelector<HTMLInputElement>("#email")?.value).toBe("old@example.test");
+    await click("[data-slot='autofill-run']");
     for (let step = 0; step < 20; step += 1) await advance(1_000);
     expect(removed).toEqual(["Jane Example - Senior Analyst.pdf"]);
     expect(uploads.map(({ name }) => name)).toEqual(["Jane Example - Senior Analyst.pdf", "First cover letter.pdf", "Jane Example - Analytics Engineer.pdf"]);

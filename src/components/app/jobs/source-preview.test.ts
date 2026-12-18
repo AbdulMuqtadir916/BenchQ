@@ -38,3 +38,15 @@ describe("the source preview (docs/02 §6.z): the description comes from the one
     expect(html).toContain("Loading the job description");
   });
 });
+
+it("opens LinkedIn through the normal source link when the description is missing", () => {
+  const linkedin = { ...listItem, provenance: { ...listItem.provenance, sourceUrl: "https://www.linkedin.com/jobs/view/123" } };
+  const html = renderToString(createElement(QueryClientProvider, { client: new QueryClient() },
+    createElement(FirmProvider, { firm: FIRM } as ComponentProps<typeof FirmProvider>,
+      createElement(SourcePreview, { job: linkedin, portal: "LINKEDIN", candidateId: "cand_01" }))));
+  expect(html).toContain("Open on LinkedIn");
+  expect(html).toContain(`data-benchq-job="${linkedin.id}"`);
+  expect(html).toContain('data-candidate="cand_01"');
+  expect(html).toContain(`data-benchq-linkedin-preview="${linkedin.id}"`);
+  expect(html).not.toContain("Capture job details");
+});

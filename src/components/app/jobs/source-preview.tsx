@@ -5,6 +5,7 @@ import type { Job } from "@/lib/schemas/job";
 import { formatPostedAge } from "@/lib/format/timezone";
 import { jobLocation } from "@/lib/format/job";
 import { useJob } from "@/lib/hooks/use-jobs";
+import { useLinkedInDescriptionNotice } from "@/lib/hooks/use-linkedin-description-notice";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tag } from "@/components/ui/tag";
@@ -32,7 +33,9 @@ export function SourcePreview({ job, portal, candidateId, onOpenSource = null }:
             <PortalLogo portal="COMPANY" domain={job.company.domain} size={40} />
             <div><h3 className="text-h2 text-[var(--color-text)]">{job.title}</h3><p className="mt-0.5 text-sm text-[var(--color-text-2)]">{job.company.name} · {jobLocation(job)}</p><p className="mt-1 inline-flex items-center gap-1 text-caption text-[var(--color-text-3)]"><Clock3 size={12} />{job.postedAt ? `Posted ${formatPostedAge(job.postedAt)}` : "Posting date not given"}{job.applicantCount ? ` · ${job.applicantCount} applicants` : ""}</p></div>
           </div>
-          {portal === "LINKEDIN" && sourceUrl ? <LinkedInFrame url={sourceUrl} title={job.title} /> : <Description job={job} portal={portal} />}
+          {portal === "LINKEDIN" && sourceUrl ? (
+            <LinkedInFrame url={sourceUrl} title={job.title} postingId={job.id} />
+          ) : <Description job={job} portal={portal} />}
           {job.requirements.length > 0 ? (
             <div className="mt-6 flex flex-wrap gap-1.5 border-t border-[var(--color-border)] pt-4">
               {job.requirements.slice(0, 8).map((requirement) => <Tag key={requirement.id} tone={requirement.kind === "MANDATORY" ? "blue" : "neutral"}>{requirement.value}</Tag>)}
@@ -49,10 +52,12 @@ export function SourcePreview({ job, portal, candidateId, onOpenSource = null }:
  * Apply extension lifts that for frames BenchQ opens ("Posting preview", on by default). Without the extension the
  * frame stays blank, so "Open on LinkedIn" is always beside it. BenchQ never fetches LinkedIn postings (Q114).
  */
-function LinkedInFrame({ url, title }: { url: string; title: string }) {
+function LinkedInFrame({ url, title, postingId }: { url: string; title: string; postingId: string }) {
+  // The extension keeps the description it reads here when BenchQ has none: a toast says so once BenchQ confirms it.
+  useLinkedInDescriptionNotice(postingId);
   return (
     <div className="space-y-2">
-      <iframe src={url} title={`LinkedIn posting: ${title}`} loading="lazy"
+      <iframe src={url} title={`LinkedIn posting: ${title}`} loading="lazy" data-benchq-linkedin-preview={postingId}
         className="h-screen w-full rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface)]" />
       <p className="text-caption text-[var(--color-text-3)]">
         Shown by the BenchQ Autofill Apply extension (Posting preview). Blank? Turn it on in the extension, or open it on LinkedIn.

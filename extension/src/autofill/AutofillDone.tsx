@@ -1,11 +1,15 @@
-import { button, WARNING } from "../ui";
+import { CARD, button } from "../ui";
 import { documentOf } from "./documents";
 import { filledValue } from "./form-memory";
-import { CHECK } from "./icons";
+import { ALERT_ICON, CHECK, EYE_ICON } from "./icons";
 import { needsYou } from "./ReviewList";
 import type { ReviewRow } from "./types";
 
 const DONE = "flex items-center gap-1 text-caption font-[550] text-[var(--color-success-fg)] [&_svg]:size-[var(--icon-sm)] [&_svg]:flex-none";
+/** The reminder after every run, in the primary tint: BenchQ fills, the BDE checks and submits (2026-12-14). */
+const REVIEW = "flex items-start gap-2 rounded-[var(--radius-md)] border border-[color-mix(in_srgb,var(--color-primary)_22%,transparent)] bg-[var(--color-primary-subtle)] px-2.5 py-2 text-caption font-[550] text-[var(--color-primary-subtle-fg)] [&_svg]:mt-px [&_svg]:size-[var(--icon-sm)] [&_svg]:flex-none";
+const MISSING = `${CARD} grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-3 p-3`;
+const MISSING_MARK = "grid size-8 place-items-center rounded-[var(--radius-sm)] bg-[var(--color-warning-bg)] text-[var(--color-warning-fg)] [&_svg]:size-[var(--icon-md)]";
 
 type AutofillDoneProps = {
   /** What the run filled. */
@@ -36,10 +40,17 @@ export default function AutofillDone({ filled, rows, attached, attachedShown = f
     kept ? `${kept} kept as ${kept === 1 ? "it was" : "they were"}` : ""].filter(Boolean).join(" · ");
   return <div className="grid gap-1.5 empty:hidden">
     <p data-slot="autofill-done" className={`${DONE} sr-only`} role="status">{CHECK}{summary}</p>
+    <p data-slot="autofill-done-review" className={REVIEW}>{EYE_ICON}<span>Review every answer on the form before you submit.</span></p>
     {onForm && <p data-slot="autofill-done-file" className="sr-only">Resume attached: {onForm}</p>}
-    {isResumeMissing && <div data-slot="autofill-done-no-file" className={WARNING} role="alert">
-      <p className="mb-1.5">The resume isn&apos;t on the form yet. Attach it by hand.</p>
-      {upload && <button type="button" className={button("secondary", "compact")} onClick={() => onGoTo(upload)}>Go to field</button>}
+    {isResumeMissing && <div data-slot="autofill-done-no-file" className={MISSING} role="alert">
+      <span className={MISSING_MARK} aria-hidden="true">{ALERT_ICON}</span>
+      <div className="grid min-w-0 content-center gap-1">
+        <p className="text-sm font-[650] text-[var(--color-text)]">The resume isn&apos;t on the form yet.</p>{" "}
+        <p className="text-caption text-[var(--color-text-2)]">Attach it by hand.</p>
+      </div>
+      {upload && <button type="button" data-slot="autofill-done-go"
+        className={`${button("secondary", "compact")} col-start-2 justify-self-start`}
+        onClick={() => onGoTo(upload)}>Go to field</button>}
     </div>}
   </div>;
 }

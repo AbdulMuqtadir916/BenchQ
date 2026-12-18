@@ -73,7 +73,7 @@ async def call_llm(prompt: str, system: str, max_tokens: int = 1200,
                    api_key: str | None = None, effort: str | None = None,
                    response_format: dict | None = None, reasoning_off: bool = False,
                    use_fallback: bool = True, retry_cut_off: bool = False,
-                   attempt_timeout: float | None = None) -> dict:
+                   attempt_timeout: float | None = None, max_attempts: int = 4, report_cost: bool = False) -> dict:
     """Route to the configured LLM provider with retry + automatic fallback; provider/model/api_key/effort override the Primary for this call when given, else fall back to the llm_* settings.
 
     The rest are off by default, so every other caller behaves as before (the résumé parser turns them on,
@@ -84,8 +84,11 @@ async def call_llm(prompt: str, system: str, max_tokens: int = 1200,
     - `use_fallback=False`: the llm_fallback_* model is never called (it wouldn't carry the strict format).
     - `retry_cut_off`: a reply cut off at the output cap is a failed attempt, retried.
     - `attempt_timeout`: seconds per attempt; running out raises LLMDeadlineError, with no further attempts.
+    - `max_attempts=1`: one attempt only; on OpenRouter the SDK's own retries are off too (Autofill).
+    - `report_cost`: OpenRouter only: the reply's usage carries OpenRouter's own charge (`cost`) and the cached input
+      (`cache_read_tokens`, out of `input_tokens`), for the call log. Off for every other caller (Autofill, 2026-12-10).
     """
-    MAX_ATTEMPTS = 4
+    MAX_ATTEMPTS = max_attempts
     BACKOFF_BASE = 2  # seconds: 2, 4, 8
 
     db = SessionLocal()
@@ -112,6 +115,10 @@ async def call_llm(prompt: str, system: str, max_tokens: int = 1200,
     # Passed on only when set, so a call without them is dispatched exactly as before.
     options = {k: v for k, v in (("response_format", response_format), ("reasoning_off", reasoning_off),
                                  ("retry_cut_off", retry_cut_off)) if v}
+    if provider == "openrouter" and MAX_ATTEMPTS == 1:
+        options["no_sdk_retry"] = True
+    if provider == "openrouter" and report_cost:
+        options["report_cost"] = True
 
     # Try primary with retries
     last_primary_err = None
@@ -321,7 +328,7 @@ async def _dispatch(provider: str, model: str, api_key: str,
                     prompt: str, system: str, max_tokens: int,
                     cached_prefix: str | None = None, effort: str = "",
                     response_format: dict | None = None, reasoning_off: bool = False,
-                    retry_cut_off: bool = False) -> dict:
+                    retry_cut_off: bool = False, no_sdk_retry: bool = False, report_cost: bool = False) -> dict:
     """Route to the correct provider; only `claude_api` supports prompt caching, others get cached_prefix concatenated into the prompt (no cache discount). `effort` reaches only the providers in REASONING_EFFORTS. The strict format and reasoning-off are OpenRouter's (see call_llm)."""
     if response_format is not None or reasoning_off:
         if provider != "openrouter":
@@ -352,7 +359,9 @@ async def _dispatch(provider: str, model: str, api_key: str,
             extra["reasoning"] = {"enabled": False}
         return await _call_openai(combined, system, model, api_key, max_tokens,
                                   base_url=OPENROUTER_BASE_URL, extra_body=extra or None, effort=effort,
-                                  response_format=response_format, retry_cut_off=retry_cut_off)
+                                  response_format=response_format, retry_cut_off=retry_cut_off,
+                                  **({"no_sdk_retry": True} if no_sdk_retry else {}),
+                                  **({"report_cost": True} if report_cost else {}))
     elif provider == "lmstudio":
         # LM Studio serves an OpenAI-compatible API on :1234; no key (client wants a non-empty string).
         # Override with LMSTUDIO_BASE_URL when the backend is containerized (e.g. http://host.docker.internal:1234/v1).
@@ -752,12 +761,18 @@ async def _call_antigravity_cli(prompt: str, system: str, model: str, max_tokens
 
 async def _call_openai(prompt: str, system: str, model: str, api_key: str, max_tokens: int,
                        base_url: str | None = None, extra_body: dict | None = None, effort: str = "",
-                       response_format: dict | None = None, retry_cut_off: bool = False) -> dict:
+                       response_format: dict | None = None, retry_cut_off: bool = False, no_sdk_retry: bool = False,
+                       report_cost: bool = False) -> dict:
     """Call the OpenAI API, or any OpenAI-compatible endpoint via base_url."""
     client = _openai_client(api_key, base_url)  # base_url=None → OpenAI default
+    if no_sdk_retry:
+        client = client.with_options(max_retries=0)
     kwargs = _openai_kwargs(max_tokens, effort, base_url)
     if extra_body:
         kwargs["extra_body"] = {**kwargs.get("extra_body", {}), **extra_body}
+    if report_cost:
+        # OpenRouter's usage accounting: the reply's usage then says what the call was charged.
+        kwargs["extra_body"] = {**kwargs.get("extra_body", {}), "usage": {"include": True}}
     if response_format is not None:
         kwargs["response_format"] = response_format
     response = await client.chat.completions.create(
@@ -777,6 +792,8 @@ async def _call_openai(prompt: str, system: str, model: str, api_key: str, max_t
         raise NonRetryableLLMError(
             f"{model} used the whole output cap on reasoning and returned no text; lower the reasoning effort")
     usage = response.usage
+    if report_cost:
+        return {"text": text, "usage": _reported_usage(usage)}
     return {
         "text": text,
         "usage": {
@@ -786,6 +803,18 @@ async def _call_openai(prompt: str, system: str, model: str, api_key: str, max_t
             "cache_write_tokens": 0,
         },
     }
+
+
+def _reported_usage(usage) -> dict:
+    """OpenRouter's usage with its accounting on: the input read from its cache counted apart from the rest (so a price
+    list estimate prices it at the cache rate), and the charge it reports, when it reports one."""
+    prompt = getattr(usage, "prompt_tokens", 0) or 0
+    cached = getattr(getattr(usage, "prompt_tokens_details", None), "cached_tokens", 0) or 0
+    cached = min(max(int(cached), 0), prompt)
+    cost = getattr(usage, "cost", None)
+    reported = {"cost": float(cost)} if isinstance(cost, (int, float)) and not isinstance(cost, bool) and cost >= 0 else {}
+    return {"input_tokens": prompt - cached, "output_tokens": getattr(usage, "completion_tokens", 0) or 0,
+            "cache_read_tokens": cached, "cache_write_tokens": 0, **reported}
 
 
 async def _call_ollama(prompt: str, system: str, model: str, max_tokens: int) -> dict:

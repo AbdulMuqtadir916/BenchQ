@@ -16,14 +16,20 @@ const FIELDS: Record<string, SampleField[]> = {
   email_classification: [{ name: "subject", label: "Sample subject" }, { name: "body", label: "Sample email", isLong: true }],
 };
 
-/** Whether a use case has a test run here; the admin assistant is tried in the Ask AI panel. */
-export const hasTestRun = (useCaseKey: string) => useCaseKey in FIELDS;
+const BUILT_IN_SAMPLES: Readonly<Record<string, string>> = {
+  autofill_routing: "The sample asks for a worker’s current job title. The expected match is current-title.",
+  autofill_draft: "The sample asks for a short description of a fictional Python project that checks inventory data.",
+};
 
-/** A preset on a pasted sample (08 Q7): no firm data, nothing saved, the cost logged as a platform test. */
+/** Whether a use case has a test run here; the admin assistant is tried in the Ask AI panel. */
+export const hasTestRun = (useCaseKey: string) => Object.hasOwn(FIELDS, useCaseKey) || Object.hasOwn(BUILT_IN_SAMPLES, useCaseKey);
+
+/** A preset on a sample (08 Q7), with its cost logged as a platform test. */
 export function TestRunDialog({ useCase, preset, onClose }: { useCase: AiUseCase; preset: AiPreset; onClose: () => void }) {
   const run = useAiTestRun(preset.id);
   const [sample, setSample] = useState<TestSample>({});
   const fields = FIELDS[useCase.key] ?? [];
+  const builtInSample = BUILT_IN_SAMPLES[useCase.key];
   const isReady = fields.every((field) => sample[field.name]?.trim());
 
   return (
@@ -32,7 +38,7 @@ export function TestRunDialog({ useCase, preset, onClose }: { useCase: AiUseCase
       wide
       onClose={onClose}
       title={`Test ${preset.name}`}
-      description={<p>Use made-up or anonymized text. Nothing is saved.{useCase.key === "resume_tailor" ? " This runs the first tailoring step." : ""}</p>}
+      description={<p>{builtInSample ?? "Use made-up or anonymized text. Nothing is saved."}{useCase.key === "resume_tailor" ? " This runs the first tailoring step." : ""}</p>}
       confirmLabel="Run test"
       pendingLabel="Running…"
       isPending={run.isPending}

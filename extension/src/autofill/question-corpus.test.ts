@@ -90,9 +90,10 @@ const filled = () => {
 };
 
 describe("common application questions", () => {
-  it("all fill, but the three a guard keeps for the BDE: a travel share, a named place, yearly pay from an hourly rate", () => {
+  it("uses the saved travel limit and keeps named commute and incompatible salary questions manual", () => {
+    expect(filled().find(row => row.field.label === "Are you willing to travel up to 25%?")?.proposed).toBe("Yes");
     expect(filled().filter(({ status }) => status !== "ready").map(({ field: { label } }) => label)).toEqual([
-      "Current Salary", "Are you willing to travel up to 25%?", "Can you reliably commute to Atlanta, GA?",
+      "Current Salary", "Can you reliably commute to Atlanta, GA?", "Veteran Status",
     ]);
   });
 
@@ -106,7 +107,7 @@ describe("common application questions", () => {
       "Have you ever been convicted of a felony?": "No", "Are you a current or former government employee?": "No",
       "Do you have any relatives employed at Acme?": "No", "Security clearance": "No", "Willingness to travel": "Up to 25%",
       Languages: "English, Telugu", "Preferred work arrangement": "Remote, Hybrid", "Field of Study": "Computer Science", GPA: "3.8",
-      "Race/Ethnicity": "Asian", "Veteran Status": "I am not a protected veteran", "Disability Status": "No, I don't have a disability",
+      "Race/Ethnicity": "Asian", "Veteran Status": undefined, "Disability Status": "No, I don't have a disability",
       Pronouns: "She/her", "Minimum acceptable hourly rate": "$70/hr", "Expected hourly rate": "$85/hr",
     });
   });

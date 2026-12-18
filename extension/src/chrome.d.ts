@@ -38,8 +38,9 @@ declare const chrome: {
     /** The tab this extension page runs in; undefined in the side panel. */
     getCurrent(): Promise<ChromeTab | undefined>;
     update(tabId: number, options: { active: boolean }): Promise<ChromeTab>;
+    remove(tabId: number): Promise<void>;
     onActivated: ChromeEvent<(info: { tabId: number; windowId: number }) => void>;
-    onUpdated: ChromeEvent<(tabId: number, change: { url?: string }) => void>;
+    onUpdated: ChromeEvent<(tabId: number, change: { url?: string; status?: string }) => void>;
     onRemoved: ChromeEvent<(tabId: number) => void>;
     onReplaced: ChromeEvent<(addedTabId: number, removedTabId: number) => void>;
   };
@@ -78,7 +79,7 @@ declare const chrome: {
     onChanged: ChromeEvent<(changes: Record<string, unknown>, area: string) => void>;
   };
   webNavigation: {
-    getAllFrames(details: { tabId: number }): Promise<{ frameId: number; url: string }[] | null>;
+    getAllFrames(details: { tabId: number }): Promise<{ frameId: number; parentFrameId?: number; url: string }[] | null>;
     onCreatedNavigationTarget: ChromeEvent<(details: { sourceTabId: number; tabId: number }) => void>;
     onCommitted: ChromeEvent<(details: FrameDetails & { url: string; transitionType: string }) => void>;
     onCompleted: ChromeEvent<(details: FrameDetails) => void>;

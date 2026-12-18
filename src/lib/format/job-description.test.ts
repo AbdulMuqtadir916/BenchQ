@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { describeJob } from "./job-description";
+import { describeJob, splitAboutCompany } from "./job-description";
 
 // Made-up postings in the shapes real ones arrive in (no real posting in the repo).
 const PLAIN_PARAGRAPHS = [
@@ -70,5 +70,22 @@ describe("describeJob: the structure a plain-paragraph posting already has", () 
       ["facts", ""], ["heading", "Role Overview"], ["paragraph", ""], ["heading", "Key Responsibilities"], ["bullets", 2],
       ["heading", "Desired Skills"], ["bullets", 3],
     ]);
+  });
+});
+
+describe("the description's part about the employer (2026-12-10)", () => {
+  const text = ["About the role:", "Build payment systems.", "About Acme Bank:", "Acme Bank serves 2 million customers.",
+    "Founded in 1990.", "Requirements:", "- Five years of Java"].join("\n");
+
+  it("is split from the rest, so it shows once, in the company's card", () => {
+    const { about, rest } = splitAboutCompany(describeJob(text), "Acme Bank");
+    expect(about).toBe("Acme Bank serves 2 million customers.\nFounded in 1990.");
+    expect(rest.filter((block) => block.kind === "heading").map((block) => block.kind === "heading" && block.text)).toEqual(["About the role", "Requirements"]);
+  });
+
+  it("is \"About us\" or \"Who we are\" too, never \"About the role\"; a description without one keeps everything", () => {
+    expect(splitAboutCompany(describeJob("Who we are:\nA bank.\nResponsibilities:\n- Test"), "Other").about).toBe("A bank.");
+    const plain = describeJob("About the role:\nBuild things.");
+    expect(splitAboutCompany(plain, "Acme")).toEqual({ about: null, rest: plain });
   });
 });

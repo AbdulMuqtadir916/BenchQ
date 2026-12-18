@@ -79,6 +79,15 @@ def _posted(value: str) -> str:
 _Amount = Annotated[float, Field(gt=0, le=10_000_000), AfterValidator(lambda value: int(value) if value.is_integer() else value)]
 
 
+class AddedCompany(BaseModel):
+    """What the employer's page states about it (2026-12-10), each only when stated: kept in the posting's `content`."""
+    website: Annotated[str, StringConstraints(strip_whitespace=True, max_length=2048), AfterValidator(_http_url)] | None = None
+    about: Annotated[str, StringConstraints(strip_whitespace=True, max_length=2000)] | None = None
+    industry: Annotated[str, StringConstraints(strip_whitespace=True, max_length=120)] | None = None
+    size: Annotated[str, StringConstraints(strip_whitespace=True, max_length=60)] | None = None
+    headquarters: Annotated[str, StringConstraints(strip_whitespace=True, max_length=200)] | None = None
+
+
 class AddedJob(BaseModel):
     """A job the BDE adds for a candidate (the add-job plan, decided 2026-11-11), as job search PR 2 (#124) captures one:
     `manual` (by hand) or `extension`, whose description may be the employer's HTML."""
@@ -102,6 +111,8 @@ class AddedJob(BaseModel):
     # The employer's logo its page shows (2026-11-28): an http(s) link, kept so the extension shows the job with it.
     logo_url: Annotated[str, StringConstraints(strip_whitespace=True, max_length=2048),
                         AfterValidator(_http_url)] | None = None
+    # What the page states about the employer (2026-12-10): its website, about, industry, size, headquarters.
+    company_profile: AddedCompany | None = None
 
     @model_validator(mode="after")
     def _pay_holds_together(self):

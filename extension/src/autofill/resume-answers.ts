@@ -21,7 +21,7 @@ import type { BankEntry } from "./types";
 
 const ISO_DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
 /** Lists whose items hold commas of their own. */
-const PLACE_LISTS = new Set(["preferred-locations"]);
+const PLACE_LISTS = new Set(["relocation-cities", "preferred-locations"]);
 const CATEGORIES: Record<string, string> = {
   "work-auth-status": "WORK_AUTH", "work-auth-expiry": "WORK_AUTH", "visa-sponsorship": "WORK_AUTH", "visa-transfer": "WORK_AUTH",
   [WORK_AUTHORIZED]: "WORK_AUTH", "pay-rate": "COMPENSATION", "floor-rate": "COMPENSATION", "start-date": "AVAILABILITY", "notice-period-days": "AVAILABILITY",
@@ -68,7 +68,7 @@ function workedOut(bank: BankEntry[]): BankEntry[] {
 }
 
 /** The résumé's schools and jobs, one record each in the résumé's order (#132): `education-history` and `work-history`. */
-export type HistoryRecords = { education: Record<string, unknown>[]; work: Record<string, unknown>[] };
+export type HistoryRecords = { pay?: Record<string, unknown>[]; rights?: Record<string, unknown>[]; projects?: Record<string, unknown>[]; education: Record<string, unknown>[]; work: Record<string, unknown>[] };
 
 export function historyOf(entries: unknown): HistoryRecords {
   const list = Array.isArray(entries) ? entries : [];
@@ -76,7 +76,11 @@ export function historyOf(entries: unknown): HistoryRecords {
     const answer = (list.find((entry) => (entry as { key?: unknown } | null)?.key === key) as { answer?: unknown } | undefined)?.answer;
     return Array.isArray(answer) ? answer.filter((item): item is Record<string, unknown> => typeof item === "object" && item !== null) : [];
   };
-  return { education: recordsOf("education-history"), work: recordsOf("work-history") };
+  const pay = recordsOf("regional-pay");
+  const rights = recordsOf("country-rights");
+  const projects = recordsOf("projects");
+  return { ...(pay.length ? {pay} : {}), ...(rights.length ? { rights } : {}), ...(projects.length ? { projects } : {}),
+    education: recordsOf("education-history"), work: recordsOf("work-history") };
 }
 
 /** The answers in `entries`, as the network gave them: anything that isn't a question with an answer is skipped, and a
@@ -87,17 +91,26 @@ export function answersFromResume(entries: unknown): BankEntry[] {
   const asked = new Set<string>();
   for (const entry of entries) {
     if (!entry || typeof entry !== "object") continue;
-    const { question, answer, key, also } = entry as { question?: unknown; answer?: unknown; key?: unknown; also?: unknown };
+    const { question, answer, key, also, routing_key } = entry as {
+      question?: unknown; answer?: unknown; key?: unknown; also?: unknown; routing_key?: unknown;
+    };
     if (typeof question !== "string" || !question.trim() || asked.has(question.trim())) continue;
     const named = typeof key === "string" && key.trim() ? key.trim() : null;
     const text = textOf(named, answer);
     if (text === null) continue;
     asked.add(question.trim());
-    bank.push(entryOf(question.trim(), text, named));
+    const primary = entryOf(question.trim(), text, named);
+    if (typeof routing_key === "string" && /^custom-[0-9a-f]{32}$/.test(routing_key)) primary.routingKey = routing_key;
+    if (Array.isArray(answer) && answer.every(item => typeof item === "string") && !PLACE_LISTS.has(named ?? "")) {
+      primary.items = answer.map(item => item.trim());
+    }
+    // The server can build this total by rounding work-history months down to whole years.
+    if (named === "years-experience" && entry.kind !== "EDITED") primary.mayBeRoundedDown = true;
+    bank.push(primary);
     for (const wording of Array.isArray(also) ? also : []) {
       if (typeof wording !== "string" || !wording.trim() || asked.has(wording.trim())) continue;
       asked.add(wording.trim());
-      bank.push(entryOf(wording.trim(), text, named, `custom:${wording.trim()}`));
+      bank.push({ ...primary, question: wording.trim(), id: `custom:${wording.trim()}` });
     }
   }
   return [...bank, ...workedOut(bank)];

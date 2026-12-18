@@ -6,7 +6,11 @@ import type { AutofillAnswer, AutofillAnswerType, AutofillChange, AutofillEntry 
  */
 
 /** Whether the user may change an answer here: never a list of records such as the work history (07 Q42). */
-export const isEditable = (entry: AutofillEntry) => entry.type !== "entries";
+/** The candidate's name and email: the candidate profile's, never changed in Autofill (07 Q68). */
+export const isProfileIdentity = (entry: AutofillEntry) => entry.key === "full-name" || entry.key === "email";
+
+export const isEditable = (entry: AutofillEntry) =>
+  (entry.type !== "entries" || entry.key === "country-rights" || entry.key === "regional-pay" || entry.key === "education-history" || entry.key === "work-history") && !isProfileIdentity(entry) && entry.key !== "target-roles";
 
 /** The editor's text for an answer: a list one item per line, yes/no as the choice's value. */
 export function draftOf(answer: AutofillAnswer | undefined): string {
@@ -60,6 +64,14 @@ export function editChange(entry: AutofillEntry, answer: AutofillAnswer, onlyThi
   return { ...nothing(onlyThis), edit: { [key]: answer }, built: { [key]: shown }, answered: { [key]: entry.answer ?? null } };
 }
 
+/** Every given BDE answer back to BenchQ's at once (the Autofill tab footer's Reset, 2026-12-08): one change, so it saves
+ * or fails as one, each with the answer the user was shown. */
+export const resetAllChange = (entries: readonly AutofillEntry[], onlyThis: boolean): AutofillChange => ({
+  ...nothing(onlyThis),
+  reset: entries.map((entry) => entry.key ?? ""),
+  answered: Object.fromEntries(entries.map((entry) => [entry.key ?? "", entry.answer ?? null])),
+});
+
 /** Back to BenchQ's answer: the user's edit goes. Also "Use the new one" for an edit that stopped applying (07 Q15). */
 export const resetChange = (entry: AutofillEntry, onlyThis: boolean): AutofillChange =>
   ({ ...nothing(onlyThis), reset: [entry.key ?? ""], answered: { [entry.key ?? ""]: entry.answer ?? null } });
@@ -68,15 +80,24 @@ export const resetChange = (entry: AutofillEntry, onlyThis: boolean): AutofillCh
 export const keepMineChange = (entry: AutofillEntry, onlyThis: boolean): AutofillChange => editChange(entry, entry.replaced ?? null, onlyThis);
 
 /** A question of the user's own, new or answered again (the same words find it, 07 Q43). */
-export const addChange = (question: string, answer: string, onlyThis: boolean): AutofillChange => ({ ...nothing(onlyThis), add: { [question.trim()]: answer.trim() } });
+export const addChange = (question: string, answer: string, onlyThis: boolean, previous?: AutofillAnswer): AutofillChange => ({
+  ...nothing(onlyThis), add: { [question.trim()]: answer.trim() },
+  ...(previous !== undefined ? { answered: { [question.trim()]: previous } } : {}),
+});
 
 /** A question of the user's own, deleted: with the answer it had when shown, so one changed meanwhile isn't lost unseen. */
 export const removeChange = (entry: AutofillEntry, onlyThis: boolean): AutofillChange =>
   ({ ...nothing(onlyThis), remove: [entry.question], answered: { [entry.question]: entry.answer ?? null } });
 
+const wording = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}_\s]/gu, " ").split(/\s+/).filter(Boolean).join(" ");
+
+export function customAnswer(question: string, entries: readonly AutofillEntry[]): AutofillAnswer {
+  const match = wording(question);
+  return entries.find(entry => entry.kind === "CUSTOM" && [entry.question, ...entry.also].some(text => wording(text) === match))?.answer ?? null;
+}
+
 /** A question the user may add: not blank, not too long, and not in the words of one of BenchQ's (`asked`). */
 export function questionError(question: string, asked: readonly AutofillEntry[]): string | null {
-  const wording = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, " ").split(/\s+/).filter(Boolean).join(" ");
   const value = question.trim();
   if (!value) return "Write the question.";
   if (value.length > 300) return "Keep the question to 300 characters.";

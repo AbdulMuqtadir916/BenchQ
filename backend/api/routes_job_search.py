@@ -331,7 +331,8 @@ def _posting_json(row: JobPosting, with_description: bool) -> dict:
            "employment_type": fields.employment_type if fields else None,
            "skills": list(fields.skills) if fields else [], "is_closed": fields.is_closed if fields else False,
            "h1b_sponsor": fields.h1b_sponsor if fields else False, "remote_mode": remote_mode(fields),
-           "match": _match_json(row)}
+           "match": _match_json(row),
+           "has_job_description": bool(fields and (fields.description or "").strip())}
     if with_description:
         out["description"] = fields.description if fields else ""
         if row.source in ADDED_SOURCES:
@@ -343,6 +344,7 @@ def _posting_json(row: JobPosting, with_description: bool) -> dict:
             out.update({"work_mode": added.work_mode, "salary_min": added.salary_min, "salary_max": added.salary_max,
                         "salary_currency": added.salary_currency, "salary_period": added.salary_period,
                         "requisition_id": added.requisition_id, "logo_url": added.logo_url,
+                        "company_profile": added.company_profile,
                         "description_html": given if row.source == "extension" and isinstance(given, str) else None})
     return out
 
@@ -402,18 +404,20 @@ def paste_posting(firm_id: uuid.UUID, candidate_id: uuid.UUID, posting_id: uuid.
                                                  JobPosting.id == posting_id).first()
     if row is None:
         raise HTTPException(status_code=404, detail="Not found.")
+    db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": _posting_lock(firm_id, row.job_id)})
+    db.refresh(row)
+    copies = scoped(db, JobPosting, firm_id).filter(JobPosting.job_id == row.job_id,
+                                                    JobPosting.source == row.source).populate_existing().with_for_update().all()
     reader = providers.reader_for(row.source)
     fields = reader.read(row.content or {}) if reader else None
-    if fields is None or fields.description:
+    if fields is None or (fields.description or "").strip():
         raise HTTPException(status_code=409, detail="This job already has its posting.")
     if not _mentions(body.text, fields.title, fields.company):
         raise HTTPException(status_code=422, detail="The text doesn't name this job's title or company. Copy the "
                                                     "posting itself.")
-    text = clean_json(body.text)
-    copies = scoped(db, JobPosting, firm_id).filter(JobPosting.job_id == row.job_id,
-                                                    JobPosting.source == row.source).with_for_update().all()
+    description = clean_json(body.text)
     for copy in copies:
-        copy.content = {**(copy.content or {}), "description": text, "_pasted": True}
+        copy.content = {**(copy.content or {}), "description": description, "_pasted": True}
     ledger.record(db, actor=db.get(User, principal.user_id), action="UPDATE", entity_type="job_posting",
                   entity_id=row.id, entity_label=f"{fields.title} at {fields.company}"[:200], firm_id=firm_id,
                   candidate_id=candidate.id, summary="Added the job's posting by hand")
@@ -665,4 +669,8 @@ def get_firm_job(firm_id: uuid.UUID, posting_id: str, principal: Principal = Dep
     out = _job_json(rows, with_description=True)
     # The page is this posting's: its own fields, even when another candidate's copy was seen more recently.
     out.update({k: v for k, v in _posting_json(row, with_description=True).items() if k not in ("candidate_id", "batch_id")})
+    if row.source == "linkedin" and not out["has_job_description"] and principal.kind == "firm":
+        candidate = scoped(db, Candidate, firm_id).filter(Candidate.id == row.candidate_id).first()
+        if candidate is not None and can_manage_resume(principal, candidate):
+            out["posting_candidate_id"] = str(row.candidate_id)
     return out

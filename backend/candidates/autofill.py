@@ -40,11 +40,14 @@ its question out (no empty answers). The Autofill screen asks a floor rate of it
 """
 import json
 import re
+import unicodedata
 from collections.abc import Mapping
 from datetime import date, datetime, timezone
 from decimal import Decimal
+from urllib.parse import urlsplit
 
 from backend.candidates.first_base import WORK_AUTH_LABEL
+from backend.candidates.profile_links import normalize_profile_link
 from backend.candidates.values import dicts, text
 
 # The app's labels for the stored codes (src/lib/constants/work-auth.ts, submission-facts.tsx EMPLOYMENT_LABEL).
@@ -60,6 +63,21 @@ FIXED, EDITED, CUSTOM = "FIXED", "EDITED", "CUSTOM"
 # date format) ends every edit of that question, on every version, once it's deployed. To keep them, the same change
 # rewrites the stored `over` values (a migration).
 QUESTIONS: dict[str, str] = {
+    "relocation-assistance": "Do you need relocation assistance?",
+    "pay-negotiable": "Is your expected pay negotiable?",
+    "full-time-available": "Are you available to work full-time?",
+    "hours-per-week": "How many hours per week can you work?",
+    "overtime-available": "Can you work overtime?",
+    "weekend-available": "Can you work weekends?",
+    "holiday-available": "Can you work holidays?",
+    "shift-availability": "Which shifts can you work?",
+    "driver-license": "Do you have a valid driver's license?",
+    "other-employment": "Do you currently hold another job?",
+    "reliable-internet": "Do you have reliable internet access?",
+    "home-workspace": "Do you have a dedicated home workspace?",
+    "clearance-investigation": "Are you willing to undergo a security clearance investigation?",
+    "prior-termination": "Have you ever been terminated or asked to resign?",
+    "previous-names": "What other names have you used?",
     "full-name": "What is your full name?",
     "email": "What is your email address?",
     "phone": "What is your phone number?",
@@ -70,6 +88,8 @@ QUESTIONS: dict[str, str] = {
     "address-country": "Which country do you live in?",
     "professional-title": "What is your professional title?",
     "summary": "Give a short professional summary.",
+    "why-this-role": "Why are you interested in this role?",
+    "describe-project": "Describe a relevant project.",
     "work-auth-status": "What is your work authorization?",
     "skills": "What are your skills?",
     "current-company": "Who is your current or most recent employer?",
@@ -128,6 +148,42 @@ QUESTIONS: dict[str, str] = {
     "former-employee": "Have you worked for the company before?",
     "accommodations": "Do you need accommodations during the hiring process?",
     "essential-functions": "Can you perform the job's essential functions, with or without reasonable accommodation?",
+    # Asked on real forms (2026-12-12 test, 2026-12-13): screening questions and the candidate's own consent choices.
+    "government-official": "Are you, or is anyone in your immediate family, a current or former government official?",
+    "us-eastern-hours": "Can you work hours that overlap with US Eastern Time?",
+    "clearance-eligible": "Are you eligible to obtain a US security clearance?",
+    "open-source": "Do you have a public record of open-source contributions?",
+    "consent-sms": "Do you agree to receive text messages (SMS) about your application?",
+    "consent-whatsapp": "Do you agree to receive WhatsApp messages about your application?",
+    "consent-marketing": "Do you agree to receive job alerts and marketing emails?",
+    "consent-future-roles": "May the employer keep your application for future openings?",
+    "consent-share-partners": "May the employer share your résumé with its partners?",
+    "consent-ai-notetaker": "Do you agree to AI notetakers in your interviews?",
+    # The Autofill screen's profile questions (decided 2026-12-07): the county, the phone's type, the expected salary's
+    # currency and range, and the countries the candidate wants to work in. Never built: the BDE answers them.
+    "address-county": "What county do you live in?",
+    "phone-type": "What type of phone number is it?",
+    "salary-currency": "In which currency is your expected salary?",
+    "salary-range-min": "What is the lowest annual salary you would accept?",
+    "salary-range-max": "What is the highest annual salary you are looking for?",
+    "sat-score": "What is your SAT score?",
+    "act-score": "What is your ACT score?",
+    "gre-score": "What is your GRE score?",
+    "gmat-score": "What is your GMAT score?",
+    "ielts-score": "What is your IELTS score?",
+    "toefl-score": "What is your TOEFL score?",
+    "office-days": "How many days per week can you work in the office?",
+    "remote-location": "Where will you work remotely from?",
+    "relocation-cities": "Which cities will you relocate to?",
+    "commute-distance": "How far can you commute?",
+    "time-zone": "What is your current time zone?",
+    "preferred-zones": "Which time zones can you work in?",
+    "regional-pay": "Compensation by country",
+    "strongest-language": "What is your strongest programming language?",
+    "skill-proficiency": "Which skills have you used and at what proficiency?",
+    "skill-years": "How many years have you used each skill?",
+    "country-rights": "Work rights by country",
+    "countries-to-work": "Which countries do you want to work in?",
     # Voluntary self-identification (decided 2026-11-11): the profile doesn't hold it, so it's never built; the BDE adds
     # the candidate's own answer on the Autofill screen, for that version. Never logged; the extension leaves these
     # answers out of the form saved with an application (docs/02 §8.1).
@@ -136,9 +192,13 @@ QUESTIONS: dict[str, str] = {
     "race": "What is your race or ethnicity?",
     "hispanic-latino": "Are you Hispanic or Latino?",
     "veteran-status": "What is your veteran status?",
+    # Military service apart from protected-veteran status (2026-12-10): forms ask them as two questions, and an answer
+    # to one doesn't answer the other.
+    "military-service": "What is your military service status?",
     "disability-status": "Do you have a disability?",
     "sexual-orientation": "What is your sexual orientation?",
     "transgender": "Do you identify as transgender?",
+    "lgbtq": "Do you identify as LGBTQ+?",
 }
 YEARS = QUESTIONS["years-experience"]
 
@@ -146,9 +206,25 @@ YEARS = QUESTIONS["years-experience"]
 # texts), number, boolean, date ("YYYY-MM-DD") or entries: a list of records, changed in the résumé itself and never
 # edited here, since an edit's `over` would be a copy of the whole list (07 Q42).
 ANSWER_TYPES: dict[str, str] = {
+    "relocation-assistance": "boolean",
+    "pay-negotiable": "boolean",
+    "full-time-available": "boolean",
+    "hours-per-week": "number",
+    "overtime-available": "boolean",
+    "weekend-available": "boolean",
+    "holiday-available": "boolean",
+    "shift-availability": "texts",
+    "driver-license": "boolean",
+    "other-employment": "boolean",
+    "reliable-internet": "boolean",
+    "home-workspace": "boolean",
+    "clearance-investigation": "boolean",
+    "prior-termination": "boolean",
+    "previous-names": "text",
     "full-name": "text", "email": "text", "phone": "text", "linkedin-url": "text", "github-url": "text",
     "address-city": "text", "address-region": "text", "address-country": "text", "professional-title": "text",
-    "summary": "text", "work-auth-status": "text", "skills": "texts", "current-company": "text", "current-title": "text",
+    "summary": "text", "why-this-role": "text", "describe-project": "text",
+    "work-auth-status": "text", "skills": "texts", "current-company": "text", "current-title": "text",
     "work-history": "entries", "education-degree": "text", "education-field": "text", "education-school": "text",
     "graduation-year": "number", "education-grade": "text",
     "education-history": "entries", "projects": "entries", "awards": "entries", "certifications": "texts",
@@ -165,12 +241,36 @@ ANSWER_TYPES: dict[str, str] = {
     "relative-at-company": "boolean", "former-employee": "boolean", "accommodations": "boolean",
     "essential-functions": "boolean",
     "gender": "text", "pronouns": "text", "race": "text", "hispanic-latino": "text", "veteran-status": "text",
-    "disability-status": "text", "sexual-orientation": "text", "transgender": "text",
+    "address-county": "text", "phone-type": "text", "salary-currency": "text", "salary-range-min": "number",
+    "sat-score": "number",
+    "act-score": "number",
+    "gre-score": "number",
+    "gmat-score": "number",
+    "ielts-score": "number",
+    "toefl-score": "number",
+    "office-days": "number",
+    "remote-location": "text",
+    "relocation-cities": "texts",
+    "commute-distance": "text",
+    "time-zone": "text",
+    "preferred-zones": "texts",
+    "regional-pay": "entries",
+    "strongest-language": "text",
+    "skill-proficiency": "texts",
+    "skill-years": "texts",
+    "country-rights": "entries",
+    "salary-range-max": "number", "countries-to-work": "texts",
+    "disability-status": "text", "sexual-orientation": "text", "transgender": "text", "lgbtq": "text",
+    "military-service": "text",
+    "government-official": "boolean", "us-eastern-hours": "boolean", "clearance-eligible": "boolean", "open-source": "boolean", "consent-sms": "boolean", "consent-whatsapp": "boolean", "consent-marketing": "boolean", "consent-future-roles": "boolean", "consent-share-partners": "boolean", "consent-ai-notetaker": "boolean",
 }
 # Other wordings forms use for a fixed question that has no field type of its own, sent as its `also` on the
 # extension's read (docs/02 §8.1), so the extension matches any of them as it does a saved question's. Wordings live
 # here as data, not in the extension's tables (07 Q35).
 ALSO: dict[str, list[str]] = {
+    "shift-availability": ["Shift availability", "Which shifts are you available to work?"],
+    "weekend-available": ["Are you available to work weekends?"],
+    "hours-per-week": ["How many hours a week can you work?"],
     "visa-transfer": ["Do you need an H-1B transfer?", "Will you require an H1B visa transfer?",
                       "Do you require a visa transfer?"],
     "work-settings": ["Are you open to remote, hybrid or onsite work?", "Work arrangement preference",
@@ -182,12 +282,32 @@ ALSO: dict[str, list[str]] = {
                          "Are you looking for full-time or contract roles?"],
     "preferred-industries": ["Preferred industry", "Which industries are you interested in?"],
     "preferred-locations": ["Which locations are you open to working in?"],
-    "education-field": ["Field of study", "What is your field of study?", "Major", "What was your major?", "Area of study",
+    "education-field": ["What was your major field of study?", "What is your major?", "Field of study", "Field of study", "What is your field of study?", "Major", "What was your major?", "Area of study",
                         "Discipline", "Specialization", "Concentration"],
     "education-grade": ["GPA", "What is your GPA?", "Cumulative GPA", "Overall GPA", "Overall result (GPA)", "CGPA"],
     # How forms ask the floor rate (2026-11-12).
     "floor-rate": ["Floor rate", "What is the lowest rate you would accept?", "Minimum acceptable rate", "Minimum rate",
                    "Lowest acceptable rate", "Minimum hourly rate"],
+    # The Autofill screen's profile questions (2026-12-07).
+    "address-county": ["County", "County of residence", "Current county", "Which county do you live in?"],
+    "phone-type": ["Phone type", "Phone device type", "Type of phone", "Phone number type"],
+    "salary-currency": ["Currency", "Salary currency", "Compensation currency", "Preferred currency"],
+    "salary-range-min": ["Minimum salary", "Salary range minimum", "Minimum expected salary", "Desired salary minimum",
+                         "Expected salary from", "Minimum annual salary"],
+    "salary-range-max": ["Maximum salary", "Salary range maximum", "Maximum expected salary", "Desired salary maximum",
+                         "Expected salary to", "Maximum annual salary"],
+    "countries-to-work": ["Countries where you want to work", "Which countries are you willing to work in?",
+                          "Preferred countries", "Countries you would like to work in"],
+    "government-official": ["Are you a current government official or were you a government official in the last five years?", "Are you a current or former government official?", "Are you a close relative of a government official?", "Are/were you or anyone in your immediate family a government official?", "Are you or a family member a government official?", "Is anyone in your immediate family a government official?"],
+    "us-eastern-hours": ["Can you work hours with meaningful overlap with US Eastern Time (EST)?", "Are you able to work EST hours?", "Can you work Eastern Time hours?"],
+    "clearance-eligible": ["Are you eligible to obtain the security clearance specified in the job description?", "Are you able to obtain a security clearance?"],
+    "open-source": ["Do you have a public track record of open-source contributions?", "Have you contributed to open-source projects?"],
+    "consent-sms": ["Do you give us permission to text you?", "Do you consent to receiving SMS text messages?"],
+    "consent-whatsapp": ["Do you consent to receiving WhatsApp messages?"],
+    "consent-marketing": ["Would you like to receive job alerts?"],
+    "consent-future-roles": ["Would you like to be considered for other roles?", "Would you like us to keep your information for future opportunities?"],
+    "consent-share-partners": ["Please share my resume and contact information with external partners"],
+    "consent-ai-notetaker": ["We may use AI notetakers to transcribe interviews. Do you consent?"],
 }
 # How much one version keeps (docs/02 §8.4): a question, a text answer, a list's items and each item, the questions
 # the user adds.
@@ -453,12 +573,17 @@ def _answers(candidate, version, today: date) -> dict:
     jobs = dicts(v("experiences"))
     schools = dicts(v("educations"))
     latest = _latest_job(jobs)
-    school = _highest_school(schools)
+    def details(item):
+        return item["study"] if isinstance(item.get("study"), dict) else {}
+
+    school = _highest_school([s for s in schools if details(s).get("status") not in
+                              ("Studying", "Incomplete", "Discontinued")] or schools)
 
     answers = {
+        "country-rights": c("_country_rights"),
+        "full-name": text(c("full_name")),
+        "email": text(c("email")),
         # The résumé (this version's own text).
-        "full-name": text(v("full_name")),
-        "email": text(v("email")),
         "phone": text(v("phone")),
         "linkedin-url": text(v("linkedin")),
         "github-url": text(v("github")),
@@ -472,16 +597,17 @@ def _answers(candidate, version, today: date) -> dict:
         "current-company": text(latest.get("company")),
         "current-title": text(latest.get("job_title")),
         "work-history": _entries({
-            "company": text(j.get("company")), "title": text(j.get("job_title")), "location": text(j.get("location")),
+            "employment_type": text(j.get("employment_type")), "company": text(j.get("company")), "title": text(j.get("job_title")), "location": text(j.get("location")),
             "dates": text(j.get("dates")), "start": text(j.get("start")), "end": text(j.get("end")),
             "current": bool(j.get("current")), "bullets": _bullets(j)} for j in jobs if _is_job(j)),
         "education-degree": text(school.get("degree")),
-        "education-field": _field_of_study(school.get("degree")),
+        "education-field": text(details(school).get("major")) or _field_of_study(school.get("degree")),
         "education-school": text(school.get("institution")),
         "graduation-year": _graduation_year(school),
         "education-grade": text(school.get("grade")),
         "education-history": _entries({
-            "degree": text(e.get("degree")), "field": _field_of_study(e.get("degree")), "school": text(e.get("institution")),
+            **{k: text(details(e).get(k)) for k in ("level", "minor", "start", "status", "grading", "scale", "country", "state", "city", "honors")},
+            "degree": text(e.get("degree")), "field": text(details(e).get("major")) or _field_of_study(e.get("degree")), "school": text(e.get("institution")),
             "graduation_date": text(e.get("graduation_date")), "grade": text(e.get("grade"))} for e in schools),
         "projects": _entries({
             "name": text(p.get("name")), "url": text(p.get("url")), "dates": text(p.get("dates")),
@@ -499,7 +625,6 @@ def _answers(candidate, version, today: date) -> dict:
         "visa-transfer": c("needs_transfer"),
         "years-experience": _years(version, candidate, today),
         "primary-role": text(c("primary_role")),
-        "target-roles": _texts(c("target_roles")),
         "pay-rate": _number(c("rate_target")),
         "start-date": _day(c("available_from")),
         "notice-period-days": c("notice_period_days"),
@@ -529,6 +654,7 @@ def entries_of(version) -> dict:
              for entry in (custom if isinstance(custom, list) else [])
              if isinstance(entry, Mapping) and isinstance(entry.get("question"), str) and entry["question"].strip()
              and "answer" in entry]
+    edits, added = _split_military(edits, added)
     return {"edited": edits, "custom": added} if edits or added else {}
 
 
@@ -539,6 +665,36 @@ def _wordings(also) -> list[str]:
 def wording(question: str) -> str:
     """A question as two are compared (07 Q43): without capitals, spacing or punctuation."""
     return " ".join(re.sub(r"[^\w\s]", " ", question.casefold()).split())
+
+
+# Military service became a question of its own on 2026-12-10. Until then a BDE saved a military status as the veteran
+# answer, or added "What is your military service status?" as a question of their own: both are read as the Military
+# service answer (the added question first), and the next save stores them there. A protected-veteran answer stays.
+MILITARY_SERVICE_ANSWERS = frozenset(wording(answer) for answer in (
+    "No military service", "Never served", "Never served in the military", "Never served in the armed forces",
+    "Active Duty", "Currently on active duty", "Active Reserve", "Active reservist", "Inactive Reserve",
+    "Inactive reservist", "Retired Reserve", "Retired reservist", "Reservist", "National Guard", "Retired",
+    "Retired military", "Military retiree", "Veteran", "Former service member", "Transitioning service member",
+    "Unspecified Veteran", "Vietnam Era Veteran", "Vietnam Veteran and Other Protected Veteran"))
+_MILITARY_QUESTIONS = frozenset(wording(question) for question in (
+    "What is your military service status?", "What is your military status?", "Military service status",
+    "Military status", "Military service"))
+
+
+def _split_military(edits: dict, added: list) -> tuple[dict, list]:
+    """`edits` and `added` with an earlier military answer read as the Military service answer (see above)."""
+    edits, added = dict(edits), list(added)
+    if "military-service" not in edits:
+        asked = next((entry for entry in added if wording(entry["question"]) in _MILITARY_QUESTIONS
+                      and isinstance(entry["answer"], str)), None)
+        if asked is not None:
+            added.remove(asked)
+            edits["military-service"] = {"answer": asked["answer"], "over": None}
+    veteran = edits.get("veteran-status")
+    if veteran and isinstance(veteran["answer"], str) and wording(veteran["answer"]) in MILITARY_SERVICE_ANSWERS:
+        del edits["veteran-status"]
+        edits.setdefault("military-service", {"answer": veteran["answer"], "over": veteran.get("over")})
+    return edits, added
 
 
 def _plain(value):
@@ -570,9 +726,20 @@ def merged(candidate, version, today: date | None = None, *, editor: bool = Fals
     built = _answers(candidate, version, today or date.today())
     entries = entries_of(version)
     edits, added = entries.get("edited", {}), entries.get("custom", [])
+    history = edits.get("education-history")
+    if history and _same(history["over"], built.get("education-history")) and history["answer"]:
+        first = history["answer"][0]
+        for key, column in (("education-degree", "degree"), ("education-school", "school"),
+                            ("education-field", "field"), ("education-grade", "grade")):
+            built[key] = built.get(key) or first.get(column)
+        built["graduation-year"] = built.get("graduation-year") or _graduation_year(first)
     out = []
     for key, question in QUESTIONS.items():
-        answer, edit = built.get(key), edits.get(key)
+        # The education answers aren't listed on the Autofill screen: they come from the Education records (2026-12-10).
+        if key == "target-roles" or (editor and key in EDUCATION_KEYS):
+            continue
+        answer = built.get(key)
+        edit = None if key in RESTRICTED_ANSWERS or key in EDUCATION_KEYS else edits.get(key)
         typed = {"type": ANSWER_TYPES[key]} if editor else {}
         worded = {"also": ALSO[key]} if key in ALSO and not editor else {}
         if edit is not None and _same(edit["over"], answer):
@@ -583,11 +750,19 @@ def merged(candidate, version, today: date | None = None, *, editor: bool = Fals
             out.append({**fixed, "replaced": edit["answer"]} if edit is not None else fixed)
     # A question the user added in words a fixed question took later shows only while that one has no answer: each
     # question once.
-    shown = {entry["question"] for entry in out if entry["answer"] is not None}
-    own = [entry for entry in added if entry["question"] not in shown]
+    def fixed_wordings(entry):
+        return {wording(q) for q in [entry["question"], *ALSO.get(entry["key"], [])]}
+
+    shown = {q for entry in out if entry["answer"] is not None for q in fixed_wordings(entry)}
+    own = []
+    for entry in added:
+        if wording(entry["question"]) in shown | RESTRICTED_WORDINGS or education_question(entry["question"]):
+            continue
+        own.append({**entry, "also": [q for q in entry["also"]
+                                      if wording(q) not in RESTRICTED_WORDINGS and not education_question(q)]})
     # The editor lists an unanswered fixed question as a placeholder: an added question in its words stands for it.
-    asked = {entry["question"] for entry in own}
-    out = [entry for entry in out if entry["answer"] is not None or entry["question"] not in asked]
+    asked = {wording(entry["question"]) for entry in own}
+    out = [entry for entry in out if entry["answer"] is not None or fixed_wordings(entry).isdisjoint(asked)]
     out.extend({"question": entry["question"], "answer": entry["answer"], "kind": CUSTOM,
                 **({"also": entry["also"]} if entry["also"] else {})}
                for entry in own)
@@ -598,20 +773,155 @@ class Refused(ValueError):
     """A change the save route refuses (400), with what to tell the user."""
 
 
-def _checked(key: str, answer):
+RESTRICTED_ANSWERS = {"full-name", "email", "target-roles"}
+RESTRICTED_WORDINGS = {
+    wording(question)
+    for key in RESTRICTED_ANSWERS
+    for question in (key, QUESTIONS[key], *ALSO.get(key, []))
+} | {"name", "email address", "e mail", "e mail address", "candidate name", "candidate email",
+     "desired role", "desired job title", "target role"}
+# Education answers come from the résumé's Education records alone (decided 2026-12-10): these five questions aren't
+# changed in Autofill, an earlier change to one no longer applies, and a question of the user's own in their words, or
+# asking whether the candidate holds a degree, neither shows nor answers a form.
+EDUCATION_KEYS = ("education-degree", "education-field", "education-school", "graduation-year", "education-grade")
+EDUCATION_ONLY = "Education answers come from the résumé's Education section. Change them there."
+_DEGREE_QUESTION = re.compile(
+    r"^(?:do you (?:have|hold)|have you (?:earned|completed)|does your resume list) (?:an? )?"
+    r"(?:associates?|bachelors?|masters?|doctorate|doctoral|phd)(?: degree)? in [a-z][a-z0-9 ]*$")
+
+
+def _plain_wording(question: str) -> str:
+    """A question as the extension compares it: no accents or apostrophes ("Bachelor's" is "bachelors")."""
+    text = "".join(ch for ch in unicodedata.normalize("NFKD", question) if not unicodedata.combining(ch))
+    return wording(re.sub(r"['’`]", "", text))
+
+
+# How forms ask them, as the extension's matcher knows them (extension/src/autofill/match.ts).
+_EDUCATION_ASKED = ("Degree", "Highest degree", "Most advanced degree", "Highest level of education",
+                    "Highest level of education completed", "Highest education", "Education level", "Level of education",
+                    "School", "School name", "College", "University", "Graduation date", "Graduation year",
+                    "Year of graduation", "Expected graduation date")
+EDUCATION_WORDINGS = {_plain_wording(question) for question in _EDUCATION_ASKED} | {
+    _plain_wording(question) for key in EDUCATION_KEYS for question in (key, QUESTIONS[key], *ALSO.get(key, []))}
+
+
+def education_question(question: str) -> bool:
+    """Whether a question asks one of the education questions, or whether the candidate holds a degree."""
+    asked = _plain_wording(question)
+    return asked in EDUCATION_WORDINGS or bool(_DEGREE_QUESTION.match(asked))
+
+
+CONTACT_KEYS = {"linkedin-url", "github-url"}
+LOCATION_KEYS = ("address-country", "address-region", "address-city")
+_GITHUB_RESERVED = {"login", "join", "signup", "search", "topics", "explore", "marketplace", "settings", "notifications",
+                    "organizations", "features", "pricing", "about", "enterprise", "security", "sponsors", "trending", "collections"}
+
+
+def _contact_answer(key: str, value: str) -> str:
+    linkedin = key == "linkedin-url"
+    message = ("Enter a LinkedIn profile URL, such as linkedin.com/in/name." if linkedin
+               else "Enter a GitHub profile URL, such as github.com/name.")
+    try:
+        link = normalize_profile_link(value)
+        parts = urlsplit(link or "")
+        if parts.username or parts.password or parts.port:
+            raise ValueError
+    except ValueError:
+        raise Refused(message) from None
+    host, path = parts.hostname or "", parts.path
+    if linkedin:
+        valid = re.fullmatch(r"(?:[a-z]{2,3}\.)?linkedin\.com", host) and re.fullmatch(r"/in/[\w%-]+/?", path, re.ASCII)
+    else:
+        valid = (host in {"github.com", "www.github.com"} and re.fullmatch(r"/[a-z\d](?:[a-z\d-]{0,37}[a-z\d])?/?", path, re.I | re.ASCII)
+                 and path.strip("/").lower() not in _GITHUB_RESERVED)
+    if not link or not valid:
+        raise Refused(message)
+    return link
+
+
+def _checked(key: str, answer, current: Mapping):
     """`answer` as fixed question `key` keeps it, or Refused."""
+    if key in RESTRICTED_ANSWERS:
+        raise Refused("This answer cannot be changed in Autofill.")
+    if key in EDUCATION_KEYS:
+        raise Refused(EDUCATION_ONLY)
     kind = ANSWER_TYPES.get(key)
     if kind is None:
         raise Refused(f"No question has the key {key!r}.")
+    if key == "work-history":
+        if answer == []:
+            raise Refused("Change it in the résumé itself.")
+        if not isinstance(answer, list) or len(answer) > 100 or any(not isinstance(row, dict) for row in answer):
+            raise Refused("Check the employment records.")
+        return answer
+    if key == "education-history":
+        fields = {"degree", "school", "field", "grade", "graduation_date", "level", "minor", "start",
+                  "status", "grading", "scale", "country", "state", "city", "honors"}
+        if not isinstance(answer, list) or len(answer) > 30:
+            raise Refused("Check education records.")
+        for row in answer:
+            if not isinstance(row, dict) or not row or row.keys() - fields or any(
+                    not isinstance(v, str) or not v.strip() or len(v) > 500 for v in row.values()):
+                raise Refused("Check the fields in each education record.")
+        return answer
+    if key == "regional-pay":
+        if not isinstance(answer, list) or not 1 <= len(answer) <= 249:
+            raise Refused("Choose a country for compensation.")
+        seen = set()
+        amounts = ("minimum", "expected", "maximum", "current", "fixed", "variable")
+        for row in answer:
+            if not isinstance(row, dict) or row.keys() - {"country", "period", "currency", *amounts}:
+                raise Refused("Check the compensation fields.")
+            code = row.get("country")
+            if not isinstance(code, str) or not re.fullmatch("[A-Z]{2}", code) or code in seen:
+                raise Refused("Choose distinct countries.")
+            seen.add(code)
+            if not isinstance(row.get("currency"), str) or not re.fullmatch("[A-Z]{3}", row["currency"]) or \
+                    row.get("period") not in ("Annual", "Monthly", "Hourly", "Annual CTC"):
+                raise Refused("Choose a currency and pay period.")
+            values = [row[k] for k in amounts if k in row]
+            if not values or any(type(v) not in (int, float) or not 0 <= v <= 10**12 for v in values):
+                raise Refused("Enter valid compensation amounts.")
+            span = [row[k] for k in amounts[:3] if k in row]
+            if span != sorted(span):
+                raise Refused("Expected compensation must be within the range.")
+        return answer
+    if key == "country-rights":
+        if not isinstance(answer, list) or len(answer) > 249:
+            raise Refused("Choose up to 249 countries.")
+        seen = set()
+        flags = {"citizen", "authorized", "now", "future", "transfer", "unrestricted", "permanent"}
+        for item in answer:
+            if not isinstance(item, dict) or item.keys() - flags - {"country", "basis", "expiry"}:
+                raise Refused("Check the work authorization details.")
+            code = item.get("country")
+            if not isinstance(code, str) or not re.fullmatch("[A-Z]{2}", code) or code in seen:
+                raise Refused("Select a different country for each record.")
+            seen.add(code)
+            basis = item.get("basis", "")
+            if not isinstance(basis, str) or len(basis) > 120 or any(
+                    type(item[k]) is not bool for k in flags.intersection(item)):
+                raise Refused("Check the work authorization answers.")
+            if "expiry" in item:
+                _checked("work-auth-expiry", item["expiry"], current)
+                if item.get("permanent"):
+                    raise Refused("Choose an expiry date or no expiry.")
+        return answer
     if kind == "entries":
         raise Refused(f"{QUESTIONS[key]} Change it in the résumé itself.")
     if kind == "text" and isinstance(answer, str) and answer.strip() and len(answer) <= MAX_ANSWER:
+        if key in CONTACT_KEYS and answer != current.get(key):
+            return _contact_answer(key, answer.strip())
         return answer.strip()
     if kind == "texts" and isinstance(answer, list) and all(isinstance(item, str) for item in answer):
         items = [item.strip() for item in answer if item.strip()]
         if items and len(items) <= MAX_ITEMS and all(len(item) <= MAX_ITEM for item in items):
             return items
     if kind == "number" and isinstance(answer, (int, float)) and not isinstance(answer, bool) and 0 <= answer < 10**7:
+        if key == "office-days" and (int(answer) != answer or answer > 7):
+            raise Refused("Choose zero to seven days.")
+        if key == "hours-per-week" and (not 1 <= answer <= 80 or int(answer) != answer):
+            raise Refused("Enter a whole number of hours from 1 to 80.")
         return _number(answer)
     if kind == "boolean" and isinstance(answer, bool):
         return answer
@@ -627,13 +937,15 @@ _TAKES = {"text": f"text, up to {MAX_ANSWER} characters", "texts": f"a list of u
           "number": "a number", "boolean": "yes or no", "date": "a date (YYYY-MM-DD)"}
 
 
-def checked_change(edit: Mapping, reset: list, add: Mapping, remove: list) -> dict:
+def checked_change(edit: Mapping, reset: list, add: Mapping, remove: list, *, current: Mapping | None = None) -> dict:
     """A save's change with each answer as it's kept, or Refused: an unknown key, a list answer (Q42), an answer of the
     wrong kind, a key both edited and reset, an added question in a fixed question's words (edit that one instead)."""
     if not (edit or reset or add or remove):
         raise Refused("Nothing to save.")
-    edits = {key: _checked(key, answer) for key, answer in edit.items()}
+    edits = {key: _checked(key, answer, current or {}) for key, answer in edit.items()}
     for key in reset:
+        if key == "country-rights":
+            raise Refused("Remove countries individually in Work rights.")
         if key not in QUESTIONS:
             raise Refused(f"No question has the key {key!r}.")
         if key in edits:
@@ -646,6 +958,10 @@ def checked_change(edit: Mapping, reset: list, add: Mapping, remove: list) -> di
             raise Refused(f"A question is 1 to {MAX_QUESTION} characters.")
         if not isinstance(answer, str) or not answer or len(answer) > MAX_ANSWER:
             raise Refused(f"An answer to {question!r} is text, up to {MAX_ANSWER} characters.")
+        if wording(question) in RESTRICTED_WORDINGS:
+            raise Refused("This question cannot be added to Autofill.")
+        if education_question(question):
+            raise Refused(EDUCATION_ONLY)
         if wording(question) in fixed:
             raise Refused(f"{question!r} is one of BenchQ's own questions: change its answer instead.")
         added[question] = answer
@@ -654,16 +970,17 @@ def checked_change(edit: Mapping, reset: list, add: Mapping, remove: list) -> di
 
 
 def unseen(candidate, version, edited: Mapping, shown_built: Mapping, today: date, *, answered: Mapping | None = None,
-           reset=(), added=(), removed=()) -> list[str]:
+           reset=(), added=(), removed=(), dependencies=()) -> list[str]:
     """The edited keys whose built answer now isn't the one the user was shown (`shown_built`), and the edited or reset
     keys whose answer (an edit, else the built one) now isn't the one they were shown (`answered`, when sent): saving
     over it would replace an answer they never saw, such as a rate the manager changed meanwhile (Abdul's fourth
     review, §8.1) or an answer saved from another tab after this page opened."""
     built = _answers(candidate, version, today)
-    stale = [key for key in edited if not _same(shown_built.get(key), built.get(key))]
+    guarded_built = dict.fromkeys([*edited, *(key for key in dependencies if key in shown_built)])
+    stale = [key for key in guarded_built if not _same(shown_built.get(key), built.get(key))]
     if answered:
         now = shown(candidate, version, today)
-        stale += [key for key in dict.fromkeys([*edited, *reset])
+        stale += [key for key in dict.fromkeys([*edited, *reset, *dependencies])
                   if key in answered and key not in stale and not _same(answered[key], now.get(key))]
         # A question of the user's own, added again or removed: the answer it had then (none, for a new one) must
         # still be its answer.
@@ -679,11 +996,15 @@ def shown(candidate, version, today: date) -> dict:
     built = _answers(candidate, version, today)
     entries = entries_of(version)
     edits = entries.get("edited", {})
-    out = {key: (edit["answer"] if (edit := edits.get(key)) is not None and _same(edit["over"], built.get(key))
+    out = {key: (edit["answer"] if key not in RESTRICTED_ANSWERS and key not in EDUCATION_KEYS
+                 and (edit := edits.get(key)) is not None and _same(edit["over"], built.get(key))
                  else built.get(key)) for key in QUESTIONS}
     for entry in entries.get("custom", []):
+        if education_question(entry["question"]):
+            continue
         for asked in (entry["question"], *entry["also"]):
-            out.setdefault(("custom", wording(asked)), entry["answer"])
+            if not education_question(asked):
+                out.setdefault(("custom", wording(asked)), entry["answer"])
     return out
 
 
@@ -704,6 +1025,53 @@ def change(candidate, version, change: dict, before: dict, today: date, *, is_op
         return is_opened or _same(now.get(slot), before.get(slot)) or (answers and now.get(slot) is None)
 
     for key, answer in change["edit"].items():
+        if key == "work-history":
+            original = built.get(key) or []
+            if not is_opened:
+                continue
+            editable = {"start", "end", "current", "employer_phone", "reason_for_leaving"}
+            if len(answer) != len(original):
+                raise Refused("Add or remove employment records in the resume.")
+            for row, source in zip(answer, original):
+                if {k: v for k, v in row.items() if k not in editable} != {
+                        k: v for k, v in source.items() if k not in editable}:
+                    raise Refused("Employer, title, and résumé responsibilities are edited in Builder.")
+                if type(row.get("current")) is not bool:
+                    raise Refused("Choose whether the role is current.")
+                phone = row.get("employer_phone")
+                reason = row.get("reason_for_leaving")
+                if phone is not None and (not isinstance(phone, str) or not re.fullmatch(r"[+()\d .-]{7,35}", phone)
+                        or not 7 <= len(re.sub(r"\D", "", phone)) <= 15):
+                    raise Refused("Enter a valid employer phone number.")
+                if reason is not None and (not isinstance(reason, str) or not reason.strip() or len(reason) > 500 or row.get("current")):
+                    raise Refused("Enter a reason for leaving a past job in up to 500 characters.")
+                for part in ("start", "end"):
+                    value = row.get(part)
+                    if value != source.get(part) and value is not None and (
+                            not isinstance(value, str) or not re.fullmatch(r"(?:19|20)\d{2}-(?:0[1-9]|1[0-2])", value)):
+                        raise Refused("Enter the month and year for each employment date.")
+                start, end = row.get("start"), row.get("end")
+                if row.get("current") and end and (end != source.get("end") or not source.get("current")):
+                    raise Refused("A current role cannot have an end date.")
+                if isinstance(start, str) and isinstance(end, str) and re.fullmatch(
+                        r"\d{4}-\d{2}", start) and re.fullmatch(r"\d{4}-\d{2}", end) and end < start:
+                    raise Refused("The end month must be on or after the start month.")
+        if key == "education-history":
+            original = built.get(key) or []
+            if not is_opened and not _same(original, before.get(key) or []):
+                continue
+            if len(answer) < len(original) or any(
+                    answer[i].get(k) != v for i, record in enumerate(original) for k, v in record.items()):
+                raise Refused("Existing resume education details cannot be changed here.")
+            if any(not r.get("school", "").strip() for r in answer[len(original):]):
+                raise Refused("Enter a school for each added education.")
+            for i, r in enumerate(answer):
+                if r.get("scale") and (i >= len(original) or original[i].get("scale") != r["scale"]):
+                    if not re.fullmatch(r"\d{1,3}(?:\.\d+)?", r["scale"]) or not 0 < float(r["scale"]) <= 100:
+                        raise Refused("Enter a valid grade scale.")
+                if r.get("scale") and re.fullmatch(r"\d+(?:\.\d+)?", r.get("grade", "")) and re.fullmatch(
+                        r"\d+(?:\.\d+)?", r["scale"]) and float(r["grade"]) > float(r["scale"]):
+                    raise Refused("The grade exceeds the scale.")
         if reaches(key, answers=True):
             if _same(answer, built.get(key)):
                 edits.pop(key, None)

@@ -24,6 +24,26 @@ function scan(html: string, scanId = 1) {
 
 const labelled = (html: string) => scan(html).scan.fields.map(({ label }) => label);
 
+it("scans a Duolingo-style dropdown by its question, before and after a value is picked, with the value (2026-12-10)", () => {
+  const form = (shown: string) => `<form><div><label for="question_1">Are you authorized to work lawfully in the United States?<span>*</span></label>
+    <div id="question_1" role="group"><div><div><span>${shown}</span><svg></svg>
+    <button type="button" aria-haspopup="listbox" aria-controls="l1"></button></div></div></div></div></form>`;
+  const field = (shown: string) => scan(form(shown)).scan.fields[0]!;
+  expect(field("Select...")).toMatchObject({ label: "Are you authorized to work lawfully in the United States?", current: "", required: true });
+  expect(field("Yes")).toMatchObject({ label: "Are you authorized to work lawfully in the United States?", current: "Yes" });
+});
+
+it("reads a dropdown button that keeps its placeholder beside the pick, as Carvana's, by the pick (2026-12-14)", () => {
+  // The list sits outside the button's box here: jsdom has no layout, so everything would count as under the button.
+  const form = (picked: string) => `<form><div><label for="Sponsorship? ">Will you require a visa sponsorship in the future?<span>*</span></label>
+    <div class="select"><button type="button" aria-haspopup="listbox" id="Sponsorship? _select"
+      aria-labelledby="Sponsorship? _select_label Sponsorship? _select_selected"><div><div id="Sponsorship? _select_label"
+      class="select__label">Select answer</div><span id="Sponsorship? _select_selected" class="select__inputValue">${picked}</span></div></button></div>
+    <div role="listbox"><div role="option" aria-selected="false">Yes</div><div role="option" aria-selected="false">No</div></div></div></form>`;
+  expect(scan(form("")).scan.fields[0]).toMatchObject({ kind: "combobox", current: "" });
+  expect(scan(form("No")).scan.fields[0]).toMatchObject({ kind: "combobox", current: "No" });
+});
+
 it("scans both existing document chips and removes only the explicitly targeted attachment", async () => {
   const { registry, scan: result } = scan(`<form>
     <div id="resume"><label>Resume/CV *</label><div><span>same.pdf</span><button type="button" aria-label="Remove resume">×</button></div></div>
@@ -42,6 +62,13 @@ it("scans both existing document chips and removes only the explicitly targeted 
   expect(await filler.removeAttachment({ ...target, name: "same.pdf" })).toBe(true);
   expect(document.querySelector("#letter button")).not.toBeNull();
   expect(readFields(document, registry).moved).toBe(true);
+});
+
+it("keeps a résumé box showing a progress bar where its upload was (a Greenhouse upload that can't finish)", () => {
+  const { scan: result } = scan(`<form><div role="group" aria-labelledby="upload-label-resume" aria-required="true" class="file-upload">
+    <div id="upload-label-resume" class="label upload-label">Resume/CV<span class="required">*</span></div>
+    <div class="file-upload__wrapper"><div role="progressbar" aria-valuenow="0"><span style="width: 0%;"></span></div></div></div></form>`);
+  expect(result.fields).toMatchObject([{ kind: "file", label: "Resume/CV", current: "", required: true, complete: false, isUploading: true }]);
 });
 
 it("finds Greenhouse document attachments labeled by their ARIA groups", async () => {
@@ -111,6 +138,29 @@ describe("reading labels", () => {
     expect(scan(`<input aria-label="Email" required>`).scan.fields[0]?.required).toBe(true);
   });
 
+  it("reads an asterisk only the style draws on a question's title as required, as Ashby's (2026-12-14)", () => {
+    const real = window.getComputedStyle.bind(window);
+    const spy = vi.spyOn(window, "getComputedStyle").mockImplementation((element: Element, pseudo?: string | null) => (pseudo
+      ? { content: pseudo === "::after" && element.classList.contains("starred") ? '"*"' : "none" } as unknown as CSSStyleDeclaration
+      : real(element)));
+    try {
+      const { scan: result } = scan(`<form>
+        <fieldset><label class="starred">How many years of experience do you have?</label>
+          <div><input type="radio" id="r1" name="y"><label for="r1">1-2 years</label></div>
+          <div><input type="radio" id="r2" name="y"><label for="r2">3-5 years</label></div></fieldset>
+        <fieldset><label>Gender</label>
+          <div><input type="radio" id="g1" name="g"><label for="g1">Female</label></div>
+          <div><input type="radio" id="g2" name="g"><label for="g2">Male</label></div></fieldset>
+        <div><label class="starred" for="loc">Location</label><input id="loc"></div>
+        <div><label for="url">Portfolio URL</label><input id="url"></div>
+      </form>`);
+      expect(result.fields.map(({ label, required }) => [label, required])).toEqual([
+        ["How many years of experience do you have?", true], ["Gender", false], ["Location", true], ["Portfolio URL", false]]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it("goes by a label that says optional, whatever the markup says", () => {
     expect(scan(`<label for="a">Race or Ethnicity (optional)</label><input id="a" aria-required="true">`).scan.fields[0])
       .toMatchObject({ label: "Race or Ethnicity", required: false });
@@ -127,6 +177,15 @@ describe("reading labels", () => {
     // Boxes named for something else are questions of their own.
     const consent = `<fieldset><legend>Consent</legend><label><input type="checkbox" name="terms">I agree to the terms</label><label><input type="checkbox" name="news">Send me news</label></fieldset>`;
     expect(scan(consent).scan.fields).toHaveLength(2);
+  });
+
+  it("keeps generated shift option names together and a nested question separate", () => {
+    const fields = scan(`<fieldset><legend>Which shifts can you work?</legend>
+      <label><input type="checkbox" name="q-01">Day</label><label><input type="checkbox" name="q-02">Night</label>
+      <fieldset><legend>Contact</legend><label><input name="q-03" type="checkbox">Send updates</label></fieldset>
+      </fieldset>`).scan.fields;
+    expect(fields).toHaveLength(2);
+    expect(fields[0]?.options.map(option => option.label)).toEqual(["Day", "Night"]);
   });
 
   it("reads Ashby's Yes/No buttons as one question, outside any form, without the box they keep it in", () => {
@@ -154,6 +213,15 @@ describe("reading labels", () => {
       .toMatchObject({ label: "Shift", kind: "radio", required: true });
     expect(scan(`<fieldset><legend>Shift (optional)</legend>${choice("Day")}${choice("Night")}</fieldset>`).scan.fields[0])
       .toMatchObject({ label: "Shift", required: false });
+  });
+});
+
+describe("a long question", () => {
+  const long = `Will you now or in the future require our company to file a petition for employment based immigration status? ${"Answer yes if you hold a student or work visa. ".repeat(5)}`;
+
+  it("is read as the question even past the label limit (Lever, 2026-12-11)", () => {
+    const [field] = scan(`<li><div class="application-label"><div class="text">${long}</div></div><div class="application-field"><select name="q"><option>Yes</option><option>No</option></select></div></li>`).scan.fields;
+    expect(field!.label.length).toBeGreaterThan(300);
   });
 });
 
@@ -358,6 +426,14 @@ describe("a résumé upload behind a styled button (07 Q53)", () => {
     expect(chip!.current).toBe("Priya Shah - Java Developer.pdf");
     const [empty] = fieldsOf(`<div><span>Accepted: .pdf, .docx</span><span data-hidden><input type="file" name="resume"></span></div>`);
     expect(empty!.current).toBe("");
+  });
+
+  it("doesn't read another upload's chip from a box that holds both uploads (Ashby's cover letter)", () => {
+    const fields = fieldsOf(`<form>
+      <div><div><span>Priya Shah - Java Developer.pdf</span><input type="file" id="resume" aria-label="Resume"></div></div>
+      <div><div><input type="file" id="cover" aria-label="Cover Letter"></div></div>
+    </form>`);
+    expect(fields.map(({ label, current }) => [label, current])).toEqual([["Resume", "Priya Shah - Java Developer.pdf"], ["Cover Letter", ""]]);
   });
 });
 
@@ -1539,6 +1615,18 @@ describe("fields inside components (shadow DOM)", () => {
 });
 
 describe("adding a school or job block (#132)", () => {
+  it("adds the first education section through an enabled, local control", () => {
+    document.body.innerHTML = `<form><h3>Education</h3>
+      <button type="submit">Add education</button>
+      <a href="https://example.test/">Add college</a>
+      <button type="button" disabled>Add school</button>
+      <button type="button">Add attachment</button>
+      <button type="button" id="first" aria-label="Add another education record">+</button></form>`;
+    const clicked = vi.fn();
+    element("#first").addEventListener("click", clicked);
+    expect(addEntry(document, "education")).toBe(true);
+    expect(clicked).toHaveBeenCalledTimes(1);
+  });
   it("clicks the form's Add button for that kind, by its own words or its section's heading", () => {
     document.body.innerHTML = `<button id="cart">Add to cart</button><section><h3>Education</h3><button id="edu">+ Add another</button></section>`
       + `<button id="work">Add work experience</button>`;
@@ -1552,4 +1640,86 @@ describe("adding a school or job block (#132)", () => {
     document.body.innerHTML = `<h3>Education</h3><input aria-label="School"><button>Submit application</button>`;
     expect(addEntry(document, "education")).toBe(false);
   });
+
+  it("selects Greenhouse's employment Add without clicking Education or a submit control", () => {
+    document.body.innerHTML = `<form><button type="submit">Add work experience</button>
+      <div class="education--container"><button type="button" id="education-add">Add another</button></div>
+      <div class="employment--container"><button type="button" id="work-add">Add another</button></div></form>`;
+    const clicks = vi.fn();
+    document.querySelector("form")!.addEventListener("click", clicks);
+    expect(addEntry(document, "work")).toBe(true);
+    expect((clicks.mock.calls[0]?.[0].target as Element).id).toBe("work-add");
+    expect(clicks).toHaveBeenCalledOnce();
+  });
+});
+
+it("finds Workable's radios and consent box, which keep a hidden native input inside the styled one (2026-12-11)", () => {
+  const radio = (value: string) => `<div role="radio" aria-checked="false" tabindex="-1"><label>
+    <input type="radio" name="CA_1" value="${value}" aria-hidden="true" tabindex="-1">${value}</label></div>`;
+  const { scan: result } = scan(`<form>
+    <span id="q1">Are you eligible to work in the country you are applying?</span>
+    <fieldset role="radiogroup" aria-labelledby="q1">${radio("Yes")}${radio("No")}</fieldset>
+    <label data-ui="gdpr"><div role="checkbox" aria-checked="false" tabindex="0" aria-labelledby="gdpr_label">
+      <input type="checkbox" name="gdpr" aria-hidden="true" tabindex="-1"></div>
+      <span id="gdpr_label">I have read and accept the Privacy Notice</span></label>
+  </form>`);
+  expect(result.fields).toMatchObject([
+    { kind: "radio", label: "Are you eligible to work in the country you are applying?", options: [{ label: "Yes" }, { label: "No" }] },
+    { kind: "checkbox", label: "I have read and accept the Privacy Notice" },
+  ]);
+  expect(result.fields).toHaveLength(2);
+});
+
+it("clicks a styled radio's inner label when the box itself doesn't take the click, as Workable's (2026-12-11)", async () => {
+  const radio = (value: string) => `<div role="radio" aria-checked="false" tabindex="-1" id="${value}"><label>
+    <input type="radio" name="CA_1" aria-hidden="true" tabindex="-1"><span>${value}</span></label></div>`;
+  const { registry, scan: result } = scan(`<form><span id="q1">Are you eligible to work?</span>
+    <fieldset role="radiogroup" aria-labelledby="q1">${radio("Yes")}${radio("No")}</fieldset></form>`);
+  for (const box of document.querySelectorAll("[role=radio]")) {
+    box.querySelector("label")!.addEventListener("click", () => box.setAttribute("aria-checked", "true"));
+  }
+  const field = result.fields[0]!;
+  const filled = await createFiller(() => registry).fill({ scanId: result.scanId, fieldId: field.id, current: field.current,
+    write: { type: "option", optionId: field.options.find(({ label }) => label === "Yes")!.id } });
+  expect(filled.status).toBe("filled");
+  expect(document.querySelector("#Yes")!.getAttribute("aria-checked")).toBe("true");
+  expect(document.querySelector("#No")!.getAttribute("aria-checked")).toBe("false");
+});
+
+describe("a phone's dialling-code list (Keka, 2026-12-11)", () => {
+  const codes = [["+91", "India"], ["+44", "United Kingdom"], ["+1", "Canada"], ["+1", "United States"], ["+61", "Australia"],
+    ["+33", "France"], ["+49", "Germany"], ["+81", "Japan"], ["+971", "United Arab Emirates"], ["+65", "Singapore"], ["+1-684", "American Samoa"], ["+1-787, 1-939", "Puerto Rico"]];
+  const list = codes.map(([code, country]) => `<option value="${code}" title="${country}">${code}</option>`).join("");
+  const keka = `<form><div><label for="phone">Mobile Phone *</label><div>
+    <select name="mobilePhone.countryCode" class="select2-hidden-accessible" aria-hidden="true"><option></option>${list}</select>
+    <span class="select2 select2-container"><span class="selection"><span role="combobox" aria-haspopup="true" tabindex="0">Select</span></span></span>
+    <input id="phone" name="mobilePhone.number"></div></div></form>`;
+
+  it("is one field, read from the list select2 draws over, and filled there", async () => {
+    document.body.innerHTML = keka;
+    const { filler, rescan } = setup(keka);
+    const { scanId, fields } = rescan();
+    expect(fields.map(({ label, kind }) => [label, kind])).toEqual([["Phone country code", "select"], ["Mobile Phone", "text"]]);
+    const code = fields[0]!;
+    expect(code.options.map(({ label }) => label)).toContain("+1 United States");
+    expect(code.options.map(({ label }) => label)).toContain("+91");
+    const changed = vi.fn();
+    element("select").addEventListener("change", changed);
+    const optionId = code.options.find(({ label }) => label === "+1 United States")!.id;
+    const result = await filler.fill({ scanId, fieldId: code.id, write: { type: "option", optionId }, current: "" });
+    expect(result.status).toBe("filled");
+    expect(element<HTMLSelectElement>("select").selectedOptions[0]!.title).toBe("United States");
+    expect(changed).toHaveBeenCalled();
+  });
+
+  it("keeps a visible list's own label when it already says code", () => {
+    const [field] = scan(`<label for="c">Country Code</label><select id="c"><option></option>${list}</select>`).scan.fields;
+    expect(field!.label).toBe("Country Code");
+  });
+});
+
+it("names an upload by its button when its only label is a sentence of help (Keka, 2026-12-11)", () => {
+  const [field] = scan(`<form><div><span><a>Upload resume</a></span><div><p>This will auto-fill the fields below. 10MB max file size (Allowed file types are .doc, .pdf).</p></div>
+    <input type="file" id="resume-upload"></div></form>`).scan.fields;
+  expect(field).toMatchObject({ label: "Upload resume", kind: "file" });
 });

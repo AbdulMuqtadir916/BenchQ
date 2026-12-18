@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AutofillEntry } from "@/lib/schemas/resume-autofill";
 import {
-  addChange, draftOf, editChange, isEditable, keepMineChange, parseDraft, questionError, removeChange, resetChange,
+  addChange, draftOf, editChange, isEditable, keepMineChange, parseDraft, questionError, removeChange, resetAllChange, resetChange,
 } from "./autofill";
 
 const fixed = (key: string, question: string, answer: AutofillEntry["answer"], extra: Partial<AutofillEntry> = {}): AutofillEntry =>
@@ -52,5 +52,15 @@ describe("what a save sends (docs/02 §8.4)", () => {
     expect(questionError("which CITY do you live in", [city, why])).toBe("That's one of BenchQ's questions: change its answer above.");
     expect(questionError("Why us?", [city, why])).toBeNull();
     expect(questionError(" ", [])).toBe("Write the question.");
+  });
+});
+
+describe("resetAllChange: the footer's Reset (2026-12-08)", () => {
+  it("puts every given BDE answer back at once, each with the answer shown", () => {
+    const salary: AutofillEntry = { ...fixed("salary-expectation", "What salary do you expect?", 120000), kind: "EDITED", type: "number", built: 100000 };
+    expect(resetAllChange([rate, salary], true)).toEqual({
+      edit: {}, built: {}, reset: ["pay-rate", "salary-expectation"], add: {}, remove: [], onlyThis: true,
+      answered: { "pay-rate": 95, "salary-expectation": 120000 },
+    });
   });
 });

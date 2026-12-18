@@ -4,7 +4,7 @@ once; the same job again is the one they have; an application reads its job from
 had; the hand log with no candidate is retired."""
 import pytest
 
-from backend.applications.postings import job_hash, posting_job, read_content
+from backend.applications.postings import company_profile, job_hash, posting_job, read_content
 from backend.job_search import limits
 from backend.models.db import Application
 from backend.models.job_search import JobPosting, ScrapeJob
@@ -77,6 +77,9 @@ def test_an_added_job_is_a_posting_in_its_own_batch_and_a_saved_application(anon
     # Run by the BDE who added it, finished at once, as job search's own capture writes one.
     assert (batch.user_id, batch.finished_at is not None) == (world["people"]["adnan"].id, True)
     assert posting.first_source == "extension"
+    # The timeline names who saved it (2026-12-11: it read "Team member").
+    app = test_db.query(Application).filter(Application.candidate_id == candidate["id"]).one()
+    assert app.status_transitions[0]["actor_user_id"] == str(world["people"]["adnan"].id)
 
 
 def test_the_same_job_again_is_the_one_the_candidate_has(anonymous_client, test_db, world):
@@ -171,6 +174,40 @@ def test_an_added_job_keeps_what_its_page_stated_and_refuses_what_doesnt_hold(an
                   {"requisition_id": "<b>"}):
         refused = _add(anonymous_client, world, candidate, {**JOB, "source": "extension", "title": "Other", **wrong})
         assert refused.status_code == 422, (wrong, refused.text)
+
+
+@pytest.mark.no_db
+def test_a_company_profile_keeps_only_what_the_page_stated():
+    """What the employer's page states about it (2026-12-10): only the known keys, trimmed and cut to length, the
+    website an http(s) link; nothing at all when nothing is left."""
+    stated = read_content("extension", {**JOB, "company_profile": {
+        "website": "https://acme.example.test", "about": "  Acme   builds\nbanks.\x00 ", "industry": "Banking",
+        "size": "1,001-5,000 employees", "headquarters": "Atlanta, GA", "founder": "Jo", "logo": 3}}).company_profile
+    assert stated == {"website": "https://acme.example.test", "about": "Acme builds banks.", "industry": "Banking",
+                      "size": "1,001-5,000 employees", "headquarters": "Atlanta, GA"}
+    assert company_profile({"website": "javascript:alert(1)", "about": "   "}) is None
+    assert company_profile("Acme") is None and read_content("extension", JOB).company_profile is None
+    assert len(company_profile({"about": "x" * 5000})["about"]) == 2000
+
+
+def test_an_added_job_keeps_what_its_page_states_about_the_company(anonymous_client, test_db, world):
+    """Add job's company profile (2026-12-10), kept in the posting's `content` and given back with the job, to the
+    extension (the candidate's job) and the website (the firm's job). A website that isn't an http(s) link is refused."""
+    candidate = _candidate(anonymous_client, world)
+    profile = {"website": "https://acme.example.test", "about": "Acme builds banks.", "size": "1,001-5,000 employees",
+               "headquarters": "Atlanta, GA"}
+    added = _add(anonymous_client, world, candidate, {**JOB, "company_profile": {**profile, "industry": None}})
+    assert added.status_code == 201, added.text
+    posting = test_db.query(JobPosting).one()
+    assert posting.content["company_profile"] == profile
+    firm = world["firm"].id
+    for path in (f"/api/firms/{firm}/candidates/{candidate['id']}/job-postings/{posting.id}",
+                 f"/api/firms/{firm}/job-postings/{posting.id}"):
+        shown = anonymous_client.get(path, headers=world["as"]["adnan"])
+        assert shown.status_code == 200, shown.text
+        assert shown.json()["company_profile"] == profile
+    refused = _add(anonymous_client, world, candidate, {**JOB, "title": "Other", "company_profile": {"website": "javascript:x"}})
+    assert refused.status_code == 422, refused.text
 
 
 def test_an_added_job_keeps_its_logo_and_gives_back_what_its_page_stated(anonymous_client, test_db, world):

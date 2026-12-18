@@ -17,9 +17,9 @@ export interface SaveBody {
   full_name: string; title: string; city: string; state: string; country: string; email: string; phone: string;
   work_authorization: string; github: string; linkedin: string; summary: string;
   skills: Array<{ id: string | null; category: string; name: string }>;
-  experiences: Array<{ id: string | null; job_title: string; company: string; location: string; dates: string; start: string; end: string; current: boolean; bullets: Array<{ id: string | null; text: string }> }>;
+  experiences: Array<{ id: string | null; job_title: string; employment_type?: string; company: string; location: string; dates: string; start: string; end: string; current: boolean; bullets: Array<{ id: string | null; text: string }> }>;
   projects: Array<{ id: string | null; name: string; url: string; dates: string; technologies: string; bullets: Array<{ id: string | null; text: string }> }>;
-  educations: Array<{ id: string | null; degree: string; institution: string; graduation_date: string; grade: string }>;
+  educations: Array<{ id: string | null; degree: string; institution: string; graduation_date: string; grade: string; study?: Record<string,string | undefined> }>;
   certifications: Array<{ id: string | null; name: string; issuer: string; date: string; detail: string }>;
   awards: Array<{ id: string | null; name: string; issuer: string; date: string; detail: string }>;
   languages: Array<{ id: string; name: string }>;
@@ -64,11 +64,11 @@ export function toBackendContent(doc: ResumeDocument, source: ResumeVersionDto):
     summary: plain(doc.summary),
     skills,
     experiences: doc.experience.map((e) => ({
-      id: keep(e.id), job_title: e.title, company: e.company, location: e.location, dates: e.dates, start: e.start,
+      id: keep(e.id), job_title: e.title, ...(e.employmentType && {employment_type:e.employmentType}), company: e.company, location: e.location, dates: e.dates, start: e.start,
       end: e.current ? "" : e.end, current: e.current, bullets: bullets(e.bullets),
     })),
     projects: doc.projects.map((p) => ({ id: keep(p.id), name: p.name, url: p.link, dates: p.dates, technologies: p.technologies, bullets: bullets(p.bullets) })),
-    educations: doc.education.map((e) => ({ id: keep(e.id), degree: e.degree, institution: e.school, graduation_date: e.graduationDate, grade: e.grade })),
+    educations: doc.education.map((e) => ({ id: keep(e.id), degree: e.degree, institution: e.school, graduation_date: e.graduationDate, grade: e.grade, ...(e.study && { study:e.study }) })),
     certifications: named(doc.certifications).map((c) => ({ id: keep(c.id), name: c.name.trim(), issuer: c.issuer, date: c.date, detail: c.detail })),
     awards: named(doc.awards).map((c) => ({ id: keep(c.id), name: c.name.trim(), issuer: c.issuer, date: c.date, detail: c.detail })),
     languages: source.languages.filter((l) => l.name.trim()).map((l) => ({ id: l.id, name: l.name })),

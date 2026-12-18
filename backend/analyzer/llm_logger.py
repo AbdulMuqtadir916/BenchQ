@@ -260,6 +260,9 @@ async def track_llm_call(purpose: str, provider: str, model: str, job_id=None, f
                 **({"firm_id": firm_id} if firm_id is not None else {}),
                 **({"preset_id": preset_id, "preset_version": preset_version, "preset_version_id": preset_version_id}
                    if preset_id is not None else {}),
+                # The provider's own charge, when the call asked for it (llm_client `report_cost`, Autofill only);
+                # every other call has none and is priced from the price list as before.
+                **({"cost_usd": reported} if isinstance(reported := t.usage.get("cost"), float) else {}),
             )
         except Exception as e:
             logger.warning(f"track_llm_call finally block failed (non-fatal): {e}")

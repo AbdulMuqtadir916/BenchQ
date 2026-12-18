@@ -47,3 +47,15 @@ describe("saving the studio's document over the version as it is now (option 1)"
     expect(missingForSave({ ...doc, fullName: " ", header: { ...doc.header, email: "" } })).toEqual(["fullName", "email"]);
   });
 });
+
+
+it("preserves structured education and employment type on unrelated edits", () => {
+  const study = {major:"Computer Science", grading:"CGPA", scale:"10", status:"Completed", start:"2019-09"};
+  const version = ResumeVersionDto.parse({...sample.version,
+    educations:[{id:"edu-x",institution:"Example College",degree:"B.Tech",grade:"8.5",graduation_date:"2023",study}],
+    experiences:source.experiences.map(e=>({...e, employment_type:"Internship"})),
+  });
+  const body = toBackendContent({...toResumeDocument(version), title:"Updated title"},version);
+  expect(body.educations).toEqual(version.educations);
+  expect(body.experiences[0]?.employment_type).toBe("Internship");
+});

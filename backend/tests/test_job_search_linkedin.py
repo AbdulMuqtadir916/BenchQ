@@ -149,7 +149,26 @@ def test_the_bde_pastes_a_linkedin_posting_for_every_copy_and_it_stays_unscored(
         row = test_db.get(JobPosting, posting_id)
         assert row.content["_pasted"] is True and "Kafka" in row.content["description"] and row.match_score is None
     assert test_db.query(ActivityEntry).filter(ActivityEntry.summary == "Added the job's posting by hand").count() == 1
-    assert _paste(anonymous_client, world, adnans, first, POSTING).status_code == 409          # it has its text now
+    assert _paste(anonymous_client, world, adnans, first, POSTING).status_code == 409
+    assert _paste(anonymous_client, world, other, second, POSTING).status_code == 409
+
+
+def test_a_job_says_whether_it_has_a_description(anonymous_client, world, adnans, test_db):
+    """The candidate posting reads and write response agree on whether text has been saved."""
+    posting_id = _saved(test_db, world, adnans)
+    path = f"/api/firms/{world['firm'].id}/candidates/{adnans['id']}/job-postings"
+    preview_path = f"/api/firms/{world['firm'].id}/job-postings/{posting_id}"
+    headers = world["as"]["adnan"]
+    assert anonymous_client.get(f"{path}/{posting_id}", headers=headers).json()["has_job_description"] is False
+    listed = anonymous_client.get(path, headers=headers).json()["items"]
+    assert next(item for item in listed if item["id"] == str(posting_id))["has_job_description"] is False
+    preview = anonymous_client.get(preview_path, headers=headers).json()
+    assert preview["has_job_description"] is False
+    assert preview["posting_candidate_id"] == adnans["id"]
+    assert "posting_candidate_id" not in anonymous_client.get(preview_path, headers=world["as"]["owner"]).json()
+    assert _paste(anonymous_client, world, adnans, posting_id, POSTING).json()["has_job_description"] is True
+    assert anonymous_client.get(f"{path}/{posting_id}", headers=headers).json()["has_job_description"] is True
+    assert "posting_candidate_id" not in anonymous_client.get(preview_path, headers=headers).json()
 
 
 def test_a_paste_that_names_neither_the_title_nor_the_company_is_refused(anonymous_client, world, adnans, test_db):

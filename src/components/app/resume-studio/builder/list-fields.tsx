@@ -28,25 +28,43 @@ export function SkillsFields({ doc }: { doc: ResumeDocument }) {
   );
 }
 
+const studyOptions = {
+  level: ["Secondary school", "Higher secondary", "Diploma", "Associate", "Bachelor's", "Postgraduate diploma", "Master's", "MBA", "Doctorate", "Professional", "Other"],
+  grading: ["GPA", "CGPA", "Percentage", "Letter grade", "Classification", "Other"],
+  status: ["Completed", "Studying", "Incomplete", "Discontinued"],
+};
+
 export function EducationFields({ doc }: { doc: ResumeDocument }) {
   const a = useDocActions();
   return (
     <>
       {doc.education.length === 0 ? <EmptyHint title="No education yet" /> : null}
-      {doc.education.map((e) => (
+      {doc.education.map((e, i) => {
+        const update = (key: string, value: string) => a.patch("education", e.id, { study: {...e.study, [key]:value} });
+        return (
         <div key={e.id} className={card}>
           <div className="grid gap-3 sm:grid-cols-2">
+            <h3 className="font-medium sm:col-span-2">Education {i + 1}</h3>
             <TextField label="School" value={e.school} onChange={(v) => a.patch("education", e.id, { school: v })} />
             <TextField label="Degree" value={e.degree} onChange={(v) => a.patch("education", e.id, { degree: v })} />
             <TextField label="Graduation" value={e.graduationDate} onChange={(v) => a.patch("education", e.id, { graduationDate: v })} placeholder="Jun 2019" />
             <TextField label="Grade" value={e.grade} onChange={(v) => a.patch("education", e.id, { grade: v })} placeholder="CGPA 8.9 (optional)" />
+            <p className="text-caption sm:col-span-2">Application details below are saved with this version. They do not change the printed degree or grade.</p>
+            {(["level","status","grading"] as const).map(key =>
+              <label className="text-caption" key={key}>{{level:"Degree level",status:"Completion status",grading:"Grade type"}[key]}
+                <select className="bq-input mt-1 w-full" value={e.study?.[key] ?? ""} onChange={ev => update(key,ev.target.value)}>
+                  <option value="">Unspecified</option>{studyOptions[key].map(v => <option key={v}>{v}</option>)}
+                </select>
+              </label>)}
+            {([["scale","Grade scale (e.g. 4 or 10)"],["major","Major / field of study"],["minor","Minor"],["start","Start month or year"],["country","School country"],["city","School city"],["honors","Honors"]] as const).map(([key,label]) =>
+              <TextField key={key} label={label} value={e.study?.[key] ?? ""} onChange={value => update(key,value)} />)}
           </div>
           <div className="mt-2 flex justify-end">
             <button type="button" onClick={() => a.remove("education", e.id)} className="text-sm text-[var(--color-text-3)] hover:text-[var(--color-danger-fg)]">Remove</button>
           </div>
         </div>
-      ))}
-      <AddButton onClick={() => a.add("education", { id: newId("edu"), school: "", degree: "", graduationDate: "", grade: "" })}>Add education</AddButton>
+      );})}
+      <AddButton onClick={() => a.add("education", { id: newId("edu"), school: "", degree: "", graduationDate: "", grade: "" })}>{doc.education.length ? "Add another education" : "Add education"}</AddButton>
     </>
   );
 }

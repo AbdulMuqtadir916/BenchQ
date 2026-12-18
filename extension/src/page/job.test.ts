@@ -1,8 +1,140 @@
 // @vitest-environment jsdom
-import { describe, expect, it } from "vitest";
-import { isJobLink, isJobListLink, readJob } from "./job";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { isClosedRedirect, isExpiredPosting, isJobLink, isJobListLink, readJob } from "./job";
+import { APPLICATION_SYSTEMS } from "./job-signals";
 
 const pageOf = (body: string) => new DOMParser().parseFromString(`<html><body>${body}</body></html>`, "text/html");
+
+describe("what a job's page states about its employer, for About company (2026-12-10)", () => {
+  const posting = (employer: object | string, more: object = {}) => `<script type="application/ld+json">${JSON.stringify({ "@type": "JobPosting",
+    title: "QA Engineer", description: "<p>Test the payments API.</p>", hiringOrganization: employer, ...more })}</script>`;
+  const url = "https://jobs.acme.com/jobs/123456";
+
+  it("takes the employer's website, about, industry, size and headquarters from the posting's structured data", () => {
+    const page = readJob(pageOf(posting({ name: "Acme", sameAs: ["https://www.linkedin.com/company/acme", "https://www.acme.com"],
+      description: "<p>Acme builds payment systems for banks &amp; credit unions across North America.</p>",
+      numberOfEmployees: { "@type": "QuantitativeValue", minValue: 1001, maxValue: 5000 },
+      address: { addressLocality: "Austin", addressRegion: "TX", addressCountry: { name: "United States" } } }, { industry: "Financial services" })), url);
+    expect(page.companyProfile).toEqual({ website: "https://www.acme.com/", about: "Acme builds payment systems for banks & credit unions across North America.",
+      industry: "Financial services", size: "1,001–5,000 employees", headquarters: "Austin, TX, United States" });
+  });
+
+  it("takes facts from the page's record of the same employer, never another organization's (the board's own)", () => {
+    const records = `<script type="application/ld+json">${JSON.stringify([
+      { "@type": "Organization", name: "JobBoard", url: "https://jobboard.example", description: "The board that lists ten thousand jobs a day." },
+      { "@type": "Corporation", name: "Acme", url: "https://acme.example", numberOfEmployees: 250 },
+    ])}</script>`;
+    expect(readJob(pageOf(posting({ name: "Acme" }) + records), url).companyProfile).toEqual({ website: "https://acme.example/", size: "250 employees" });
+  });
+
+  it("states nothing the page doesn't: no structured facts, no profile; a profile link on another site isn't the website", () => {
+    expect(readJob(pageOf(posting({ name: "Acme", sameAs: "https://www.linkedin.com/company/acme", description: "Short." })), url))
+      .not.toHaveProperty("companyProfile");
+    expect(readJob(pageOf(posting("Acme")), url)).not.toHaveProperty("companyProfile");
+  });
+});
+
+describe("job pages BenchQ has no rule for (2026-12-10)", () => {
+  const drawn = Element.prototype.getClientRects;
+  beforeAll(() => { Element.prototype.getClientRects = function getClientRects() { return [{}] as unknown as DOMRectList; }; });
+  afterAll(() => { Element.prototype.getClientRects = drawn; });
+  const described = (heading: string, more = "") => `<main><h1>${heading}</h1><p>Location: Hyderabad</p><p>Experience: 3-5 years</p>
+    <h3>Responsibilities</h3><p>${"Design and ship features across the product with the team. ".repeat(6)}</p>
+    <h3>Requirements</h3><p>${"Five years of experience with design systems and research. ".repeat(6)}</p>${more}</main>`;
+  const form = "<form><input type='file'><input placeholder='Full name'><input type='email'><button>Submit</button></form>";
+
+  it("knows Tanla's /job-info/ page, whose application form is on the job's own page, at its link and at #apply", () => {
+    expect(isJobLink("https://www.tanla.com/job-info/sr-uxdesigner")).toBe(true);
+    for (const url of ["https://www.tanla.com/job-info/sr-uxdesigner", "https://www.tanla.com/job-info/sr-uxdesigner#apply"]) {
+      expect(readJob(pageOf(described("Sr UX Designer", form)), url)).toMatchObject({ isJobPage: true, title: "Sr UX Designer" });
+    }
+  });
+
+  it("knows a board's job by its sections asked as questions, under a slug that ends in the job's code", () => {
+    const page = pageOf(`<main><h1>Team Lead – Software Engineer, Ruby at Jobvite</h1><p>Remote, United States</p><h3>Job Description</h3>
+      <h3>What Will You Do:</h3><p>${"Lead a team that designs and ships the hiring product. ".repeat(6)}</p>
+      <h3>What Will You Bring:</h3><p>${"Eight years of experience building web applications. ".repeat(6)}</p></main>`);
+    expect(readJob(page, "https://standardresume.co/remote-job/team-lead-software-engineer-ruby-jobvite-820716").isJobPage).toBe(true);
+  });
+
+  it("doesn't take a guide to writing a job description, with the sections but no job's link, for a job", () => {
+    const guide = pageOf(described("Software Engineer job description", "<h3>Qualifications</h3><p>A degree in computer science.</p>"));
+    expect(readJob(guide, "https://www.example.com/hire/job-description/software-engineer").isJobPage).toBe(false);
+  });
+
+  it("doesn't take a list with an Apply on each card for one job, unless its link names the job it shows", () => {
+    const cards = Array.from({ length: 10 }, (_, i) => `<article><a href="/jobs/view/${1000 + i}">Desktop Engineer ${i}</a><button>Apply</button></article>`);
+    const list = () => pageOf(`<main><h1>236 results for Desktop Engineer jobs</h1>${cards.join("")}<p>${"Find your next role here. ".repeat(40)}</p></main>`);
+    expect(readJob(list(), "https://www.example.com/us/en/jobs/all/desktop-engineer").isJobPage).toBe(false);
+    expect(readJob(list(), "https://www.example.com/jobs/search?currentJobId=4242").isJobPage).toBe(true);
+  });
+
+  it("knows a careers page that shows its job in a Greenhouse frame, and not one that shows its board's list", () => {
+    const app = "https://job-boards.greenhouse.io/embed/job_app?for=okta&token=7992071";
+    const framed = pageOf(`<main><h1>Careers at Okta</h1><iframe src="${app}"></iframe></main>`);
+    expect(readJob(framed, "https://www.okta.com/company/careers/job-listing/?gh_jid=7992071")).toMatchObject({ isJobPage: true, jobFrame: app });
+    const board = pageOf(`<main><h1>Careers at Okta</h1><iframe src="https://job-boards.greenhouse.io/embed/job_board?for=okta"></iframe></main>`);
+    expect(readJob(board, "https://www.okta.com/company/careers/").isJobPage).toBe(false);
+  });
+
+  it("reads frames only of the application systems BenchQ may read without asking (hosts.json)", () => {
+    const hosts = JSON.parse(readFileSync(join(__dirname, "../../hosts.json"), "utf8")) as { applicationSystems: string[] };
+    expect(APPLICATION_SYSTEMS).toEqual(hosts.applicationSystems);
+  });
+
+  it("reads any page as a job's when the BDE says it is one", () => {
+    expect(readJob(pageOf("<main><h1>Open roles</h1><p>Write to us.</p></main>"), "https://acme.com/team", true).isJobPage).toBe(true);
+  });
+});
+
+describe("a page that isn't a job's (2026-12-10)", () => {
+  it("says whether it holds a form: three fields or more that are shown", () => {
+    const shown = Element.prototype.getClientRects;
+    Element.prototype.getClientRects = function getClientRects() { return [{}] as unknown as DOMRectList; };
+    try {
+      const form = pageOf("<h2>Connect to join our team</h2><form><input placeholder='Full Name'><input type='email'><input type='tel'><button>Submit</button></form>");
+      expect(readJob(form, "https://www.tanla.com/job-info/sr-uxdesigner")).toMatchObject({ isJobPage: false, hasForm: true });
+      expect(readJob(pageOf("<form><input type='search'><input type='checkbox'></form>"), "https://acme.com/").hasForm).toBe(false);
+    } finally {
+      Element.prototype.getClientRects = shown;
+    }
+  });
+});
+
+describe("a job that's over (isExpiredPosting, 2026-12-08)", () => {
+  it.each([
+    "<main><h1>QA Engineer</h1><p>No longer accepting applications</p></main>",
+    "<div class='flash'>The job you are looking for is no longer open.</div>",
+    "<h2>This job has expired on Indeed</h2>",
+    "<p>Sorry, this position has been filled.</p>",
+    "<p>Applications have closed</p>",
+    "<main><h1>Job not found</h1><p>The job you requested was not found.</p><a href='/'>View all open positions</a></main>",
+    "<p>Job no longer available</p>",
+    "<p>This job ad has expired</p>",
+  ])("says so for %s", (html) => {
+    expect(isExpiredPosting(pageOf(html))).toBe(true);
+  });
+
+  it("takes Greenhouse's redirect of a closed job back to its board as over", () => {
+    expect(isClosedRedirect("https://job-boards.greenhouse.io/gitlab?error=true")).toBe(true);
+    expect(isClosedRedirect("https://boards.greenhouse.io/acme?error=true")).toBe(true);
+    expect(isClosedRedirect("https://job-boards.greenhouse.io/gitlab")).toBe(false);
+    expect(isClosedRedirect("https://jobs.example.test/acme?error=true")).toBe(false);
+  });
+
+  it.each([
+    "<main><h1>Recruiter</h1><ul><li>Ensure job postings are no longer active after the closing date</li></ul></main>",
+    "<p>Applications close on Friday.</p>",
+    "<p>This role is no longer remote.</p>",
+    "<p>No jobs found</p>",
+    "<p>Jobs not found? Try another search.</p>",
+    "<main><h1>QA Engineer</h1><button>Apply</button></main>",
+  ])("not for %s", (html) => {
+    expect(isExpiredPosting(pageOf(html))).toBe(false);
+  });
+});
 
 describe("telling a job's page", () => {
   it("knows a job's link from other links", () => {
@@ -208,5 +340,98 @@ describe("telling a job's page", () => {
     const closed = '<main><h1>Systems Engineer</h1><p>Job ID: R12345</p><p>Location: Remote</p><p>Applications have closed.</p></main>';
     expect(readJob(pageOf(closed), "https://example.org/op/12345")).toMatchObject({ isJobPage: true, title: "Systems Engineer" });
     expect(readJob(pageOf("<main><h1>Membership</h1>Applications have closed.</main>"), "https://example.org/members").isJobPage).toBe(false);
+  });
+});
+
+it("reads Keka's company from its own About heading and the location beside its icon (Quin Design, 2026-12-11)", () => {
+  const keka = (about: string) => pageOf(`<div><h1>Senior UI / UX Designer</h1>
+    <div><div><span class="icon ki-user-tie"></span><span>5-7 Years</span></div><div><span class="icon ki-location"></span><span>Hyderabad</span></div></div></div>
+    <div><strong>Lead/Senior UI/UX Designer</strong></div><div><strong>${about}</strong></div>
+    <p>Quin is a pioneer in Smart Helmet Technology. We need a designer to own research, wireframes and prototypes across our apps and website.</p>
+    <button>Apply Now</button>`);
+  expect(readJob(keka("About Quin Design;"), "https://quintessential.keka.com/careers/jobdetails/79511"))
+    .toMatchObject({ company: "Quin Design", location: "Hyderabad" });
+  // An About heading about something else leaves the company to the address.
+  expect(readJob(keka("About The Role"), "https://quintessential.keka.com/careers/jobdetails/79511").company).toBe("Quintessential");
+});
+
+
+describe("gone and closed jobs the check missed, from 214 saved job pages (2026-12-12)", () => {
+  const jobUrl = "https://www.paycomonline.net/v4/ats/web.php/portal/abc/jobs/5";
+  it.each([
+    "We Couldn't Find This Job",
+    "We're sorry, that job does not exist or is not currently active.",
+    "Sorry, the job you're looking for is not available",
+    "Hiring for this position has been put on hold at this time.",
+  ])("reads %s as over", (notice) => {
+    expect(readJob(pageOf(`<header>Careers</header><p>${notice}</p>`), jobUrl).isExpired).toBe(true);
+  });
+
+  it("keeps a job whose description says the role isn't available somewhere", () => {
+    expect(isExpiredPosting(pageOf("<p>This role is not available to candidates outside the US.</p>"))).toBe(false);
+  });
+
+  it("reads Workday's missing page on a job's address, and not on any other page", () => {
+    const html = "<h1>ICF Jobs</h1><p>The page you are looking for doesn't exist.</p><a href='/search'>Search for Jobs</a>";
+    expect(readJob(pageOf(html), "https://icf.wd5.myworkdayjobs.com/ICFExternal_Career_Site/job/Reston-VA/Salesforce-Developer_R1").isExpired).toBe(true);
+    expect(readJob(pageOf(html), "https://www.example.com/about-us").isExpired).toBeUndefined();
+  });
+
+  it("reads a 404 or page-not-found heading on a job's address, in other languages too", () => {
+    expect(readJob(pageOf("<h1>404 Not Found</h1>"), "https://workforcenow.adp.com/mascsr/default/mdf/recruitment/recruitment.html?cid=1&jobId=2").isExpired).toBe(true);
+    expect(readJob(pageOf("<h1>لم يتم العثور على الصفحة</h1>"), "https://www.linkedin.com/jobs/view/4499810201/").isExpired).toBe(true);
+    expect(readJob(pageOf("<h1>404 Not Found</h1>"), "https://www.example.com/blog/post").isExpired).toBeUndefined();
+  });
+
+  it("reads a page whose heading is the notice, whatever its address", () => {
+    const html = "<h1>This link is no longer active</h1><p>This job posting is no longer available</p>";
+    expect(readJob(pageOf(html), "https://freehire.me/api/v1/go/java-developer-aws-consultant").isExpired).toBe(true);
+  });
+
+  it("reads addresses that say the job wasn't found", () => {
+    expect(isClosedRedirect("https://recruiting.paylocity.com/Recruiting/Jobs/JobNotFound")).toBe(true);
+    expect(isClosedRedirect("https://careers-markon.icims.com/jobs/search?ss=1&notFound=1")).toBe(true);
+    expect(isClosedRedirect("https://careers-markon.icims.com/jobs/search?ss=1")).toBe(false);
+  });
+});
+
+describe("titles and employers on staffing and payroll sites (2026-12-12)", () => {
+  const body = `<h3>Job Description</h3><p>${"Build and support Salesforce apps for clients. ".repeat(20)}</p><h3>Requirements</h3><p>Apex, LWC.</p>`;
+
+  it("skips Share between the title and Apply, and takes the employer the address names (Oorwin)", () => {
+    const html = `<div>Purple Drive</div><div>Phone: +1 000 000 0000</div><div>Salesforce Developer</div><button>Share</button><a href="#apply">Apply</a>${body}`;
+    const job = readJob(pageOf(html), "https://purpledrive.oorwin.com/careers/index.html#/job/details/e6fb360f", true);
+    expect(job.title).toBe("Salesforce Developer");
+    expect(job.company).toBe("Purple Drive");
+  });
+
+  it("skips Show All Jobs, and takes UKG Ready's heading as the employer", () => {
+    const html = `<nav><h1>TEACHERS FEDERAL CREDIT UNION</h1><a href="/login">Log in</a></nav><div>Salesforce Developer</div><div><a href="/jobs">Show All Jobs</a></div><div><a href="#apply">Apply</a></div>${body}`;
+    const job = readJob(pageOf(html), "https://prd01-hcm01.prd.mykronos.com/ta/6078376.careers?ShowJob=2097423875", true);
+    expect(job.title).toBe("Salesforce Developer");
+    expect(job.company).toBe("TEACHERS FEDERAL CREDIT UNION");
+  });
+
+  it("takes the employer from ADP's and careers-page.com's address when the page doesn't name it", () => {
+    const html = `<div>IT Field Support Specialist</div><a href="#apply">Apply</a>${body}`;
+    expect(readJob(pageOf(html), "https://myjobs.adp.com/popeyes/cx/job-details?reqId=5001223752806", true).company).toBe("Popeyes");
+    expect(readJob(pageOf(html), "https://www.careers-page.com/rapinno-tech-inc/job/L93Y358Y", true).company).toBe("Rapinno Tech Inc");
+  });
+});
+
+describe("a job alert button is never the job's title (Samsara, 2026-12-13)", () => {
+  const body = `<h3>About the role</h3><p>${"Build fleet software for customers. ".repeat(20)}</p><h3>Requirements</h3><p>Go, Kafka.</p>`;
+  it("skips Create alert before Apply", () => {
+    const html = `<div>Software Engineer II</div><div><button>Create alert</button></div><div><a href="#apply">Apply</a></div>${body}`;
+    const job = readJob(pageOf(html), "https://www.samsara.com/company/careers/roles/8393354?gh_jid=8393354", true);
+    expect(job.title).toBe("Software Engineer II");
+  });
+});
+
+describe("an application heading is never the job's title (SoFi, 2026-12-14)", () => {
+  it("skips Apply for this job and takes the role's own heading", () => {
+    const body = `<h3>About the role</h3><p>${"Build lending platforms for members. ".repeat(20)}</p><h3>Requirements</h3><p>Java, AWS.</p>`;
+    const html = `<h1>Apply for this job</h1><h2>Senior Software Engineer, Lending</h2><div><a href="#apply">Apply</a></div>${body}`;
+    expect(readJob(pageOf(html), "https://job-boards.greenhouse.io/sofi/jobs/7000000", true).title).not.toBe("Apply for this job");
   });
 });

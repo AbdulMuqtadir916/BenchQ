@@ -3,6 +3,7 @@ an edit that stopped applying marked, and one route that changes a version's ans
 résumé too unless "Only this job"."""
 import re
 import uuid
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -13,6 +14,70 @@ from backend.tests.test_candidates_api import world  # noqa: F401  (the fixture)
 from backend.tests.test_resume_versions import _candidate, _listing, _save, _url, _v  # noqa: F401
 
 WHY = "Why do you want to work here?"
+
+
+def test_contextual_batch_loads_its_linked_base_and_application(anonymous_client, test_db, world, monkeypatch):
+    from backend.candidates import autofill_assist
+    from backend.models.candidates import Candidate
+    from backend.models.db import Application
+
+    created = _candidate(anonymous_client, test_db, world, bde="adnan")
+    candidate = test_db.get(Candidate, uuid.UUID(created["id"]))
+    base_version = _v(anonymous_client, world, created, who="adnan")
+    _stored(test_db, base_version["id"]).projects = [{"name": "Source-only data pipeline"}]
+    posting = make_posting(test_db, candidate.firm_id, candidate.id, candidate.created_by_user_id, 1)
+    tailored = make_version(test_db, candidate.firm_id, candidate=candidate, category="TAILORED", job_id=posting.id,
+                            full_name="Example Candidate", email="example@candidate.test", title="Platform engineer")
+    application = Application(firm_id=candidate.firm_id, candidate_id=candidate.id, job_id=posting.id)
+    test_db.add(application)
+    test_db.commit()
+    route = AsyncMock(return_value={"mode": "on", "results": [], "matches": []})
+    monkeypatch.setenv("BENCHQ_AUTOFILL_AI", "on")
+    monkeypatch.setattr(autofill_assist, "route", route)
+    path = _url(world, created, f"/{tailored.id}/autofill/route")
+    body = {"version": 3, "application_id": str(application.id),
+            "fields": [{"label": "Describe your work on data pipelines", "kind": "textarea"}]}
+    response = anonymous_client.post(path, json=body, headers=world["as"]["adnan"])
+    assert response.status_code == 200, response.text
+    route.assert_awaited_once()
+    evidence = route.await_args.kwargs["context"]
+    assert any(fact["source"] == "projects" and fact.get("origin") == "base_resume"
+               and fact["value"]["name"] == "Source-only data pipeline" for fact in evidence)
+    assert "example@candidate.test" not in str(evidence)
+    assert route.await_args.kwargs["job_context"]["company"] == "Acme"
+
+    response = anonymous_client.post(path, json={**body, "application_id": str(uuid.uuid4())}, headers=world["as"]["adnan"])
+    assert response.status_code == 404
+    route.assert_awaited_once()
+
+
+@pytest.mark.no_db
+def test_contact_edits_keep_legacy_values_and_validate_new_entries():
+    edit = autofill.checked_change({"linkedin-url": " linkedin.com/in/Asha ", "github-url": "github.com/Asha"}, [], {}, {})
+    assert edit["edit"] == {"linkedin-url": "https://linkedin.com/in/Asha", "github-url": "https://github.com/Asha"}
+    assert autofill.checked_change({"github-url": "legacy value"}, [], {}, {}, current={"github-url": "legacy value"})[
+        "edit"]["github-url"] == "legacy value"
+    for key, value in [("github-url", "https://github.com/asha/repo"), ("linkedin-url", "https://linkedin.com/jobs"),
+                       ("email", "asha@example.test"), ("full-name", "Other Name"), ("target-roles", ["Other role"])]:
+        with pytest.raises(autofill.Refused):
+            autofill.checked_change({key: value}, [], {}, {})
+
+
+@pytest.mark.no_db
+def test_legacy_autofill_cannot_override_candidate_identity_or_supply_target_roles():
+    candidate = {**CANDIDATE, "full_name": "Canonical Name", "email": "canonical@example.test"}
+    version = {**VERSION, "autofill": {
+        "edited": {"full-name": _edit("Other Name", "Canonical Name"), "email": _edit("other@example.test", "canonical@example.test"),
+                   "target-roles": _edit(["Other role"], None)},
+        "custom": [_custom("Target roles", "Other role"), _custom("Email address", "other@example.test")],
+    }}
+    for editor in (True, False):
+        entries = autofill.merged(candidate, version, TODAY, editor=editor)
+        by_key = {entry.get("key"): entry for entry in entries}
+        assert by_key["full-name"]["answer"] == "Canonical Name"
+        assert by_key["email"]["answer"] == "canonical@example.test"
+        assert "target-roles" not in by_key
+        assert None not in by_key
 
 
 def _patch(client, world, candidate, version_id, body, who="adnan"):
@@ -40,7 +105,9 @@ def test_the_editors_read_has_every_question_with_its_type_and_marks_an_edit_tha
     entries = autofill.merged({**CANDIDATE, "notice_period_days": None}, {**VERSION, "autofill": typed}, TODAY,
                               editor=True)
     by_key = {entry["key"]: entry for entry in entries if "key" in entry}
-    assert list(by_key) == list(autofill.QUESTIONS) and set(autofill.ANSWER_TYPES) == set(autofill.QUESTIONS)
+    # Every question but target roles and the education ones, which come from the records (2026-12-10).
+    assert list(by_key) == [key for key in autofill.QUESTIONS if key != "target-roles" and key not in autofill.EDUCATION_KEYS]
+    assert set(autofill.ANSWER_TYPES) == set(autofill.QUESTIONS)
     assert by_key["notice-period-days"] == {"question": "What is your notice period in days?", "answer": None,
                                             "kind": "FIXED", "key": "notice-period-days", "type": "number"}
     assert by_key["address-region"] == {"question": "Which state do you live in?", "answer": "TX", "kind": "FIXED",
@@ -79,7 +146,10 @@ def test_an_added_question_keeps_its_place_and_sends_its_other_wordings():
     ({"start-date": "2026-02-30"}, {}, "it takes a date (YYYY-MM-DD)"),
     ({"skills": [" ", ""]}, {}, "it takes a list of up to 100 short texts"),
     ({"summary": " "}, {}, "it takes text"),
-    ({}, {"what is your FULL name": "Someone Else"}, "is one of BenchQ's own questions: change its answer instead."),
+    ({}, {"what is your PHONE number": "555"}, "is one of BenchQ's own questions: change its answer instead."),
+    ({}, {"what is your FULL name": "Someone Else"}, "This question cannot be added to Autofill."),
+    ({"education-degree": "Master's"}, {}, "Education answers come from the résumé's Education section."),
+    ({}, {"Do you have a bachelor's degree in Physics?": "Yes"}, "Education answers come from the résumé's Education section."),
     ({}, {"Why us?": " "}, "is text, up to 4000 characters."),
     ({}, {}, "Nothing to save."),
 ])
@@ -98,6 +168,53 @@ def test_a_change_is_kept_as_the_answers_are_written():
 
 
 # ── The route ───────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("concurrent", [False, True])
+def test_city_only_save_guards_location_dependencies(anonymous_client, test_db, world, concurrent):
+    c = _candidate(anonymous_client, test_db, world, bde="adnan")
+    version = _v(anonymous_client, world, c, who="adnan")["id"]
+    entries = _editor(anonymous_client, world, c, version)
+    keys = ("address-country", "address-region", "address-city")
+    snapshot = {key: entries[key]["answer"] for key in keys}
+    built = {key: entries[key].get("built", snapshot[key]) for key in keys}
+    body = {"edit": {"address-city": "New City"}, "built": built, "answered": snapshot, "only_this": True,
+            "location_guard": True}
+    if concurrent:
+        region = {**body, "edit": {"address-region": "New State"}}
+        assert _patch(anonymous_client, world, c, version, region).status_code == 200
+        assert _patch(anonymous_client, world, c, version, body).status_code == 409
+        assert _editor(anonymous_client, world, c, version)["address-city"]["answer"] == snapshot["address-city"]
+    else:
+        assert _patch(anonymous_client, world, c, version, body).status_code == 200
+        assert set(_stored(test_db, version).autofill["edited"]) == {"address-city"}
+
+
+def test_location_guard_requires_all_dependencies_without_changing_single_answer_saves(anonymous_client, test_db, world):
+    c = _candidate(anonymous_client, test_db, world, bde="adnan")
+    version = _v(anonymous_client, world, c, who="adnan")["id"]
+    city = _editor(anonymous_client, world, c, version)["address-city"]["answer"]
+    body = {"edit": {"address-city": "New City"}, "built": {"address-city": city},
+            "answered": {"address-city": city}, "only_this": True}
+    assert _patch(anonymous_client, world, c, version, {**body, "location_guard": True}).status_code == 400
+    assert _editor(anonymous_client, world, c, version)["address-city"]["answer"] == city
+    assert _patch(anonymous_client, world, c, version, body).status_code == 200
+    assert set(_stored(test_db, version).autofill["edited"]) == {"address-city"}
+
+
+def test_invalid_grouped_location_leaves_all_three_saved_answers_unchanged(anonymous_client, test_db, world):
+    c = _candidate(anonymous_client, test_db, world, bde="adnan")
+    version = _v(anonymous_client, world, c, who="adnan")["id"]
+    keys = autofill.LOCATION_KEYS
+    entries = _editor(anonymous_client, world, c, version)
+    shown = {key: entries[key]["answer"] for key in keys}
+    built = {key: entries[key].get("built", shown[key]) for key in keys}
+    body = {"edit": {"address-country": "Canada", "address-city": ["Invalid city"]},
+            "built": built, "answered": shown, "location_guard": True, "only_this": True}
+    assert _patch(anonymous_client, world, c, version, body).status_code == 400
+    latest = _editor(anonymous_client, world, c, version)
+    assert {key: latest[key]["answer"] for key in keys} == shown
+    assert not _stored(test_db, version).autofill
+
 
 def test_an_edit_is_saved_in_place_over_the_built_answer_it_was_shown_and_a_reset_takes_it_back(anonymous_client,
                                                                                                  test_db, world):
@@ -228,3 +345,22 @@ def test_only_the_bde_who_changes_the_resume_saves(anonymous_client, test_db, wo
     assert _patch(anonymous_client, world, c, v1["id"], body, who="vikram").status_code == 404   # not in their scope
     assert _patch(anonymous_client, world, c, uuid.uuid4(), body).status_code == 404
     assert _stored(test_db, v1["id"]).autofill == {}
+
+
+def test_rights_follow_candidate_across_bases_and_guard_stale_edits(anonymous_client, test_db, world):
+    client = anonymous_client
+    c = _candidate(client, test_db, world, bde="adnan")
+    first = _v(client, world, c, who="adnan")["id"]
+    from backend.models.candidates import Candidate
+    candidate = test_db.get(Candidate, uuid.UUID(c["id"]))
+    other = make_version(test_db, candidate.firm_id, candidate=candidate, category="BASE", active=False,
+                         full_name="Example Candidate", email="example@candidate.test", title="Analyst")
+    test_db.commit()
+    key = "country-rights"
+    rights = [{"country": "CA", "authorized": True, "now": False}, {"country": "NL", "future": True}]
+    body = {"edit": {key: rights}, "built": {key: None}, "answered": {key: None}, "only_this": True}
+    assert _patch(client, world, c, first, body).status_code == 200
+    assert _editor(client, world, c, str(other.id))[key]["answer"] == rights
+    assert _patch(client, world, c, str(other.id), body).status_code == 409
+    assert _patch(client, world, c, first, {**body, "edit": {key: rights + rights}}).status_code == 400
+    assert _editor(client, world, c, first)[key]["answer"] == rights

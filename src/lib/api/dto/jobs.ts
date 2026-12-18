@@ -30,6 +30,9 @@ const posting = {
   /** The job's work mode as the backend reads it (the source's labels, else the location's words). */
   remote_mode: z.enum(["REMOTE", "HYBRID", "ONSITE"]).optional(),
   description: z.string().optional(),
+  /** What the employer's page stated about it, for a job added from its page (2026-12-10): each key only when stated. */
+  company_profile: z.object({ website: z.string(), about: z.string(), industry: z.string(), size: z.string(),
+    headquarters: z.string() }).partial().nullable().optional(),
 };
 
 /** A candidate's Match for a job (decided 2026-11-14). */
@@ -130,19 +133,23 @@ function hostnameFrom(url: string | null): string | null {
   } catch { return null; }
 }
 
-/** The name, and whether the source knows it sponsors H-1B: the rest of the company is unknown (`null`). */
-function companyFrom(name: string, isKnownSponsor: boolean, domain: string | null): Company {
+/** The name, whether the source knows it sponsors H-1B, and what the employer's page stated about it (2026-12-10):
+ * the rest of the company is unknown (`null`). */
+function companyFrom(name: string, isKnownSponsor: boolean, domain: string | null,
+  profile: z.infer<typeof posting.company_profile> = null): Company {
   return CompanySchema.parse({
-    id: `company:${normalise(name)}`, name, normalisedName: normalise(name), domain, websiteUrl: null,
+    id: `company:${normalise(name)}`, name, normalisedName: normalise(name), domain, websiteUrl: urlOrNull(profile?.website ?? null),
     linkedinUrl: null, employeeBand: null, hasUsPresence: null, clientType: "UNKNOWN", atsProvider: null,
     h1b: isKnownSponsor ? KNOWN_SPONSOR : null, verification: null,
+    about: profile?.about || null, industry: profile?.industry || null, size: profile?.size || null,
+    headquarters: profile?.headquarters || null,
   });
 }
 
 /** One posting (or one job's newest posting) as a `Job` (docs/02 §6.z). */
 export function toJob(dto: z.infer<z.ZodObject<typeof posting>>, firmId: string, candidateIds: string[],
   matches: Record<string, { score: number | null; note: string | null }> = {}): Job {
-  const company = companyFrom(dto.company, dto.h1b_sponsor, hostnameFrom(urlOrNull(dto.apply_url)));
+  const company = companyFrom(dto.company, dto.h1b_sponsor, hostnameFrom(urlOrNull(dto.apply_url)), dto.company_profile);
   const applyUrl = urlOrNull(dto.apply_url);
   const source = SOURCE_TYPE[dto.source] ?? PROVIDER;
   const location = dto.location?.trim() || null;

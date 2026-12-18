@@ -9,15 +9,16 @@ import { ErrorReference } from "./error-reference";
 import { TOAST_LAYER } from "./toast-layer";
 
 /**
- * Bottom-right stack of toasts, each dismissible. Confirmations sit in a polite live region; a failure's words are an
+ * Bottom-right stack of toasts, each dismissible, and a top-right one under the top bar for a toast placed there (the
+ * LinkedIn description save, 2026-12-14). Confirmations sit in a polite live region; a failure's words are an
  * alert of their own (read out at once) and show its reference to copy, outside that alert. No live region sits inside
  * another. Esc dismisses the newest failure when nothing else wants the key (`dismissErrorToastOnEscape`).
  */
 export function ToastViewport() {
   const toasts = useToastStore((state) => state.toasts);
   const dismiss = useToastStore((state) => state.dismiss);
-  const confirmations = toasts.filter((toast) => toast.tone === "success");
-  const failures = toasts.filter((toast) => toast.tone === "danger");
+  // Esc dismisses the newest failure wherever it shows.
+  const escTarget = toasts.findLast((toast) => toast.tone === "danger")?.id ?? null;
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
@@ -30,15 +31,30 @@ export function ToastViewport() {
   }, []);
 
   return (
-    <div className={cn("pointer-events-none fixed bottom-4 left-4 right-4 sm:left-auto sm:w-96", TOAST_LAYER)}>
-      {/* Always rendered, so a confirmation added later is announced. */}
+    <>
+      <ToastStack toasts={toasts.filter((toast) => toast.placement === "top")} escTarget={escTarget} onDismiss={dismiss}
+        className="top-[calc(var(--topbar-height)_+_var(--spacing)_*_3)]" />
+      <ToastStack toasts={toasts.filter((toast) => toast.placement !== "top")} escTarget={escTarget} onDismiss={dismiss}
+        className="bottom-4" />
+    </>
+  );
+}
+
+/** One stack: its confirmations in a polite live region, always rendered so a later one is announced, then its failures. */
+function ToastStack({ toasts, escTarget, onDismiss, className }: {
+  toasts: Toast[]; escTarget: number | null; onDismiss: (id: number) => void; className: string;
+}) {
+  const confirmations = toasts.filter((toast) => toast.tone === "success");
+  const failures = toasts.filter((toast) => toast.tone === "danger");
+  return (
+    <div className={cn("pointer-events-none fixed left-4 right-4 sm:left-auto sm:w-96", className, TOAST_LAYER)}>
       <div role="status" aria-live="polite" className="flex flex-col gap-2">
-        {confirmations.map((toast) => <ToastCard key={toast.id} toast={toast} onDismiss={() => dismiss(toast.id)} />)}
+        {confirmations.map((toast) => <ToastCard key={toast.id} toast={toast} onDismiss={() => onDismiss(toast.id)} />)}
       </div>
       {failures.length > 0 ? (
         <div className={cn("flex flex-col gap-2", confirmations.length > 0 && "mt-2")}>
-          {failures.map((toast, index) => (
-            <ToastCard key={toast.id} toast={toast} isEscTarget={index === failures.length - 1} onDismiss={() => dismiss(toast.id)} />
+          {failures.map((toast) => (
+            <ToastCard key={toast.id} toast={toast} isEscTarget={toast.id === escTarget} onDismiss={() => onDismiss(toast.id)} />
           ))}
         </div>
       ) : null}

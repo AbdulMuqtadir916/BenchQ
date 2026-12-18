@@ -148,11 +148,14 @@ let fake: FakeChrome;
 let element: ReactElement<{ connection: Connection }>;
 
 type State = {
+  isExpired?: boolean;
   fillCount?: number;
+  hasRouteWork?: boolean;
+  routeNotice?: string;
   filling?: boolean;
   undoable?: number;
   rows?: ReviewRow[] | null;
-  outcome?: { filled: number; handedBack: number; stopped: boolean } | null;
+  outcome?: { filled: number; handedBack: number; stopped: boolean; reason?: "access" | "job" | "candidate" } | null;
   answeredFrom?: string | null;
   needsConfirmation?: boolean;
   scanning?: boolean;
@@ -234,6 +237,7 @@ function show(
       isApplied={false}
       applicationStatus="ready"
       onDisconnect={vi.fn()}
+      onCloseTab={vi.fn()}
       onSessionExpired={vi.fn()}
       onAccessLost={vi.fn()}
       {...panel}
@@ -292,6 +296,14 @@ const atBottom = () => [
     "[data-slot='autofill-run'], [data-slot='autofill-actions'] button",
   ),
 ];
+/** Presses the big Autofill: since 2026-12-10 a résumé pick fills nothing by itself, the press does. */
+async function pressAutofill() {
+  // The queued pick settles a moment after its answers are in; then Autofill is back.
+  await act(async () => {});
+  const run = host.querySelector<HTMLButtonElement>("[data-slot='autofill-run']");
+  expect(run).not.toBeNull();
+  await act(async () => run!.click());
+}
 const named = (name: string) =>
   [...host.querySelectorAll<HTMLButtonElement>("button")].find(
     ({ textContent }) => textContent === name,
@@ -316,6 +328,20 @@ afterEach(() => {
 });
 
 describe("Autofill", () => {
+  it("uses the employer on a verified live posting when the connection holds the board label", () => {
+    const url = "https://job-boards.greenhouse.io/opportunities-lyft/jobs/8896680002";
+    const linked = { ...connection, job: { title: "Software Engineer", company: "Opportunities", url } };
+    const live = { ...linked.job, company: "Lyft", location: null, isJobPage: true, description: "" };
+    vi.mocked(usePageJob).mockReturnValue(live);
+    show({});
+    act(() => { root!.render(cloneElement(element, { connection: linked })); });
+    expect(host.querySelector("[data-slot='job-card-company']")?.textContent).toBe("Lyft");
+    expect(useAutofill).toHaveBeenLastCalledWith(expect.objectContaining({
+      connection: expect.objectContaining({ job: { ...linked.job, company: "Lyft" } }),
+    }));
+    vi.mocked(usePageJob).mockReturnValue(null);
+  });
+
   it("sits under the job as Simplify's big button, with the other actions fixed at the foot and the fields between, and gives no count", () => {
     show({ fillCount: 3, rows: [row("Email", true)] });
     expect(inBody()).toEqual([]);
@@ -336,6 +362,42 @@ describe("Autofill", () => {
     expect(
       host.querySelector("[data-slot='autofill-fields']")!.className,
     ).toContain("overflow-y-auto");
+  });
+
+  it("doesn't show Autofill while a page it finished is read again after another tab (2026-12-08)", () => {
+    show({ fillCount: 0, hasRouteWork: false, rows: [row("Email", true, "priya@example.com")] });
+    expect(host.querySelector("[data-slot='autofill-run']")).toBeNull();
+    // Another tab picked, then this one again: the panel mounts afresh and reads the page before its review is back.
+    act(() => { root!.unmount(); });
+    root = createRoot(host);
+    vi.mocked(useAutofill).mockReturnValue({ ...reviewed, rows: null, scanning: true, reviewedFor: null } as unknown as ReturnType<typeof useAutofill>);
+    act(() => { root!.render(cloneElement(element)); });
+    expect(host.querySelector("[data-slot='autofill-run']")).toBeNull();
+    // A page that changed meanwhile and has fields to fill gets it back once its review is in.
+    vi.mocked(useAutofill).mockReturnValue({ ...reviewed, fillCount: 2, rows: [row("City", true)],
+      reviewedFor: { applicationId: connection.applicationId, candidateId: connection.candidateId, resumeId: base.id } } as unknown as ReturnType<typeof useAutofill>);
+    act(() => { root!.render(cloneElement(element)); });
+    expect(host.querySelector("[data-slot='autofill-run']")).not.toBeNull();
+  });
+
+  it("waits for the initial review before showing Autofill", () => {
+    show({ rows: null, scanning: true, reviewedFor: null });
+    expect(host.querySelector("[data-slot='autofill-run']")).toBeNull();
+  });
+
+  it("allows an explicit run when only AI routing remains", () => {
+    show({ fillCount: 0, hasRouteWork: true });
+    act(() => { atBottom()[0]!.click(); });
+    expect(autofill).toHaveBeenCalledWith("explicit-autofill");
+  });
+
+  it("keeps the routing notice visible and offers no retry: one AI call per press (2026-12-10)", () => {
+    const routeNotice = "AI matching timed out.";
+    show({ routeNotice, hasRouteWork: false });
+    expect(host.textContent).toContain(routeNotice);
+    update({ routeNotice, hasRouteWork: true }, oneResume);
+    expect(host.textContent).toContain(routeNotice);
+    expect([...host.querySelectorAll("button")].some(b => /retry/i.test(b.textContent ?? ""))).toBe(false);
   });
 
   it("runs when clicked", () => {
@@ -425,6 +487,27 @@ describe("the résumé the answers come from", () => {
         new KeyboardEvent("keydown", { key, bubbles: true }),
       );
     });
+
+  it("lets the open list reach the panel's foot, over Mark applied, not stop above it (2026-12-08)", async () => {
+    show({ fillCount: 0, rows: [] }, {}, twoResumes);
+    const trigger = select().parentElement!.parentElement!;
+    const stage = host.querySelector("[data-slot='autofill-stage']")!;
+    const box = (top: number, bottom: number) => ({ top, bottom, height: bottom - top, left: 0, right: 0, width: 0, x: 0, y: top, toJSON: () => ({}) }) as DOMRect;
+    const measured = vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      if (this === trigger) return box(100, 140);
+      if (this === stage) return box(60, 500);
+      return box(0, 0);
+    });
+    try {
+      await open();
+      const menu = document.getElementById(select().getAttribute("aria-controls")!)!;
+      expect(menu.dataset.side).toBe("below");
+      // The side panel's own height, here jsdom's window, less where the résumé box ends.
+      expect(menu.style.maxHeight).toBe(`${window.innerHeight - 140}px`);
+    } finally {
+      measured.mockRestore();
+    }
+  });
 
   it("waits for the linked application before enabling fill or Mark applied", () => {
     show(
@@ -593,7 +676,7 @@ describe("the résumé the answers come from", () => {
     expect(named("Mark applied")).toBeDefined();
     expect(named("Mark applied").disabled).toBe(true);
     expect(autofill).not.toHaveBeenCalled();
-    // Allowed later: the page is reviewed for the picked résumé, and the fill that was queued runs once.
+    // Allowed later: the page is reviewed for the picked résumé; nothing fills by itself, and Autofill fills with it.
     vi.mocked(useAutofill).mockReturnValue({
       ...reviewed,
       rows: [row("Email", true)],
@@ -604,7 +687,9 @@ describe("the résumé the answers come from", () => {
     await act(async () => {
       root!.render(element);
     });
-    expect(autofill).toHaveBeenCalledTimes(1);
+    expect(autofill).not.toHaveBeenCalled();
+    await pressAutofill();
+    expect(autofill).toHaveBeenCalledExactlyOnceWith("explicit-autofill");
   });
 
   it("shows the one résumé as Simplify's row, its role and tag, with the eye to view it in BenchQ (07 Q55)", () => {
@@ -912,7 +997,7 @@ describe("the résumé the answers come from", () => {
     ).toHaveLength(0);
   });
 
-  it("fills the form as soon as the picked résumé's answers are in", async () => {
+  it("fills nothing when a résumé is picked: Autofill comes back and fills with it (2026-12-10)", async () => {
     const rows = [row("Email", true)];
     show({ fillCount: 1, rows, answeredFrom: "res-2" }, {}, twoResumes);
     await open();
@@ -923,10 +1008,12 @@ describe("the résumé the answers come from", () => {
       { fillCount: 1, rows, answeredFrom: "res-9" },
       { ...twoResumes, picked: tailored },
     );
-    expect(autofill).toHaveBeenCalledTimes(1);
+    expect(autofill).not.toHaveBeenCalled();
+    await pressAutofill();
+    expect(autofill).toHaveBeenCalledExactlyOnceWith("explicit-autofill");
   });
 
-  it("runs Autofill to swap the résumé when the upload is hidden behind BenchQ's attachment", async () => {
+  it("swaps the résumé hidden behind BenchQ's attachment on the Autofill press, not on the pick", async () => {
     const attachedRow: ReviewRow = {
       ...emptyUpload(),
       status: "manual",
@@ -951,11 +1038,13 @@ describe("the résumé the answers come from", () => {
       { ...onForm, attachment: "new.pdf" },
       { ...twoResumes, picked: tailored },
     );
-    expect(autofill).toHaveBeenCalledTimes(1);
+    expect(autofill).not.toHaveBeenCalled();
+    await pressAutofill();
+    expect(autofill).toHaveBeenCalledExactlyOnceWith("explicit-autofill");
   });
 
   it.each([false, true])(
-    "queues an explicit swap for a résumé attached before the panel opened (hidden: %s)",
+    "puts the picked résumé's file in place of one attached before the panel opened, on the press (hidden: %s)",
     async (hidden) => {
       const attached: ReviewRow = {
         ...upload(),
@@ -978,7 +1067,9 @@ describe("the résumé the answers come from", () => {
       await open();
       await choose(0);
       update(snapshot, { ...twoResumes, picked: tailored });
-      expect(autofill).toHaveBeenCalledExactlyOnceWith(undefined, "resume");
+      expect(autofill).not.toHaveBeenCalled();
+      await pressAutofill();
+      expect(autofill).toHaveBeenCalledExactlyOnceWith("explicit-autofill", "resume");
     },
   );
 
@@ -1005,7 +1096,7 @@ describe("the résumé the answers come from", () => {
     expect(autofill).not.toHaveBeenCalled();
   });
 
-  it("lets the BDE pick again when the picked résumé's answers can't load, and Try again still fills", async () => {
+  it("lets the BDE pick again when the picked résumé's answers can't load; once they load, Autofill fills with it", async () => {
     const rows = [row("Email", true)];
     show(
       { fillCount: 1, rows, answeredFrom: "res-2" },
@@ -1043,7 +1134,9 @@ describe("the résumé the answers come from", () => {
       { fillCount: 1, rows, answeredFrom: "res-9" },
       { ...twoResumes, picked: tailored },
     );
-    expect(autofill).toHaveBeenCalledTimes(1);
+    expect(autofill).not.toHaveBeenCalled();
+    await pressAutofill();
+    expect(autofill).toHaveBeenCalledExactlyOnceWith("explicit-autofill");
   });
 
   it("says when the candidate has no résumé yet", () => {
@@ -1062,6 +1155,13 @@ describe("the résumé the answers come from", () => {
     );
     await click("Try again");
     expect(retry).toHaveBeenCalledTimes(1);
+  });
+
+  it("doesn't start Autofill while the résumés couldn't be loaded, so the error stays in view (2026-12-11)", () => {
+    // The hook reviews with no résumé, as it does when the candidate has none.
+    const reviewedFor = { applicationId: connection.applicationId, candidateId: connection.candidateId, resumeId: null };
+    show({ fillCount: 1, rows: [row("Email", true)], reviewedFor }, {}, { status: "error" });
+    expect(host.querySelector<HTMLButtonElement>("[data-slot='autofill-run']")!.disabled).toBe(true);
   });
 
   it("says it's loading them", () => {
@@ -1598,7 +1698,10 @@ describe("the résumé the answers come from", () => {
       { ...generated, answeredFrom: tailored.id },
       { ...twoResumes, picked: tailored },
     );
+    expect(autofill).not.toHaveBeenCalled();
+    await pressAutofill();
     expect(autofill).toHaveBeenCalledTimes(1);
+    expect(autofill.mock.calls[0]![0]).toBe("explicit-autofill");
   });
 
   it("names the BDE's own file and offers to take it off again", async () => {
@@ -2061,6 +2164,7 @@ describe("the summary a run leaves", () => {
     expect(
       host.querySelector("[data-slot='autofill-done-no-file']")!.textContent,
     ).toContain("The resume isn't on the form yet. Attach it by hand.");
+    expect(host.querySelector("[data-slot='autofill-done-go']")?.classList.contains("bq-secondary")).toBe(true);
   });
 
   it("warns when the site took the upload away and no chip names the file (#148)", () => {
@@ -2508,14 +2612,14 @@ describe("the note a run leaves", () => {
     try {
       show({
         fillCount: 2,
-        outcome: { filled: 1, handedBack: 0, stopped: true },
+        outcome: { filled: 1, handedBack: 0, stopped: true, reason: "job" },
       });
       act(() => {
         vi.advanceTimersByTime(60_000);
       });
       expect([title(), detail()]).toEqual([
-        "BenchQ stopped: the form changed",
-        "Check the form before going on.",
+        "BenchQ stopped: the job changed",
+        "This tab shows a different job now.",
       ]);
       expect(note()?.className).toContain("--color-warning-bg");
       act(() => {
@@ -2870,6 +2974,7 @@ describe("confirming Mark applied", () => {
             isApplied={false}
             onApply={onApply}
             onDisconnect={vi.fn()}
+            onCloseTab={vi.fn()}
             onSessionExpired={vi.fn()}
             onAccessLost={vi.fn()}
           />,
@@ -2954,7 +3059,7 @@ describe("confirming Mark applied", () => {
       rerender({
         fillCount: 1,
         rows,
-        outcome: { filled: 1, handedBack: 1, stopped: true },
+        outcome: { filled: 1, handedBack: 1, stopped: true, reason: "access" },
       });
       expect(host.querySelector("[data-slot='autofill-done']")).toBeNull();
       expect(scrolled.mock.contexts[0]).toBe(
@@ -3277,6 +3382,48 @@ describe("what the panel shows first", () => {
     ).not.toBeNull();
   });
 
+  it("closes the job's tab from the job card's Disconnect (2026-12-08)", () => {
+    const onCloseTab = vi.fn();
+    const onDisconnect = vi.fn();
+    show({ fillCount: 2, rows: [row("Email", true)] }, { onApply: vi.fn() });
+    element = cloneElement(element, { onCloseTab, onDisconnect } as never);
+    act(() => {
+      root!.render(element);
+    });
+    act(() => {
+      host
+        .querySelector<HTMLButtonElement>("[aria-label='Disconnect this tab from the job']")!
+        .click();
+    });
+    expect(onCloseTab).toHaveBeenCalledTimes(1);
+    expect(onDisconnect).not.toHaveBeenCalled();
+  });
+
+  it("says an expired job is over, then closes its tab two seconds later (2026-12-08)", () => {
+    vi.useFakeTimers();
+    try {
+      const onCloseTab = vi.fn();
+      show({ isExpired: true, rows: [] }, { onApply: vi.fn() });
+      element = cloneElement(element, { onCloseTab } as never);
+      act(() => {
+        root!.render(element);
+      });
+      expect(
+        body().querySelector("[data-slot='job-expired']")!.textContent,
+      ).toContain("This job has expired.");
+      act(() => {
+        vi.advanceTimersByTime(1999);
+      });
+      expect(onCloseTab).not.toHaveBeenCalled();
+      act(() => {
+        vi.advanceTimersByTime(1);
+      });
+      expect(onCloseTab).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("asks to disconnect when the tab moved on to another job on the job's site, and shows nothing else until answered", async () => {
     const onDisconnect = vi.fn();
     show(
@@ -3296,7 +3443,10 @@ describe("what the panel shows first", () => {
       ),
     ).toBeNull();
     expect(named("Mark applied")).toBeUndefined();
-    await click("Disconnect");
+    // The notice's own Disconnect: the job card's closes the tab instead (2026-12-08).
+    act(() => {
+      body().querySelector<HTMLButtonElement>("[data-slot='moved-away'] button")!.click();
+    });
     expect(onDisconnect).toHaveBeenCalled();
     await click("Keep it connected");
     expect(body().querySelector("[data-slot='moved-away']")).toBeNull();

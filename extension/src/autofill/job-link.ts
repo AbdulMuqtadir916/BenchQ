@@ -74,7 +74,9 @@ export function jobKeyOf(url: string) {
       board: linkedinId ? site : link.hostname.replace(/^www\./, "").replace(/^(?:job-boards|boards)\.greenhouse\.io$/, "boards.greenhouse.io"),
       route: /^#!?\/|[?&=]/.test(link.hash) ? link.hash : "",
       // Adzuna's tracked link (/land/ad/<id>) opens the listing (/details/<id>): one job at two addresses.
-      path: site === "adzuna.com" ? path.replace(/^\/land\/ad\/(\d+)$/, "/details/$1") : path,
+      // Keka's application form (/careers/applyjob/<id>) is its job (/careers/jobdetails/<id>) at another address.
+      path: site === "adzuna.com" ? path.replace(/^\/land\/ad\/(\d+)$/, "/details/$1")
+        : site === "keka.com" ? path.replace(/^\/careers\/applyjob\/(\d+)/, "/careers/jobdetails/$1") : path,
       ids: new Map([...link.searchParams].filter(([key]) => JOB_KEYS.test(key)
         && !(linkedinId && key.toLowerCase() === "currentjobid")).map(([key, value]) => [key.toLowerCase(), value])),
     };

@@ -1,5 +1,6 @@
+import type { SkillFact } from "./autofill/skills";
 import { sameCompany } from "./autofill/job-check";
-import type { AppliedForm, PageJob, ResumeFileSource } from "./autofill/types";
+import type { AppliedForm, CompanyProfile, PageJob, ResumeFileSource } from "./autofill/types";
 
 export const BENCHQ_URL = __BENCHQ_URL__.replace(/\/$/, "");
 
@@ -124,10 +125,41 @@ const candidatePath = (firmId: string, candidateId: string) =>
 export const getResumeListing = (firmId: string, candidateId: string) =>
   request<ResumeListing>(`${candidatePath(firmId, candidateId)}/resumes`);
 
+export type AutofillFeatures = { routing: boolean; drafts: boolean; routing_version?: 2; draft_context?: boolean;
+  contextual?: boolean; context_revision?: string };
+export type RouteMatch = {
+  index: number; key: string; scope?: "now" | "now_or_future" | "unclear";
+  operation?: "identity" | "range_match" | "gte" | "gt" | "lte" | "lt" | "eq";
+  unit?: "years" | "months" | "days" | "weeks" | "hours"; threshold?: number; review?: boolean;
+};
+export type RouteField = { label: string; kind: string; section: "general" | "employment" | "education"; options: string[];
+  max_length?: number; option_state?: "known" | "query_dependent" | "unavailable" };
+export type ContextualAnswer = { resolution: "suggestion" | "draft"; answer: string; evidence_ids: string[] };
+export type RouteResult = {
+  index: number; status: "matched" | "no_match" | "unavailable" | "failed" | "off";
+  reason: string; retryable: boolean; retry_after_seconds?: number;
+} & Partial<ContextualAnswer>;
+export const routeQuestions = (firm: string, candidate: string, resume: string, fields: RouteField[], version?: 2 | 3, signal?: AbortSignal, applicationId?: string) =>
+  request<{ mode: string; matches: RouteMatch[]; results?: RouteResult[] }>(
+    `${candidatePath(firm, candidate)}/resumes/${encodeURIComponent(resume)}/autofill/route`,
+    { method: "POST", body: JSON.stringify({ fields, version, ...(version === 3 && applicationId ? { application_id: applicationId } : {}) }), signal });
+export type DraftEvidence = { id: string; source: string; text: string };
+export type DraftResponse = {
+  draft: string | null;
+  status?: "drafted" | "insufficient_evidence" | "unavailable" | "failed" | "off";
+  evidence?: DraftEvidence[];
+};
+export const draftQuestion = (
+  firm: string, candidate: string, resume: string,
+  body: { question: string; application_id?: string; max_characters?: number }, signal: AbortSignal,
+) => request<DraftResponse>(`${candidatePath(firm, candidate)}/resumes/${encodeURIComponent(resume)}/autofill/draft`,
+  { method: "POST", body: JSON.stringify(body), signal });
+
 /** A version's autofill, held in memory while a tab is reviewed and never stored. Null from a backend that doesn't send
  * one yet: it ignores `?autofill=true` and answers with the content alone. */
-export async function getResumeAnswers(firmId: string, candidateId: string, resumeId: string): Promise<unknown[] | null> {
-  const version = await request<{ autofill?: unknown }>(`${candidatePath(firmId, candidateId)}/resumes/${encodeURIComponent(resumeId)}?autofill=true`);
+export async function getResumeAnswers(firmId: string, candidateId: string, resumeId: string, onSkills?: (facts: SkillFact[], features?: AutofillFeatures) => void): Promise<unknown[] | null> {
+  const version = await request<{ autofill?: unknown; skill_index?: SkillFact[]; autofill_features?: AutofillFeatures }>(`${candidatePath(firmId, candidateId)}/resumes/${encodeURIComponent(resumeId)}?autofill=true`);
+  if (Array.isArray(version?.skill_index)) onSkills?.(version.skill_index, version.autofill_features);
   return Array.isArray(version?.autofill) ? version.autofill : null;
 }
 
@@ -240,13 +272,17 @@ export interface BenchqJob {
   employmentType?: string | null; workMode?: "remote" | "hybrid" | "onsite" | null; postedAt?: string | null;
   salaryMin?: number | null; salaryMax?: number | null; salaryCurrency?: string | null; salaryPeriod?: PageJob["salaryPeriod"] | null;
   requisitionId?: string | null; logoUrl?: string; descriptionHtml?: string | null;
+  /** What the employer's page stated about it, as Add job saved it (2026-12-10). */
+  companyProfile?: CompanyProfile | null;
 }
 
 type PostingJson = {
   id: string; title: string | null; company: string | null; location: string | null; description?: string | null; apply_url: string | null;
+  source?: string; has_job_description?: boolean;
   employment_type?: string | null; remote_mode?: string | null; posted_at?: string | null;
   work_mode?: string | null; salary_min?: number | null; salary_max?: number | null; salary_currency?: string | null;
   salary_period?: string | null; requisition_id?: string | null; logo_url?: string | null; description_html?: string | null;
+  company_profile?: CompanyProfile | null;
 };
 const WORK_MODES = ["remote", "hybrid", "onsite"] as const;
 const PAY_PERIODS = ["hour", "day", "week", "month", "year"] as const;
@@ -268,8 +304,30 @@ export const getCandidateJob = async (firmId: string, candidateId: string, posti
     postedAt: posting.posted_at ?? null, salaryMin: posting.salary_min ?? null, salaryMax: posting.salary_max ?? null,
     salaryCurrency: posting.salary_currency ?? null, salaryPeriod: oneOf(PAY_PERIODS, posting.salary_period),
     requisitionId: posting.requisition_id ?? null, ...(isLogoLink(posting.logo_url) ? { logoUrl: posting.logo_url } : {}),
-    descriptionHtml: posting.description_html ?? null };
+    descriptionHtml: posting.description_html ?? null, ...(posting.company_profile ? { companyProfile: posting.company_profile } : {}) };
 };
+
+/** A preview in the firm feed names a posting even when no candidate is selected. BenchQ supplies the owner of
+ * that exact copy only if the signed-in BDE may add its LinkedIn description. */
+export const getPreviewPosting = (firmId: string, postingId: string) =>
+  request<Pick<PostingJson, "source" | "apply_url" | "has_job_description" | "title" | "company"> & { posting_candidate_id?: string }>(
+    `/api/firms/${encodeURIComponent(firmId)}/job-postings/${encodeURIComponent(postingId)}`);
+
+/** The posting a job's page shows, as the website's paste takes it (`PUT …/job-postings/{id}/posting`: 50 characters
+ * at least, naming the job's title or company): the page's title and company lead, as LinkedIn shows them above the
+ * description, when the description doesn't name the title itself. Null when the page shows no description. */
+export function postingText(job: Pick<PageJob, "title" | "company" | "description">): string | null {
+  const description = job.description?.trim() ?? "";
+  if (description.length < 50) return null;
+  if (!job.title || description.toLowerCase().includes(job.title.toLowerCase())) return description;
+  return [job.title, job.company, "", description].filter((line, index) => line || index === 2).join("\n");
+}
+
+/** Saves the description captured from the BDE's LinkedIn tab through the website's existing paste endpoint (Q107). */
+export const savePosting = (firmId: string, candidateId: string, postingId: string, text: string) =>
+  request<unknown>(`${candidatePath(firmId, candidateId)}/job-postings/${encodeURIComponent(postingId)}/posting`, {
+    method: "PUT", body: JSON.stringify({ text }),
+  });
 
 type AddedApplication = Application & { job_created: boolean; application_created: boolean };
 
@@ -288,11 +346,16 @@ export const addJob = async (candidateId: string, job: PageJob, known?: BenchqJo
   return { ...application, logoUrl: job.logoUrl };
 };
 
+/** Saves a job BenchQ has for the candidate, by its posting's id: the candidate's application for it, whatever its
+ * status, or a new Saved one (backend `ensure_saved`, so saving it twice is one application). */
+export const saveCandidateJob = (candidateId: string, jobId: string) =>
+  request<{ id: string; job_id: string; candidate_id: string; status: string }>("/api/applications", {
+    method: "POST", body: JSON.stringify({ candidate_id: candidateId, job_id: jobId, status: "saved" }),
+  });
+
 const saveApplication = async (candidateId: string, job: PageJob, known?: BenchqJob): Promise<AddedApplication> => {
   if (known) {
-    const saved = await request<{ id: string; job_id: string; candidate_id: string; status: string }>("/api/applications", {
-      method: "POST", body: JSON.stringify({ candidate_id: candidateId, job_id: known.id, status: "saved" }),
-    });
+    const saved = await saveCandidateJob(candidateId, known.id);
     return { ...saved, title: known.title, company: known.company, location: known.location, url: known.url, job_created: false, application_created: true } as AddedApplication;
   }
   const added = await request<WireApplication & { job_created: boolean; application_created: boolean }>("/api/applications", {
@@ -306,16 +369,27 @@ const saveApplication = async (candidateId: string, job: PageJob, known?: Benchq
         salary_currency: job.salaryCurrency, salary_period: job.salaryPeriod, posted_at: job.postedAt, requisition_id: job.requisitionId,
         // The employer's logo the page shows, saved with the job so the panel shows it with the job anywhere.
         logo_url: isLogoLink(job.logoUrl) ? job.logoUrl : undefined,
+        // What the page's structured data states about the employer (2026-12-10), for About company.
+        company_profile: job.companyProfile,
       },
     }),
   });
   return { ...logoFrom(added), job_created: added.job_created, application_created: added.application_created };
 };
 
-export const markApplied = (application: Application, form: AppliedForm, resumeId: string | null = null) => request<Application>(`/api/applications/${encodeURIComponent(application.id)}/candidate-status`, {
-  method: "PATCH",
-  body: JSON.stringify({
-    status: "applied", expected_revision: application.status_revision ?? 0, command_id: crypto.randomUUID(), form_data: form,
+export async function markApplied(application: Application, form: AppliedForm, resumeId: string | null = null) {
+  const command = {
+    status: "applied", expected_revision: application.status_revision ?? 0, command_id: crypto.randomUUID(),
     ...(resumeId ? { resume_id: resumeId } : {}),
-  }),
-});
+  };
+  const move = (fields: AppliedForm) => request<Application>(`/api/applications/${encodeURIComponent(application.id)}/candidate-status`, {
+    method: "PATCH", body: JSON.stringify({ ...command, form_data: fields }),
+  });
+  try {
+    return await move(form);
+  } catch (error) {
+    if (!(error instanceof Error) || (error as Error & { status?: number }).status !== 400
+      || error.message !== "Invalid form data." || !form.fields.some(field => Object.keys(field).length > 4)) throw error;
+    return move({ fields: form.fields.map(({ label, value, required, source }) => ({ label, value, required, source })) });
+  }
+}

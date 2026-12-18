@@ -221,3 +221,14 @@ describe("ApiError stays constructible the old way", () => {
     expect(error.requestId).toBeNull();
   });
 });
+
+describe("a file's name from the backend (2026-12-10)", () => {
+  it("reads the UTF-8 name first, then the plain one, and none from nothing", async () => {
+    const { fileNameOf } = await import("./http");
+    expect(fileNameOf("attachment; filename*=UTF-8''Asha%20Rao%20-%20R%C3%A9sum%C3%A9.docx")).toBe("Asha Rao - Résumé.docx");
+    expect(fileNameOf('attachment; filename="Asha Rao.docx"')).toBe("Asha Rao.docx");
+    expect(fileNameOf("attachment; filename*=UTF-8''%E0%A4%A; filename=\"plain.docx\"")).toBe("plain.docx");
+    expect(fileNameOf(null)).toBeNull();
+    expect(fileNameOf("attachment")).toBeNull();
+  });
+});

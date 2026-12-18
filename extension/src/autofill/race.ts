@@ -7,7 +7,7 @@ import type { FieldOption } from "./types";
  * out from nationality or location. */
 
 type Group = "american-indian" | "asian" | "black" | "hispanic" | "middle-eastern" | "pacific-islander" | "white" | "two-or-more";
-type Region = "east-asian" | "south-asian" | "southeast-asian";
+type Region = "east-asian" | "south-asian" | "southeast-asian" | "west-asian" | "central-asian";
 type Kind = { group: Group; region?: Region };
 
 /** The words that name each group, longest first so "American Indian" isn't read as "Indian". */
@@ -38,6 +38,7 @@ const NAMES: [string, Group, Region?][] = ([
   ["east asian", "asian", "east-asian"], ["chinese", "asian", "east-asian"], ["japanese", "asian", "east-asian"],
   ["korean", "asian", "east-asian"], ["mongolian", "asian", "east-asian"], ["tibetan", "asian", "east-asian"],
   ["taiwanese", "asian", "east-asian"],
+  ["west asian", "asian", "west-asian"], ["central asian", "asian", "central-asian"],
   ["asian", "asian"],
 ] as [string, Group, Region?][]).sort(([left], [right]) => right.length - left.length);
 
@@ -86,6 +87,8 @@ function optionsFor(kind: Kind, read: ReadOption[]): ReadOption[] {
   if (exact.length > 0 || !kind.region) return exact;
   const listing = read.filter((item) => item.members.some((member) => member.region === kind.region));
   if (listing.length > 0) return listing;
+  // Keep these identities distinct where the form doesn't say that its broader category includes them.
+  if (kind.region === "west-asian" || kind.region === "central-asian") return [];
   if (read.some((item) => item.kinds.some((own) => own.group === "asian" && own.region))) return [];
   return read.filter((item) => item.kinds.some((own) => own.group === "asian" && !own.region));
 }

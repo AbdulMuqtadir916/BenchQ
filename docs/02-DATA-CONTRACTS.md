@@ -690,12 +690,15 @@ below); no screen lists raw calls. Two changes to the 2026-10-19 contract, both 
 - **The use cases are the ones that exist** (they replace S8's list, whose job scoring, studio rewrite and job
   parsing were never built): `RESUME_TAILOR` (`resume_tailor`), `RESUME_PARSE` (`resume_parse`), `SEARCH_TITLES`
   (`search_titles`), `EMAIL_CLASSIFY` (`email_classification`), `PRESET_TEST` (`preset_test:<use case>`, 08 Q16),
-  `ADMIN_ASSISTANT` (`admin_assistant`, the admin chat), and `OTHER` for any other purpose.
+  `ADMIN_ASSISTANT` (`admin_assistant`, the admin chat), `AUTOFILL` (`autofill_routing` and `autofill_draft`, the
+  extension's Autofill: one use case for both, added 2026-12-10), and `OTHER` for any other purpose.
 - **A call can have no firm (amends S6):** preset tests and the admin assistant are platform cost, charged to no
   firm (08 Q16). Every call made for a firm still carries its `firmId`.
 
 Cost is **micro-US-dollars**, an integer: each row's `cost_usd` is rounded to whole micro-dollars before it is
-summed, so totals never drift (S3). The backend prices each call (S4). Failed calls count when billed (S12).
+summed, so totals never drift (S3). The backend prices each call (S4). Failed calls count when billed (S12). An
+Autofill call makes one attempt and is logged at the charge OpenRouter reports for it, its cached input counted apart
+(2026-12-10); every other call is priced from the price list as before.
 
 #### UsageSummary — AI spend and search activity for a period (2026-11-27)
 
@@ -869,7 +872,7 @@ case; `current_version`, 0036: the version in use), `ai_preset_versions` (never 
 | `DELETE /presets/{id}/versions/{version}` | Deletes any version **but the one in use**; the versions after it move down a number, and so do the call-log records of their runs; the deleted version's calls keep their cost and lose their version. Refused while a tailoring runs, for a tailoring preset. Logged (2026-11-27) |
 | `POST /presets/{id}/use-version` | `{ version, force }`: makes that version the one in use; **no new version is saved** and runs record the version they ran. Checked like an edit (approved model, prompt rules, a test for an active preset); logged as a switch (2026-11-27) |
 | `POST /presets/{id}/activate`, `/archive`, `/restore` | Makes it active after testing it (refused if its model is no longer approved); archives one that isn't active; brings an archived one back, not active |
-| `POST /presets/{id}/test-run` | Runs a pasted sample; nothing is saved |
+| `POST /presets/{id}/test-run` | Runs a pasted sample or a built-in fictional sample for either Autofill preset. The run records platform AI usage. |
 | `PATCH /limits` | Sets the tailoring and parser limits, applied without a restart |
 
 Email classification's `prompts` are `state` and `question`, each JSON text. A save is refused unless `state` uses
@@ -1444,7 +1447,13 @@ export const JobMarkSchema = z.object({
     when said), `posted_at` (YYYY-MM-DD) and `requisition_id`; and `logo_url`, the employer's logo its page shows (an
     http(s) link, 2026-11-28), which the application's JSON gives back with the posting's `salary_currency`, `salary_period`, `employment_type`, `work_mode`
     (`remote` | `hybrid` | `onsite`, as the source states it: a job search source's own word, else its remote mark) and
-    `posted_at` (2026-11-29), each null when the source doesn't say. Older rows without them read as before. Captures aren't search attempts and don't use the 100-new cap.
+    `posted_at` (2026-11-29), each null when the source doesn't say. And `company_profile` (2026-12-10, the user's
+    "store there"): what the employer's page states about it, `{website?, about?, industry?, size?, headquarters?}`,
+    each only when the page's structured data says so (`website` an http(s) link; `about` up to 2,000 characters,
+    `industry` 120, `size` 60 in the page's words, `headquarters` 200), stored cleaned and only when something is left.
+    It is a copy per posting, not the shared `companies` row: one firm's page reading never changes what other firms
+    see. The description's own "About us" is never copied into it; the screens split it out of the description to
+    show it once. Older rows without them read as before. Captures aren't search attempts and don't use the 100-new cap.
     A search that finds a captured job merges into that row (`source` and `content` become the provider's), and it
     still stays out of the 100: the cap counts `first_source`, which never changes (Abdul's comment on PR 2).
   - **A repeated search continues (job search PR 2):** a provider returns `next_cursor`; the same role (case and
@@ -1597,6 +1606,12 @@ BDE, `can_manage_resume`; 50–100,000 characters; 409 when the job already has 
 neither the job's title nor its company) puts the text on every copy of the job in the firm, with `_pasted`, and a
 ledger entry.
 
+The posting GET, list and successful PUT response expose `has_job_description`, true for saved non-blank text.
+When the LinkedIn iframe in BenchQ's source preview loads, the extension reads the firm posting. Its detail response
+includes `posting_candidate_id` for a missing LinkedIn description only when the signed-in BDE may save it.
+The extension reads that verified preview frame only when `has_job_description` is explicitly false. The PUT rechecks
+the description under the firm/job lock before saving, including when another client saved a different candidate's copy.
+
 **One click, several sources (2026-11-17, Q90–Q93, Q109, Q113, Q121–Q124, Q145–Q146; replaces the source picker of
 Q53).** `POST …/job-searches {place?}` asks every source the place's mode names (`job_search/fanout.py`); the batch's
 `request.provider` is `"all"`. `GET …/job-searches` `places` lists places only (`kind` home, preferred or remote; the
@@ -1695,8 +1710,10 @@ the day it was first saved; decided 2026-11-16, Q56, any source): it stays saved
 tailored résumés still open. The Jobs list opens on All days (2026-11-22) and on freehire.me, else Indeed, else LinkedIn, else the first other source with jobs (2026-11-21). Each item adds `matches` (`{candidate_id: {score, note}}` for its visible candidates) and
 `remote_mode`; a candidate's own posting (`…/candidates/{id}/job-postings/{id}`, a capture's answer) adds `match`.
 One the BDE added (`manual`, `extension`) also gives what its page stated (`work_mode`, `salary_min`, `salary_max`,
-`salary_currency`, `salary_period`, `requisition_id`), its `logo_url`, and an `extension` description as its page gave it
-(`description_html`, the employer's HTML, read as text by the extension; 2026-11-28).
+`salary_currency`, `salary_period`, `requisition_id`), its `logo_url`, its `company_profile` (2026-12-10; the
+frontend maps it to `Company.websiteUrl`, `about`, `industry`, `size`, `headquarters`, each null when not stated), and
+an `extension` description as its page gave it (`description_html`, the employer's HTML, read as text by the
+extension; 2026-11-28).
 The job list reads it a page at a time with "Load more"; a candidate's list opens at "Any score", best Match first.
 ⌘K asks it for the jobs matching what is typed (`q`, 20).
 
@@ -1933,7 +1950,7 @@ Each entry is `{question, answer, kind, key?, built?, replaced?, also?, type?}`:
 | `key` | On `FIXED` and `EDITED`: what the question asks, a fixed name that doesn't change with the wording, so a reader (the extension) matches by it. A new question gets a new key |
 | `built` | On `EDITED`: the built answer a reset gives back; `null` when the version and the profile don't answer it |
 | `replaced` | On `FIXED`: the answer of the user's edit that stopped applying when the built answer changed (07 Q15). The extension ignores it |
-| `also` | On `CUSTOM`, when there are any: the other wordings the answer is for (07 Q41), so a reader matches any of them. On `FIXED` and `EDITED` in the extension's read (not with `editor`): the other wordings forms use for a question with no field type of its own (`ALSO` in `backend/candidates/autofill.py`: visa transfer, work settings, employment types, industries, locations, field of study, GPA, languages, travel) |
+| `also` | On `CUSTOM`, when there are any: the other wordings the answer is for (07 Q41), so a reader matches any of them. On `FIXED` and `EDITED` in the extension's read (not with `editor`): the other wordings forms use for a question with no field type of its own (`ALSO` in `backend/candidates/autofill.py`: visa transfer, work settings, employment types, industries, locations, field of study, GPA, languages, travel, and the six profile questions of 2026-12-07) |
 | `type` | With `&editor=true` only (§8.4), on `FIXED` and `EDITED`: `text`, `texts`, `number`, `boolean`, `date` or `entries` |
 
 The keys, in order: `full-name`, `email`, `phone`, `linkedin-url`, `github-url`, `address-city`, `address-region`,
@@ -1945,13 +1962,22 @@ The keys, in order: `full-name`, `email`, `phone`, `linkedin-url`, `github-url`,
 `address-line1`, `address-line2`, `address-postal`, `portfolio-url`, `citizenship`, `nationality`, `current-pay`,
 `salary-expectation`, `floor-rate`, `onsite-work`, `willing-to-travel`, `commute`, `over-18`, `criminal-history`, `background-check`,
 `drug-test`, `security-clearance`, `non-compete`, `government-work`, `relative-at-company`, `former-employee`,
-`accommodations`, `essential-functions`, `gender`, `pronouns`, `race`, `hispanic-latino`, `veteran-status`,
-`disability-status`, `sexual-orientation`, `transgender`. The fixed questions come first in that order, then the
-user's. From `preferred-name` on (decided 2026-11-11) are the personal and screening questions forms ask: nothing holds
+`accommodations`, `essential-functions`, `government-official`, `us-eastern-hours`, `clearance-eligible`, `open-source`, `consent-sms`, `consent-whatsapp`, `consent-marketing`, `consent-future-roles`, `consent-share-partners`, `consent-ai-notetaker`, `address-county`, `phone-type`, `salary-currency`, `salary-range-min`,
+`salary-range-max`, `countries-to-work`, `gender`, `pronouns`, `race`, `hispanic-latino`, `veteran-status`,
+`military-service`, `disability-status`, `sexual-orientation`, `transgender`, `lgbtq`. The fixed questions come first in that order, then the
+user's. `government-official` to `consent-ai-notetaker` (2026-12-13, Abdul to sign off) are Yes/No questions real forms ask; the six
+`consent-` ones are the candidate's own choice for those consents, which Autofill uses before its defaults. From `preferred-name` on (decided 2026-11-11) are the personal and screening questions forms ask: nothing holds
 them, so they're never built, except `citizenship` (true exactly when the profile's status is USC); `floor-rate` (a
 number, decided 2026-11-12) is the BDE's own answer, never the profile's `rate_min`, which stays the firm's own; the Autofill screen
-lists them to answer and the BDE adds the candidate's answer to that version, as an edit over no built answer. The last
-eight are voluntary self-identification: never logged, and the extension leaves them out of `form_data`. Never a date
+lists them to answer and the BDE adds the candidate's answer to that version, as an edit over no built answer. The six from
+`address-county` to `countries-to-work` (added 2026-12-07, after Jobright's profile) are the BDE's answers too: the
+phone's type (Mobile, Home or Work), the expected salary's currency and its range (numbers, per year), and the countries
+to work in (a list); the extension matches them by their wordings (`ALSO`). The last ten are voluntary
+self-identification (`lgbtq`, a Yes or No of its own, apart from `sexual-orientation`): never logged, and the extension leaves them out of `form_data`.
+`veteran-status` is protected-veteran status and `military-service` the candidate's military service (two questions
+since 2026-12-10, as forms ask them); a military status saved as the veteran answer before then, or a "What is your
+military service status?" question the user added, is read as the `military-service` answer, and the next save stores it
+there. Never a date
 of birth, an ID number or a password: the extension never fills those. `education-field` is the subject the highest degree's line names after the degree, as
 printed ("B.Tech in Computer Science" → "Computer Science", "MS Data Science" → "Data Science"; "MBA" names none), and
 `education-grade` its grade as printed; each `education-history` record carries its own `field` the same way. A missing
@@ -2030,16 +2056,21 @@ export const ResumeSaveResultSchema = z.object({ opened: OpenedResumeSchema, not
 
 ### 8.2 A résumé version's file — PROPOSED 2026-11-09 (07 Q49), BUILT (PR 121); a file for every version BUILT 2026-11-18 (`feat/resume-files-coverage-ux`)
 
-`GET /api/firms/{firm}/candidates/{cid}/resumes/{rid}/file[?format=pdf|docx]` answers a version as a file, for the
+`GET /api/firms/{firm}/candidates/{cid}/resumes/{rid}/file[?format=pdf|docx[&template=template_…]]` answers a version as a file, for the
 extension to attach to a form's résumé upload (07 Q50–Q52):
 
 - An uploaded base's version 1 is the file it was read from, as uploaded (`resume_parses.content`, its `mime_type`,
   `Content-Disposition: attachment` with the uploaded file's name), unless `format` asks for the other kind.
 - Any other version (a later one, a tailored one, a promoted base's), or the other kind, is made from the version's own
-  text when asked (`backend/candidates/resume_file.py`): one plain, single-column page, a PDF (the backend's headless
-  Chromium, as cover letters) or Word with `?format=docx`, named `Name - Title.pdf`. No AI: only the version's words,
-  in `resume_text`'s order (§4.8 of resume-versioning.md); work authorization and languages stay out, as on the
-  studio's paper. Links stay as the version writes them: the read writes nothing (no tracer rows from a GET).
+  text when asked (`backend/candidates/resume_file.py`): one plain, single-column page as a PDF (the backend's headless
+  Chromium, as cover letters), named `Name - Title.pdf`, in `resume_text`'s order (§4.8 of resume-versioning.md); or,
+  with `?format=docx`, an editable Word file in the version's template's look (`backend/candidates/resume_docx.py`,
+  2026-12-10: the studio's fonts, sizes, colours, rules, spacing, margins and section order; Two Column as a two-column
+  table), named `Name - Title.docx`; `template` asks for another design than the version's (the editor's, which no
+  save keeps, 2026-12-11). The website offers it as Download Word on a candidate's résumés and as Export Word in the
+  editor's Export menu, for the saved version only (unsaved edits ask for a save first). No AI: only the version's
+  words; work authorization and languages stay out, as on the studio's paper. Links stay as the version writes them:
+  the read writes nothing (no tracer rows from a GET).
 - Every file it answers with carries `Cache-Control: no-store` and `X-Resume-File`, which says where it came from:
   `uploaded` or `generated`. Its other answers are the usual errors: 503 ("This résumé's file couldn't be made. Try
   again.") when it can't be made, 422 for another `format`, 404 for a version out of the principal's scope.
@@ -2091,6 +2122,13 @@ signed-in user's own, running or finished in the last 30 minutes (their panel). 
 also lists the fixed questions with no answer (`answer: null`, 07 Q34), and every `FIXED` and `EDITED` entry carries its
 `type` (`text`; `texts`, a list of short texts; `number`; `boolean`; `date`, `"YYYY-MM-DD"`; `entries`, a list of
 records such as the work history, shown but never edited here, 07 Q42).
+Full name and email use the candidate record and are read-only. Target roles are omitted from Autofill reads.
+The save API rejects overrides for these keys, and previously stored overrides do not appear in Autofill responses.
+Education answers come from the version's Education records alone (2026-12-10): `education-degree`, `education-field`,
+`education-school`, `graduation-year` and `education-grade` are left out of the screen's read, the extension's read
+carries their built answers only, the save refuses an edit of one and an added question in their words or asking
+whether the candidate holds a degree ("Education answers come from the résumé's Education section. Change them
+there."), and earlier edits and added questions of that kind are kept in storage but neither shown nor used.
 
 **The save.** `PATCH /api/firms/{firm}/candidates/{cid}/resumes/{rid}/autofill`, the same access as saving a version
 (`resume.edit` and `can_change_resume`), the candidate locked as a save locks it:
@@ -2107,6 +2145,10 @@ records such as the work history, shown but never edited here, 07 Q42).
   missing one is 400 and a different one 409, so a save never replaces an answer saved after the page opened (another
   tab, the extension). An added or removed question's answer the user was shown may go there too, by its words (null
   for a new question), with the same 409.
+- For grouped location saves, the website sends `location_guard: true` and includes the shown `built` and `answered`
+  values for `address-country`, `address-region`, and `address-city`, including nulls. The writer checks all three under
+  the candidate lock before applying the requested edits or resets in one transaction. Comparison-only keys keep
+  their existing provenance. Requests that omit the flag use the existing single-answer contract.
 - `reset` keys drop their edits (the built answer shows again). `add` sets the user's questions: one that is already
   there (compared without capitals, spacing or punctuation, its `also` too, 07 Q43) gets the new answer; a new one goes
   last. A question in a fixed question's words is refused: its answer is edited instead. `remove` drops questions.
@@ -2181,13 +2223,20 @@ unchanged in this PR; their live DTO integration and display changes belong to l
   id, or `null` when none was recorded, e.g. a move to Applied by hand); the frontend maps it to
   `Application.resumeVersionId` for the "Résumé sent" panel (added 2026-11-12, #127, Abdul's review).
 - `applications.form_data` (migration 0021, nullable JSONB) is what the employer's form held when the BDE marked the
-  job applied from the extension: `{fields: [{label, value, required, source}]}`, `source` being `autofill` or `bde`.
+  job applied from the extension: `{fields: [{label, value, required, source}]}`, `source` being `autofill` or `bde`. Optional
+  flags (2026-12-13, Abdul to sign off): `prefilled` (the site had a value before Autofill), `human_only` (a puzzle or a
+  write-it-yourself question) and `self_id` (a self-identification field, kept as "Self-identification" with an empty value).
   Only a move to `applied` may send it; at most 200 fields, labels up to 500 characters, values up to 4000; anything
   else returns 400. It stays null on a Saved job and on an applied job with no form to send, and a move back to Saved
   clears it. An empty form (`{fields: []}`) is valid: the page couldn't be read. It holds the candidate's answers, so
   no response returns it, the ledger and status events don't copy it, and logs never carry it. The extension leaves
   out passwords, government IDs, payment details, dates of birth, signatures and EEO answers, and an upload is its
   file name only.
+  The autofill branch also accepts optional field metadata. `origin` records the proposal source
+  (`saved`, `resume`, `ai`, or `draft`), `changed` records a subsequent edit, and `key` identifies the question.
+  Optional `reason` values are `no-answer`, `no-option`, `dropdown`, `page-reset`, and `never-fill`.
+  Older servers can reject these fields. The extension retries that validation error once with the original
+  four fields and the same application command ID, expected revision and résumé.
 - `PATCH /api/applications/{id}/review` also requires `review_id` and `expected_review_revision`. Only a pending
   persisted review for this application can be confirmed; another route cannot bypass it with a normal status move.
   Review resolution and status/event/ledger writes commit together. Model classification and review queue creation
@@ -2805,3 +2854,15 @@ password-reset request, the per-user limit), each pinned by a test.
 5. The JobNavigator leftovers keep the old shape until your clean-up track.
 6. Tests in your area that assert the old shape are updated in the step 4b PR (rows in `docs/team/cross-area-changes.md`).
 7. "Q2/Q3 of #104" (open in `docs/team/uzair.md` since 2026-11-03): were they settled?
+
+### Extension Autofill routing outcomes
+
+Routing V2 sends screened question and option labels and catalogue descriptions. It canonicalizes recognized generic profile labels before sending them, including contact and location questions. Candidate answer values and answer availability stay in BenchQ. The backend rechecks availability when applying a cached mapping. Standard-only mappings can be reused within the firm. A catalogue containing custom questions is scoped by its résumé-specific keys. Negative results expire sooner than validated matches, and provider failures are excluded from the cache.
+
+The assigned BDE's résumé-scoped `POST …/resumes/{resume_id}/autofill/route` keeps `mode` and the legacy `matches` list. Each `results` item refers to one zero-based request index and reports `status`, `reason`, `retryable`, optional `retry_after_seconds`, and a catalogue `key` only for a match. A `visa-sponsorship` match, in `results` and `matches`, also carries `scope`: `now`, `now_or_future` or `unclear`, the time its question asks about. Only a sponsorship question's own wording is sent for that; the candidate's status and saved answer never leave BenchQ, and the extension decides the answer: about now or in the future, the saved answer; about now, a saved No or an H-1B holder's saved Yes; otherwise the BDE answers (v5, decided 2026-12-08). A batch reports success, partial, no_match, unavailable, failed or off. Privacy exclusions and definitive no-match results are terminal for this page snapshot. Temporarily unavailable fields may be retried by an explicit Autofill press after the stated delay. A partial batch can contain cached matches alongside inference failures. Reasons are fixed codes and never contain provider error text.
+
+**Routing V2 (2026-12-08).** The version read (`GET …/resumes/{resume_id}?autofill=true`) carries `autofill_features`: `routing` and `drafts`, and on a server that has them `routing_version: 2` and `draft_context: true`. An extension that sees `routing_version: 2` sends `version: 2` in the route body (`{fields, version}`, `version` 1 or 2, default 1); without it, it sends no version and keeps V1, so an older extension and a newer server, or the reverse, still fill deterministically. In V2 each match may add `operation` (`identity`: the saved answer itself; `range_match`: the option whose range holds the saved number; or a comparison `gte`, `gt`, `lte`, `lt`, `eq` with a numeric `threshold` and a `unit` of `years`, `months`, `days`, `weeks` or `hours`) and `review: true` for a match the BDE must confirm (a question of the BDE's own): the extension works the answer out from the saved fact and shows a review match as a suggestion, never writing it. The model sees questions and catalogue metadata only, never an answer. `POST …/autofill/draft` takes `{question, application_id?, max_characters?}`: the form's own question (1–300 characters), an untrusted reference to the linked application, which the backend resolves only after checking firm, candidate, résumé version and application scope, and the field's limit. It answers `{draft, status?, evidence?}`: `status` is `drafted`, `insufficient_evidence`, `unavailable`, `failed` or `off`, and `evidence` lists the résumé items the draft cites (`{id, source, text}`). Older extensions' `title` and `company` are accepted and ignored for job context.
+
+### Extension Autofill contextual batch (version 3)
+
+The existing résumé Autofill route accepts version 3 with up to 100 unresolved field descriptors and an optional `application_id`. The server verifies that the application belongs to the candidate and firm and matches the version's posting if it is tailored. It assembles one filtered context from the authorized résumé, saved answers, and distinct professional facts from the corresponding base when applicable. Identity and contact details (names, email, phone, LinkedIn, GitHub, portfolio, street address, ZIP), self-identification and medical answers, criminal history and the floor rate stay within BenchQ; every other saved answer, each with the question it answers, may go with the page's questions, and a question asking for one of those categories is not sent (2026-12-10). The payload puts the instructions and the candidate's facts before the page's questions, so a provider can serve them from its cache, and carries the job only when a question may be drafted. A batch uses one attempt on the configured OpenRouter model. Results use each field's zero-based request index and may include `answer`, `evidence_ids`, and `resolution` (`suggestion` or `draft`). Both types appear for review before any write. Earlier versions keep their existing contracts.

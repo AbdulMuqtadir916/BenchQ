@@ -33,6 +33,8 @@ NOTHING_SAVED = "saves nothing about a firm's records"
 REFUSES_ALL = "refuses every application: each has a candidate (migration 0027) and is removed through Saved/favorite actions, which log"
 
 NOT_LOGGED: dict[tuple[str, str], str] = {
+    ("api/routes_candidate_resumes.py", "route_questions"): "Inference telemetry only. No candidate record is changed.",
+    ("api/routes_candidate_resumes.py", "draft_question"): "Returns a draft for review. Does not save an answer.",
     ("api/routes_cover_letters.py", "create_cover_letter"): COVER_LETTERS_REMOVED,
     ("api/routes_cover_letters.py", "update_cover_letter"): COVER_LETTERS_REMOVED,
     ("api/routes_cover_letters.py", "delete_cover_letter"): COVER_LETTERS_REMOVED,

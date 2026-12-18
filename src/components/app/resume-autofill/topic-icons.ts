@@ -12,6 +12,7 @@ export const TOPIC_ICONS: Record<AutofillTopicId, LucideIcon> = {
   skills: Wrench,
   preferences: SlidersHorizontal,
   screening: ClipboardCheck,
+  consents: ClipboardCheck,
   "self-id": UserRoundCheck,
   other: CircleHelp,
   custom: MessageSquareText,

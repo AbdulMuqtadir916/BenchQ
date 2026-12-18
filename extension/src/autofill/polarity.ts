@@ -1,7 +1,7 @@
 import { canonical } from "./text";
 
 const BARE = /^\s*(yes|no|y|n|true|false)\s*(?:$|[,.;:!()\-–—])/i;
-const NO = /^(no i|not a|not hispanic|i am not|im not|i do not|i dont|i have not|i havent|i cannot|i cant|i will not|i wont)\b/;
+const NO = /^(no i|not a|not hispanic|i am not|im not|i do not|i dont|i have not|i havent|i have never|ive never|i never|never|i cannot|i cant|i will not|i wont)\b/;
 const YES = /^(yes|i am|im|i do|i have|i can|i will|i identify as)\b/;
 const DECLINED = /\b(wish|want|prefer|decline)\b/;
 

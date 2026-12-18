@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { answersFromResume } from "./resume-answers";
-import { buildReview } from "./review";
+import { buildReview, typeOf } from "./review";
 import type { TabField } from "./types";
 
 /** A form's personal, screening and self-ID questions, filled from the answers the BDE added on the Autofill screen
@@ -30,6 +30,50 @@ const answers = answersFromResume([
 
 const filled = (fields: TabField[]) =>
   buildReview(fields, answers, { title: "QA Engineer", company: "Acme" }).map(({ field: { label }, status, proposed }) => [label, status, proposed]);
+
+describe("labels a short pattern caught by mistake (plan v4, PR 2)", () => {
+  it("get no type, so the BDE answers them", () => {
+    expect(["Certification name", "Vaccination status statement", "Is any immediate family member a public official?",
+      "Shift availability"].map(label => typeOf(field(label)))).toEqual([null, null, null, null]);
+  });
+
+  it("leave the plain questions their type", () => {
+    expect(["Full name", "Country"].map(label => typeOf(field(label)))).toEqual(["full-name", "address-country"]);
+  });
+});
+
+describe("criminal history (plan v4, PR 2)", () => {
+  it("answers conviction questions only", () => {
+    expect(filled([
+      field("Have you ever been convicted of a felony?", { kind: "radio", options: yesNo }),
+      field("Do you have a criminal record?", { kind: "radio", options: yesNo }),
+      field("Have you ever been arrested or charged with a criminal offense?", { kind: "radio", options: yesNo }),
+    ]).map(([, status]) => status)).toEqual(["ready", "manual", "manual"]);
+  });
+});
+
+describe("veteran questions (plan v4, PR 2)", () => {
+  const veteranOptions = options("I am not a protected veteran", "I identify as one or more of the classifications of protected veteran",
+    "I don't wish to answer");
+
+  it("the protected-veteran self-ID question takes the saved self-ID answer, even with a short label", () => {
+    const rows = filled([
+      field("Veteran Status", { kind: "select", options: veteranOptions }),
+      field("Are you a protected veteran?", { kind: "select", options: veteranOptions }),
+      field("Veteran", { kind: "select", options: veteranOptions }),
+    ]);
+    expect(rows.map(([, status]) => status)).toEqual(["ready", "ready", "ready"]);
+  });
+
+  it("military service, veteran preference and a bare 'Are you a veteran?' go to the BDE", () => {
+    const rows = filled([
+      field("Are you a veteran/have you served in the military?", { kind: "radio", options: yesNo }),
+      field("Are you claiming veteran preference?", { kind: "radio", options: yesNo }),
+      field("Are you a veteran?", { kind: "radio", options: yesNo }),
+    ]);
+    expect(rows.map(([, status]) => status)).toEqual(["manual", "manual", "manual"]);
+  });
+});
 
 describe("a form's personal questions", () => {
   it("fill from the answers the BDE added: age, record, background check, clearance, postal code", () => {

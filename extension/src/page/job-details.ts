@@ -259,18 +259,26 @@ export function linesOf(root: Element): string[] {
 const classed = (root: Element, name: RegExp) => Array.from(root.querySelectorAll("[class]"))
   .filter((element) => !element.closest(SKIPPED) && [...element.classList].some((token) => name.test(token)))
   .map((element) => collapse(element.textContent ?? "")).filter((text) => text.length >= 2 && text.length <= 120 && !text.includes(":"));
-/** The text beside an icon the page names ("location"): the icon's own box, without the icon. */
-const iconed = (root: Element, name: string) => {
-  const icon = Array.from(root.querySelectorAll("[aria-label], [title]")).find((element) => !element.closest(SKIPPED)
-    && !collapse(element.textContent ?? "") && (element.getAttribute("aria-label") ?? element.getAttribute("title") ?? "").toLowerCase() === name);
+/** The text beside the first empty icon that passes: the icon's own box, without the icon. */
+const besideIcon = (root: Element, selector: string, isIcon: (element: Element) => boolean) => {
+  const icon = Array.from(root.querySelectorAll(selector)).find((element) => !element.closest(SKIPPED)
+    && !collapse(element.textContent ?? "") && isIcon(element));
   const seen = new Set<string>();
   const places = icon?.parentElement ? linesOf(icon.parentElement).filter((line) => !seen.has(line.toLowerCase()) && seen.add(line.toLowerCase())) : [];
   return places.join("; ") || undefined;
 };
+/** An icon the page names ("location"). */
+const iconed = (root: Element, name: string) => besideIcon(root, "[aria-label], [title]",
+  (element) => (element.getAttribute("aria-label") ?? element.getAttribute("title") ?? "").toLowerCase() === name);
+/** Icon fonts that name a place by class: Keka's `ki-location`, Font Awesome's `fa-map-marker-alt` (2026-12-11). */
+const PLACE_ICON = /^(?:[a-z]{1,4}-)?(?:location|location-dot|map-marker|map-marker-alt|map-pin|geo-alt)$/i;
+const besideClassIcon = (root: Element) => besideIcon(root, "i[class], span[class]",
+  (element) => [...element.classList].some((token) => PLACE_ICON.test(token)));
 /** A place as a page lists it, without "and 1 more" (the link to its other places), which is never a place. */
 const placeOf = (value: string) => {
   const text = value.replace(/\s*(?:and|\+)\s*\d+\s*more\b.*$/i, "").trim();
-  return text.length >= 2 && text.length <= 120 ? text : undefined;
+  // "+ Add Experience Details" is a button under a form's Location box, not a place (Keka, 2026-12-11).
+  return text.length >= 2 && text.length <= 120 && !/^\+\s*[a-z]/i.test(text) ? text : undefined;
 };
 /** Lines that are only a chip: "Hybrid", "Full-time", "Remote (US)". */
 const chips = (lines: string[]) => lines.filter((line) => line.length <= 30);
@@ -307,7 +315,7 @@ export function pageDetails(doc: Document, title: string, root = doc.querySelect
   const lines = linesOf(root);
   // An icon the page names "location" says it outright, before lines a menu of places may imitate.
   const location = firstOf([iconed(root, "location") ?? "", ...valuesOf(lines, LOCATION_LABEL),
-    ...classed(root, /(?:^|__|-|_)(?:locations?|offices?)$/i)], placeOf);
+    ...classed(root, /(?:^|__|-|_)(?:locations?|offices?)$/i), besideClassIcon(root) ?? ""], placeOf);
   // A page in US English writes 11/12/2026 month first; any other leaves an order that both readings fit unread.
   // Month first only on a page that says it's US English: a bare "en" is a UK page too, where 05/06/2026 is 5 June, so
   // such a date stays unread (PR #140's review).

@@ -13,7 +13,7 @@ const job = {
   url: "https://jobs.acme.test/1", location: "Dallas", employment_type: "full_time", work_mode: "remote", salary_min: 60, salary_max: 70,
 };
 
-const summary = { title: job.title, company: job.company, url: job.url };
+const summary = { title: job.title, company: job.company, url: job.url, location: job.location };
 
 const otherJob = { ...job, id: "app-2", candidate_id: "cand-2", title: "Data Engineer", url: "https://jobs.acme.test/2" };
 
@@ -166,6 +166,26 @@ const markApplied = async () => {
   await settle();
 };
 
+it("opens an applied job's own details page from Applied, not its posting's site, and comes back (2026-12-10)", async () => {
+  const applied = { ...job, id: "app-9", status: "applied", job_id: "post-1", status_transitions: [{ from: "saved", to: "applied" }] };
+  const posting = { id: "post-1", source: "extension", job_id: "h", title: job.title, company: job.company, location: "Austin, TX",
+    description: "Build the payments API.", apply_url: job.url };
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => ({ ok: true, status: 200, json: async () => (url.includes("/job-postings/post-1") ? posting
+    : url.includes("status=applied") && url.includes("candidate_id=cand-1") ? { applications: [applied] } : reply(url)) })));
+  await mount();
+  await act(async () => { document.getElementById("job-tab-applied")!.click(); });
+  expect(document.querySelector(`[data-slot='job'] a[href='${job.url}']`)).toBeNull();
+  await act(async () => { document.querySelector<HTMLButtonElement>("[data-slot='job-details']")!.click(); });
+  await settle();
+  expect(document.querySelector("[data-slot='applied-job-details']")?.textContent).toContain("Build the payments API.");
+  expect(document.activeElement?.getAttribute("data-slot")).toBe("job-details-back");
+  await press("Back to Applied");
+  await settle();
+  expect(document.querySelector("[data-slot='applied-job-details']")).toBeNull();
+  expect(jobCards()).toHaveLength(1);
+  expect(document.activeElement?.getAttribute("data-slot")).toBe("job-details");
+});
+
 it("moves between Saved and Applied the way the website's tabs do", async () => {
   await mount();
   const tab = (name: string) => document.getElementById(`job-tab-${name}`)!;
@@ -287,6 +307,8 @@ it("gives the list back when the card is closed, with the job still saved and th
   await mount();
   await act(async () => { document.querySelector<HTMLElement>("[aria-label='Disconnect this tab from the job']")!.click(); });
   expect(fake.runtime.sendMessage).toHaveBeenCalledWith({ type: "disconnect-tab", tabId: 7 });
+  // Disconnect closes the job's tab too (2026-12-08).
+  expect(fake.tabs.remove).toHaveBeenCalledWith(7);
   await endConnection();
   expect(document.querySelector("[data-slot='autofill']")).toBeNull();
   expect(jobCards()).toHaveLength(1);

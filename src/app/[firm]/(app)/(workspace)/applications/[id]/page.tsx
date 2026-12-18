@@ -22,13 +22,14 @@ import { ErrorState } from "@/components/app/error-state";
 import { NotFoundState } from "@/components/app/not-found-state";
 import { isNotFoundError } from "@/lib/api/client";
 import { useRouteAccess } from "@/lib/routes/use-route-access";
-import { isInScope } from "@/lib/routes/scope";
+import { scopeApplications } from "@/lib/auth/policy";
 import { MatchScore } from "@/components/app/match-score";
 import { SkeletonCard } from "@/components/app/skeleton-card";
 import { mailSignalMeta } from "@/components/app/inbox/signal-meta";
 import { ResumeSent } from "@/components/app/applications/resume-sent";
 import { StatusTimeline } from "@/components/app/applications/status-timeline";
 import { AutomaticChangeNotice } from "@/components/app/applications/automatic-change";
+import { AppliedJobCompany, AppliedJobDescription, type AppliedJobState } from "@/components/app/applications/applied-job";
 import { NEXT_STATUS, STATUS_LABEL, STATUS_TONE } from "@/components/app/applications/status-meta";
 import { useHref } from "@/lib/routes/use-href";
 
@@ -61,8 +62,9 @@ export default function ApplicationDetailPage({ params }: { params: Promise<{ id
     return (userId: string | null) => (userId ? (names.get(userId) ?? null) : null);
   }, [teamQuery.data]);
 
-  // A MANAGER's access is their team's (07 Q47): the application's candidate must be one they manage.
-  if (appQuery.isLoading || (access === "team" && candidateQuery.isLoading)) return <div className="bq-page space-y-4"><SkeletonCard /><SkeletonCard /></div>;
+  // A MANAGER's access is their team's (07 Q47), and a BDE's Saved draft is theirs through its candidate: both wait
+  // for the candidate before the scope is checked.
+  if (appQuery.isLoading || ((access === "team" || access === "own") && candidateQuery.isLoading)) return <div className="bq-page space-y-4"><SkeletonCard /><SkeletonCard /></div>;
   // A missing record and a record outside the user's scope look the same: not-found (07 Q6).
   const notFoundState = <NotFoundState title="Application not found" description="This application doesn't exist or isn't available to you." backHref={toHref("applications")} backLabel="Back to applications" />;
   if (isNotFoundError(appQuery.error)) return notFoundState;
@@ -74,12 +76,15 @@ export default function ApplicationDetailPage({ params }: { params: Promise<{ id
       </div>
     );
   }
-  if (!isInScope(access, principal.userId, { ownerUserId: app.submittedByUserId, managerId: candidateQuery.data?.managerId ?? null })) return notFoundState;
+  // The board's own rule, so a card never opens as not-found: a Saved draft has no submitter (2026-12-11).
+  if (scopeApplications(principal, [app], candidateQuery.data ? [candidateQuery.data] : []).length === 0) return notFoundState;
 
   const candidate = candidateQuery.data;
   const job = jobQuery.data;
   const next = NEXT_STATUS[app.status];
   const emails = (inboxQuery.data?.messages ?? []).filter((m) => m.applicationId === app.id);
+  // The job applied to, for its description and its employer's card (2026-12-10).
+  const jobState: AppliedJobState = { job, isLoading: jobQuery.isLoading, error: jobQuery.error, onRetry: () => void jobQuery.refetch() };
 
   return (
     <div className="bq-page">
@@ -137,6 +142,7 @@ export default function ApplicationDetailPage({ params }: { params: Promise<{ id
               </ul>
             )}
           </Card>
+          <AppliedJobDescription state={jobState} />
         </div>
 
         <div className="space-y-5">
@@ -161,6 +167,7 @@ export default function ApplicationDetailPage({ params }: { params: Promise<{ id
               <Detail label="Submitted by">{actorName(app.submittedByUserId) ?? "—"}</Detail>
             </dl>
           </Card>
+          <AppliedJobCompany state={jobState} companyName={app.companyNameAtApply} />
         </div>
       </div>
     </div>

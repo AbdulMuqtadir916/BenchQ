@@ -1,3 +1,4 @@
+import { StudySchema } from "@/lib/schemas/resume-document";
 import { z } from "zod";
 import type { BaseResume, Resume, ResumeShelf, ResumeVersion } from "@/lib/schemas/resume";
 import { ResumeShelfSchema } from "@/lib/schemas/resume";
@@ -71,9 +72,9 @@ export const ResumeVersionDto = VersionDto.extend({
   full_name: text, title: text, city: text, state: text, country: text, email: text, phone: text,
   work_authorization: text, github: text, linkedin: text, summary: text, summary_id: z.string().nullable().optional(),
   skills: list(z.object({ id: z.string(), category: text, name: text })),
-  experiences: list(z.object({ id: z.string(), job_title: text, company: text, location: text, dates: text, start: text, end: text, current: z.boolean().optional(), bullets })),
+  experiences: list(z.object({ id: z.string(), job_title: text, employment_type: text.optional(), company: text, location: text, dates: text, start: text, end: text, current: z.boolean().optional(), bullets })),
   projects: list(z.object({ id: z.string(), name: text, url: text, dates: text, technologies: text, bullets })),
-  educations: list(z.object({ id: z.string(), degree: text, institution: text, graduation_date: text, grade: text })),
+  educations: list(z.object({ id: z.string(), degree: text, institution: text, graduation_date: text, grade: text, study: StudySchema.optional() })),
   certifications: list(Entry),
   awards: list(Entry),
   languages: list(z.object({ id: z.string(), name: text })),
@@ -141,11 +142,11 @@ export function toResumeDocument(v: ResumeVersionDto): ResumeDocument {
     summary: { id: v.summary_id ?? `summary_${v.id}`, html: escapeHtml(v.summary) },
     experience: v.experiences.map((e) => ({
       id: e.id, company: e.company, title: e.job_title, location: e.location, dates: e.dates, start: e.start, end: e.end,
-      current: e.current ?? false, bullets: e.bullets.map(rich),
+      ...(e.employment_type && {employmentType:e.employment_type}), current: e.current ?? false, bullets: e.bullets.map(rich),
     })),
     // A skill row is one category: its skills in order, comma-separated (the parser's `technical_skills`).
     skills: [...families].map(([category, items], i) => ({ id: `skills_${i}`, category, items: items.join(", ") })),
-    education: v.educations.map((e) => ({ id: e.id, school: e.institution, degree: e.degree, graduationDate: e.graduation_date, grade: e.grade })),
+    education: v.educations.map((e) => ({ id: e.id, school: e.institution, degree: e.degree, graduationDate: e.graduation_date, grade: e.grade, ...(e.study && {study:e.study}) })),
     certifications: v.certifications.map((c) => ({ id: c.id, name: c.name, issuer: c.issuer, date: c.date, detail: c.detail })),
     awards: v.awards.map((c) => ({ id: c.id, name: c.name, issuer: c.issuer, date: c.date, detail: c.detail })),
     projects: v.projects.map((p) => ({ id: p.id, name: p.name, link: p.url, dates: p.dates, technologies: p.technologies, bullets: p.bullets.map(rich) })),

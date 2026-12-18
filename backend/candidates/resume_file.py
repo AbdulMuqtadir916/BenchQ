@@ -1,10 +1,9 @@
 """A résumé version's file when it has no upload of its own (docs/02 §8.2). Only an uploaded base's version 1 is a file
 as uploaded; any other version (a later one, a promoted base's, a tailored one) is laid out here from its own columns,
 when asked: one plain, single-column page, as HTML the route prints to PDF with the backend's headless Chromium, or as a
-Word file. No AI: every word is the version's, in `resume_text`'s order (§4.8); work authorization and languages stay
+Word file in the version's template's look (`resume_docx`). No AI: every word is the version's, in `resume_text`'s order (§4.8); work authorization and languages stay
 out, as on the studio's paper. A version's row never changes, so the same version always comes out the same."""
 import html as _html
-import io
 import re
 
 from backend.candidates.resume_text import _join, _t
@@ -168,86 +167,8 @@ def html(row, links: dict | None = None) -> str:
     return "".join(out)
 
 
-def _hyperlink(paragraph, text: str, href: str) -> None:
-    """A clickable link in a Word paragraph (python-docx has no call for one)."""
-    from docx.opc.constants import RELATIONSHIP_TYPE
-    from docx.oxml import OxmlElement
-    from docx.oxml.ns import qn
+def docx(row, links: dict | None = None, template: str | None = None) -> bytes:
+    """The version as a Word file in its template's look, laid out as the studio's paper (`resume_docx`, 2026-12-10)."""
+    from backend.candidates import resume_docx
 
-    link = OxmlElement("w:hyperlink")
-    link.set(qn("r:id"), paragraph.part.relate_to(href, RELATIONSHIP_TYPE.HYPERLINK, is_external=True))
-    run, props, underline, words = (OxmlElement("w:r"), OxmlElement("w:rPr"), OxmlElement("w:u"),
-                                    OxmlElement("w:t"))
-    underline.set(qn("w:val"), "single")
-    props.append(underline)
-    words.text = text
-    words.set(qn("xml:space"), "preserve")
-    run.append(props)
-    run.append(words)
-    link.append(run)
-    paragraph._p.append(link)
-
-
-def docx(row, links: dict | None = None) -> bytes:
-    """The version as a Word file: the same layout as the PDF, on the version's paper."""
-    from docx import Document
-    from docx.enum.text import WD_TAB_ALIGNMENT
-    from docx.shared import Inches, Mm, Pt
-
-    doc = layout(row, links)
-    document = Document()
-    page = document.sections[0]
-    page.page_width, page.page_height = (Mm(210), Mm(297)) if is_a4(row.page_format) else (Inches(8.5), Inches(11))
-    page.top_margin, page.bottom_margin = Inches(_MARGINS["top"]), Inches(_MARGINS["bottom"])
-    page.left_margin, page.right_margin = Inches(_MARGINS["left"]), Inches(_MARGINS["right"])
-    width = page.page_width - page.left_margin - page.right_margin
-    normal = document.styles["Normal"]
-    normal.font.name, normal.font.size = "Arial", Pt(10.5)
-    normal.paragraph_format.space_after = Pt(2)
-
-    def line(text: str = "", size: float | None = None, bold: bool = False, italic: bool = False):
-        paragraph = document.add_paragraph()
-        if text:
-            run = paragraph.add_run(text)
-            run.bold, run.italic = bold, italic
-            if size:
-                run.font.size = Pt(size)
-        return paragraph
-
-    if doc["name"]:
-        line(doc["name"], size=18, bold=True)
-    if doc["title"]:
-        line(doc["title"], size=11.5)
-    if doc["contact"]:
-        paragraph = line()
-        for index, (text, href) in enumerate(doc["contact"]):
-            if index:
-                paragraph.add_run(" | ")
-            if href:
-                _hyperlink(paragraph, text, href)
-            else:
-                paragraph.add_run(text)
-    for heading, entries in doc["sections"]:
-        line(heading.upper(), size=11, bold=True).paragraph_format.space_before = Pt(10)
-        for entry in entries:
-            if entry.get("head") or entry.get("side"):
-                paragraph = line()
-                paragraph.paragraph_format.tab_stops.add_tab_stop(width, WD_TAB_ALIGNMENT.RIGHT)
-                if entry.get("href") and entry.get("head"):
-                    _hyperlink(paragraph, entry["head"], entry["href"])
-                elif entry.get("head"):
-                    paragraph.add_run(entry["head"]).bold = True
-                if entry.get("side"):
-                    paragraph.add_run(f"\t{entry['side']}")
-            if entry.get("sub"):
-                line(entry["sub"], italic=True)
-            if entry.get("text"):
-                paragraph = line()
-                if entry.get("label"):
-                    paragraph.add_run(f"{entry['label']}: ").bold = True
-                paragraph.add_run(entry["text"])
-            for bullet in entry.get("bullets") or []:
-                document.add_paragraph(bullet, style="List Bullet")
-    out = io.BytesIO()
-    document.save(out)
-    return out.getvalue()
+    return resume_docx.docx(row, links, template)

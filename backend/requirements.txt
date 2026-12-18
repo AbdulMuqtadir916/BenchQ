@@ -52,5 +52,7 @@ cryptography>=44.0.0
 # The spaCy model is pinned by URL and hash; about 600 MB in the image and loaded once per process.
 presidio-analyzer==2.2.362
 spacy==3.8.18
+# Match the passing CI dependency set. Weasel 1.1 switches to httpx2.
+weasel==1.0.1
 phonenumbers==9.0.42
 en_core_web_lg @ https://github.com/explosion/spacy-models/releases/download/en_core_web_lg-3.8.0/en_core_web_lg-3.8.0-py3-none-any.whl#sha256=293e9547a655b25499198ab15a525b05b9407a75f10255e405e8c3854329ab63

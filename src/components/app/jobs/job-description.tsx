@@ -1,11 +1,12 @@
-import { describeJob } from "@/lib/format/job-description";
+import { describeJob, type DescriptionBlock } from "@/lib/format/job-description";
 
 /**
  * A job's description laid out from the structure its text has (src/lib/format/job-description.ts): the job's facts,
  * headings, bullet lists and paragraphs. The job's preview and its page both show it this way.
  */
-export function JobDescription({ text }: { text: string }) {
-  const blocks = describeJob(text);
+export function JobDescription({ text, blocks: given }: { text?: string; blocks?: DescriptionBlock[] }) {
+  // Blocks already laid out (the applied job's page, less its part about the employer), else the text's own.
+  const blocks = given ?? describeJob(text ?? "");
   return (
     <div className="space-y-3 text-sm leading-6 text-[var(--color-text-2)]">
       {blocks.map((block, index) => {

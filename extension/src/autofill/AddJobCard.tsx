@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { addJob, BENCHQ_URL, getCandidateJob, isSessionExpired, type Application, type BenchqJob } from "../api";
-import { button, MOTION, MUTED_TEXT, SOFT_TEXT } from "../ui";
+import { button, INPUT, MOTION, MUTED_TEXT, SOFT_TEXT } from "../ui";
 import PanelNotice from "../PanelNotice";
 import { CompanyLogo } from "./CompanyLogo";
 import { CHECK, SPINNER_ICON } from "./icons";
@@ -54,7 +54,6 @@ const ADD_CARD = "grid gap-5 rounded-[var(--radius-xl)] border border-[var(--col
 const LABEL = "text-caption font-[700] uppercase tracking-wider text-[var(--color-text-3)]";
 const VALUE = "text-sm font-[600] text-[var(--color-text)] wrap-anywhere";
 /** An input of the edit form: an opaque box that turns blue when it has the focus. */
-const INPUT = `w-full rounded-[var(--radius-lg)] border border-[var(--color-border-strong)] bg-[var(--color-surface)] px-3 py-2.5 text-sm text-[var(--color-text)] placeholder:text-[var(--color-text-3)] transition-[border-color,box-shadow] ${MOTION} focus-visible:border-[var(--color-primary)] focus-visible:shadow-[var(--ring-input)] focus-visible:outline-none disabled:cursor-not-allowed disabled:bg-[var(--color-surface-2)]`;
 /** The page that adds a job, under the candidate: it scrolls on its own, so a long edit form never cuts off what's under
  * it, with room under the last link. */
 const PAGE = "-mx-3 min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pt-0.5 pb-5 [scrollbar-color:var(--color-border-strong)_transparent] [scrollbar-width:thin]";
@@ -63,7 +62,7 @@ const QUIET_ACTION = `inline-flex items-center gap-1.5 text-caption font-[650] t
 const FIELD_LABELS = { title: "Job title", company: "Company", location: "Location", description: "Description" } as const;
 
 /** A posting's description as text: its HTML (a JobPosting's) read, with a line for each paragraph and list item. */
-function plainText(description: string): string {
+export function plainText(description: string): string {
   if (!/<[a-z][\s\S]*>/i.test(description)) return description.trim();
   const lined = description.replace(/<(?:br|\/p|\/li|\/h[1-6]|\/div|\/ul|\/ol)\b[^>]*>/gi, "\n");
   const text = textOfHtml(lined);
@@ -72,7 +71,8 @@ function plainText(description: string): string {
 
 /** When the page is read again while it shows no job yet: pages that build themselves after they load, or after an
  * app moves to another job in place, which can take a while to fetch it. Stops once the job is found. */
-const LOOK_AGAIN_MS = [1000, 2500, 5000, 9000, 15000];
+// A page that draws its job late gets a last look at 25 s (2026-12-10).
+const LOOK_AGAIN_MS = [1000, 2500, 5000, 9000, 15000, 25000];
 
 /** A link without its fragment or a trailing slash, so one job's page matches however it was opened. */
 const sameUrl = (url: string) => url.replace(/#(?:top|apply|application|description)?$/i, "").replace(/\/+$/, "");
@@ -179,6 +179,12 @@ function CaptureCard({ userId, tab, firmId, candidateId, candidateName, knownUrl
   const legacyUrl = legacy?.url;
   const tabId = tab && offersPage(tab.url, legacyId ? [] : knownUrls) ? tab.id : null;
   const [job, setJob] = useState<PageJob | null>(null);
+  // The page isn't a job's but holds a form: said so, rather than nothing (2026-12-10).
+  const [isOtherForm, setIsOtherForm] = useState(false);
+  const [isClosedPage, setIsClosedPage] = useState(false);
+  // The BDE read a page BenchQ didn't know as a job's as one ("Read this page as a job", 2026-12-10): its reading is
+  // checked and saved the same way, with its fields open to fix.
+  const [isManual, setIsManual] = useState(false);
   // The BDE's edits, by the job's link alone: a later reading of the same page (a fuller one, a requisition ID that
   // loads late) keeps them, and so does a card drawn afresh (`drafts`).
   const [edits, setEdits] = useState<{ key: string; values: Draft }>();
@@ -234,15 +240,28 @@ function CaptureCard({ userId, tab, firmId, candidateId, candidateName, knownUrl
     const look = () => {
       const readNumber = ++latest;
       void readJobPage(tabId).then(found => {
-        if (!isLive || readNumber !== latest || !found?.isJobPage) return;
+        if (!isLive || readNumber !== latest) return;
+        setIsClosedPage(Boolean(found && !found.isJobPage && found.isExpired));
+        if (!found?.isJobPage) { setIsOtherForm(Boolean(found?.hasForm)); return; }
+        setIsOtherForm(false);
         if (legacyId && found.title && found.url === legacyUrl) onPageTitle?.(legacyId, found.title);
         setJob(shown => !shown || shown.url === found.url ? found : shown);
       }, () => undefined);
     };
+    let isReading = false;
     const read = () => {
+      isReading = true;
       look();
       timers = LOOK_AGAIN_MS.map((wait) => setTimeout(look, wait));
     };
+    // A tab that finishes loading (a redirect that landed, a page that drew its job late) is looked at again.
+    const onUpdated = (id: number, change: { status?: string }) => {
+      if (id !== tabId || change.status !== "complete" || !isLive || !isReading) return;
+      timers.forEach(clearTimeout);
+      read();
+    };
+    const tabUpdates = typeof chrome === "undefined" ? undefined : chrome.tabs?.onUpdated;
+    tabUpdates?.addListener(onUpdated);
     // A site BenchQ may not read can't be looked at yet: the card asks for it instead.
     void missingAccess(tabId).then((missing) => {
       if (!isLive) return;
@@ -252,8 +271,24 @@ function CaptureCard({ userId, tab, firmId, candidateId, candidateName, knownUrl
     return () => {
       isLive = false;
       timers.forEach(clearTimeout);
+      tabUpdates?.removeListener(onUpdated);
     };
   }, [tabId, allowed, legacyId, legacyUrl, onPageTitle]);
+
+  /** The manual fallback: the page read as a job's whatever its signals say, its fields open to check (2026-12-10). */
+  const readAsJob = async () => {
+    if (tabId === null) return;
+    setState({ status: "idle" });
+    const found = await readJobPage(tabId, undefined, true).catch(() => null);
+    if (!mounted.current) return;
+    if (!found?.isJobPage) {
+      setState({ status: "error", text: "BenchQ couldn’t read this page. Try again once it has loaded." });
+      return;
+    }
+    setIsManual(true);
+    setEditing(true);
+    setJob(found);
+  };
 
   /** Chrome's own prompt, which it shows only from a click: asked before anything is awaited. */
   const allow = async () => {
@@ -299,25 +334,49 @@ function CaptureCard({ userId, tab, firmId, candidateId, candidateName, knownUrl
       </button>
     </section> };
   }
-  if (tabId === null || !job) return { node: state.status === "error" ? <PanelNotice title="Couldn’t read this job">{state.text}</PanelNotice> : null, isJob: false };
+  if (tabId === null || !job) {
+    // A page BenchQ doesn't know as a job's can still be read as one, by the BDE's say-so (2026-12-10).
+    const readButton = tabId !== null && (
+      <button type="button" data-slot="read-as-job" className={button("secondary", "compact")} onClick={() => void readAsJob()}>
+        Read this page as a job
+      </button>
+    );
+    return { node: state.status === "error" ? <PanelNotice title="Couldn’t read this job" actions={readButton || undefined}>{state.text}</PanelNotice>
+      : isClosedPage ? <PanelNotice title="This job has expired" actions={readButton || undefined}>The page says it’s no longer open.</PanelNotice>
+      // A form on a page BenchQ doesn't know as a job's: BenchQ can't autofill it, so the BDE fills it (2026-12-10).
+      : isOtherForm && readButton ? <PanelNotice title="Fill this form manually" actions={readButton}>BenchQ couldn’t run Autofill on this page.</PanelNotice>
+        : readButton ? <div data-slot="read-as-job-row" className="flex justify-end">{readButton}</div> : null, isJob: false };
+  }
 
   // Still the page of the job BenchQ has (not one the tab moved on to): show BenchQ's details, not the page's reading.
   const sameKnown = known?.url && isSameJob(job.url, known.url) ? known : null;
   const shown: PageJob = sameKnown ? { ...job, title: placeholderTitle(sameKnown.title, job.ids) ? job.title : sameKnown.title!, company: sameKnown.company || job.company,
     location: sameKnown.location ?? job.location, description: sameKnown.description || job.description } : { ...job, ...draft };
-  // The page's logo stays while the company is still the page's: an edit that tidies its name keeps it.
-  if (shown.company !== job.company && !sameCompany(shown.company, job.company)) delete shown.logoUrl;
+  // The page's logo, and what it states about the employer (2026-12-10), stay while the company is still the page's: an
+  // edit that tidies its name keeps them; one that names another company drops them.
+  if (shown.company !== job.company && !sameCompany(shown.company, job.company)) {
+    delete shown.logoUrl;
+    delete shown.companyProfile;
+  }
   const description = plainText(shown.description);
-  const missing = !shown.title.trim() || !shown.company.trim() || !description;
+  const needed = [!shown.title.trim() && "the job title", !shown.company.trim() && "the company", !description && "the description"]
+    .filter((part): part is string => Boolean(part));
+  const missing = needed.length > 0;
   const isAdded = state.status === "added";
   const isBusy = state.status === "adding";
   const editFields = !sameKnown && !isAdded && (editing || missing);
   const details = detailsOf(shown);
+  // The posting says it's over: said above Save, which stays for a job the BDE knows is open (2026-12-11).
+  const expiredNotice = job.isExpired && <PanelNotice title="This job has expired">The page says it’s no longer open. Check it before saving.</PanelNotice>;
   const errorNotice = state.status === "error" && <PanelNotice title="Couldn’t add this job">{state.text}</PanelNotice>;
+  // Save waits for these, so the card says why rather than only greying the button out (2026-12-11).
+  const missingNotice = (where: string) => !sameKnown && !isAdded && !isLookingUp && missing && <PanelNotice title="Fill these in to save the job" warning>
+    BenchQ couldn’t read {needed.join(", ").replace(/, ([^,]+)$/, " and $1")} on this page. {where}
+  </PanelNotice>;
   const add = async () => {
     setState({ status: "adding" });
     try {
-      const fresh = await readJobPage(tabId);
+      const fresh = await readJobPage(tabId, undefined, isManual);
       if (!mounted.current) return;
       if (!isSamePosting(fresh, job)) {
         // The card shows what the page shows now. The BDE's edits stay with this posting's link (`drafts`): another
@@ -349,8 +408,8 @@ function CaptureCard({ userId, tab, firmId, candidateId, candidateName, knownUrl
   if (isDetailsShown) {
     // The design's Job Details page, for the job as the card has it (the BDE's edits too), with Save at its foot.
     const facts = factsOf({ title: shown.title || "Job on this page", company: shown.company, location: shown.location,
-      logoUrl: shown.logoUrl, description: shown.description }, shown);
-    return { isJob: true, isDetails: true, node: <JobDetails job={facts} onBack={() => setIsDetailsShown(false)} actionNotice={errorNotice} actions={<>
+      logoUrl: shown.logoUrl, description: shown.description, companyProfile: shown.companyProfile }, shown);
+    return { isJob: true, isDetails: true, node: <JobDetails job={facts} onBack={() => setIsDetailsShown(false)} actionNotice={errorNotice || expiredNotice || missingNotice("Go back to add what’s missing.")} actions={<>
       <button type="button" data-slot="add-job-details-back" className={button("secondary", "large")} onClick={() => setIsDetailsShown(false)}>Back</button>
       {save}
     </>} /> };
@@ -387,6 +446,8 @@ function CaptureCard({ userId, tab, firmId, candidateId, candidateName, knownUrl
       </dl>}
     </section>
     {errorNotice}
+    {expiredNotice}
+    {missingNotice("Add what’s missing above, then save.")}
     {save}
     {isAdded && <p role="status" className={`flex items-center justify-center gap-1 ${MUTED_TEXT} [&_svg]:size-[var(--icon-sm)]`}>{CHECK}{state.text}</p>}
     <div className="flex flex-wrap items-center justify-center gap-x-5 gap-y-1">

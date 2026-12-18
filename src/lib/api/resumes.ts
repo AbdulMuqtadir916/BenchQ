@@ -6,7 +6,7 @@ import { ResumeShelfDto, ResumeVersionDto, toOpenedResume, toResumeShelf } from 
 import { AutofillSavedDto, AutofillVersionDto, toAutofillChangeBody, toResumeAutofill, toVersionAutofill } from "./dto/resume-autofill";
 import { toBackendContent } from "./dto/resume-content";
 import { fromBackendId, toBackendId } from "./dto/demo-ids";
-import { http } from "./http";
+import { http, type FileDownload } from "./http";
 import { ApiError } from "./client";
 
 /**
@@ -65,6 +65,9 @@ async function readVersion(firmId: string, versionId: string): Promise<ResumeVer
 export type ShelfLoader = (candidateId: string) => Promise<ResumeShelf>;
 
 const live = {
+  /** A version as an editable Word file, in its template's look (the backend's `?format=docx`, 2026-12-10). */
+  wordFile: (firmId: string, candidateId: string, versionId: string, templateId?: string) =>
+    http.file(`${candidatePath(firmId, candidateId)}/${toBackendId(versionId)}/file`, { query: { format: "docx", template: templateId } }),
   shelf: async (firmId: string) => toResumeShelf(await http.get(firmPath(firmId), ResumeShelfDto), firmId),
   shelfByCandidate: async (firmId: string, candidateId: string) =>
     toResumeShelf(await http.get(candidatePath(firmId, candidateId), ResumeShelfDto), firmId),
@@ -126,6 +129,7 @@ const Uploaded = z.object({ restored: z.boolean() });
  * scope. Résumés come only from the backend: there is no mock (decided 2026-11-11).
  */
 export const resumesApi = {
+  wordFile: (firmId: string, candidateId: string, versionId: string, templateId?: string): Promise<FileDownload> => live.wordFile(firmId, candidateId, versionId, templateId),
   /** Every base and résumé of the candidates the principal sees (the Resume Builder library). */
   shelf: (firmId: string): Promise<ResumeShelf> => live.shelf(firmId),
 

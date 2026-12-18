@@ -96,7 +96,7 @@ export function textOfHtml(html: string): string {
 
 /** A job as its details page shows it: its title, company, place, logo and description, and what its page stated, each
  * worded as Add job words it (`detailsOf`). `pay`: the pay in words when the page stated none. */
-export function factsOf(job: Pick<JobFacts, "title" | "company" | "location" | "logoUrl" | "description">, stated: StatedDetails,
+export function factsOf(job: Pick<JobFacts, "title" | "company" | "location" | "logoUrl" | "description" | "companyProfile">, stated: StatedDetails,
   pay: string | null = null): JobFacts {
   const named = new Map(detailsOf(stated));
   return { ...job, workMode: named.get("Work mode") ?? null, employmentType: named.get("Employment") ?? null,
@@ -124,6 +124,8 @@ export function savedJobFacts(job: JobSummary, details: Application | null, stor
     location: details?.location ?? stored?.location ?? live?.location ?? null,
     logoUrl: details?.logoUrl ?? stored?.logoUrl ?? live?.logoUrl,
     description: stored?.descriptionHtml || live?.description || stored?.description || null,
+    // What the employer's page stated about it: as Add job saved it, else as the page states it now (2026-12-10).
+    companyProfile: stored?.companyProfile ?? live?.companyProfile ?? null,
   }, stated, isWorded ? null : applicationPay(details) ?? payText(bounds?.salaryMin, bounds?.salaryMax));
 }
 

@@ -8,6 +8,7 @@ export const AiUseCaseSchema = z.enum([
   "EMAIL_CLASSIFY",
   "PRESET_TEST",
   "ADMIN_ASSISTANT",
+  "AUTOFILL",
   "OTHER",
 ]);
 export type AiUseCase = z.infer<typeof AiUseCaseSchema>;

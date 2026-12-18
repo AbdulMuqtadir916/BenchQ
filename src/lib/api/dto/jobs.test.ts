@@ -38,6 +38,14 @@ describe("a job from the backend (docs/02 §6.z): what a posting knows, nothing 
     expect(toFirmJob(FirmJobDto.parse({ ...posting, candidate_ids: [] }), "f").company.h1b).toBeNull();
   });
 
+  it("an added job's company is what its page stated (2026-12-10), each fact only when stated", () => {
+    const profile = { website: "https://acme.example.test", about: "Acme builds banks.", size: "1,001-5,000 employees", headquarters: "Atlanta, GA" };
+    expect(toFirmJob(FirmJobDto.parse({ ...posting, company_profile: profile, candidate_ids: [] }), "f").company).toMatchObject({
+      websiteUrl: "https://acme.example.test", about: "Acme builds banks.", industry: null, size: "1,001-5,000 employees", headquarters: "Atlanta, GA" });
+    expect(toFirmJob(FirmJobDto.parse({ ...posting, company_profile: { website: "javascript:x" }, candidate_ids: [] }), "f").company.websiteUrl).toBeNull();
+    expect(toFirmJob(FirmJobDto.parse({ ...posting, candidate_ids: [] }), "f").company).toMatchObject({ websiteUrl: null, about: null });
+  });
+
   it("a captured job is its candidate's, and says how it was added", () => {
     const job = toCapturedJob(CapturedPostingDto.parse({ ...posting, source: "manual", candidate_id: "c9", created: true, description: "Line one.\nLine two." }), "firm_hts");
     expect(job).toMatchObject({ candidateIds: ["c9"], description: "Line one.\nLine two.", provenance: { sourceType: "MANUAL", legalBasis: "USER_SESSION" } });
