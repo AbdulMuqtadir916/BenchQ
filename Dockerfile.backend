@@ -60,5 +60,7 @@ LABEL org.opencontainers.image.revision=${BUILD_SHA}
 EXPOSE 8000
 
 # Startup migrations remain the local default; production's installed deployer explicitly owns them.
-# The scheduler runs separately in exactly one worker container.
+# The same image runs the scheduler's worker (backend/scripts/start_worker.sh), in exactly one container.
+# No HEALTHCHECK here: the API and the worker check different things, so each service sets its own
+# (docker-compose.yml, operations/compose.production.yml: backend.scripts.check_ready --role api / --role worker).
 CMD ["sh", "backend/scripts/start.sh"]

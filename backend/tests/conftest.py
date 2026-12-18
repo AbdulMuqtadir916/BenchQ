@@ -49,6 +49,17 @@ def _email_switches_off(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _worker_state_file(tmp_path, monkeypatch):
+    """The worker's heartbeat file (backend/deployment.py WORKER_STATE, read by backend/worker_liveness.py) is a
+    test's own: a test never writes or deletes the container's real /tmp/benchq-worker-state.json."""
+    from backend import deployment, worker_liveness
+    path = tmp_path / "benchq-worker-state.json"
+    monkeypatch.setattr(deployment, "WORKER_STATE", path)
+    monkeypatch.setattr(worker_liveness, "DEFAULT_FILE", str(path))
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _clean_auth_throttle():
     """The sign-in failure counter is process-global by design, so a test that posts wrong passwords
     would otherwise lock out the tests that follow it."""

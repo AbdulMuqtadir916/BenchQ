@@ -54,10 +54,11 @@ RESUME_FILE_FAILED = "RESUME_FILE_FAILED"          # a résumé version's PDF or
 SEARCH_NOT_STARTED = "SEARCH_NOT_STARTED"          # a job search couldn't be launched
 DUPLICATE_RESUME = "DUPLICATE_RESUME"              # the file is already one of the candidate's bases
 MAILBOX_BUSY = "MAILBOX_BUSY"                      # a Google account's connect or clean-up is running; try shortly
+NOT_READY = "NOT_READY"                            # GET /ready only (backend/health.py): this copy can't serve yet
 
 CODES = frozenset(DEFAULT_CODES.values()) | {
     DAILY_LIMIT, TAILORINGS_RUNNING, NOT_CONFIGURED, RESUME_READER_FAILED, RESUME_READER_TIMEOUT,
-    RESUME_FILE_FAILED, SEARCH_NOT_STARTED, DUPLICATE_RESUME, MAILBOX_BUSY,
+    RESUME_FILE_FAILED, SEARCH_NOT_STARTED, DUPLICATE_RESUME, MAILBOX_BUSY, NOT_READY,
 }
 
 # The validation 422's detail: what the person can do (docs/02 §12.2, rule 4). The fields are in `errors`.

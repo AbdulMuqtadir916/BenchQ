@@ -19,6 +19,7 @@ SENDER_DETAIL = {
     "RATE_LIMITED": "Too many attempts. Try again in a few minutes.",       # backend/auth/throttle.py TOO_MANY
     "UNAVAILABLE": "The service is busy. Try again in a few seconds.",      # backend/statement_timeout.py BUSY
     "INTERNAL": problem.INTERNAL_DETAIL,                                    # main.py's crash and DataError handlers
+    "NOT_READY": "BenchQ isn't ready yet. Try again shortly.",              # backend/health.py NOT_READY_DETAIL
 }
 # JobNavigator leftovers whose raised 429/503/500 keep a default code until Abdul's clean-up (docs/02 §12.1).
 LEFTOVER_DEFAULT_CODES = frozenset({

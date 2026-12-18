@@ -309,28 +309,61 @@ def test_production_readiness_refuses_unknown_build_before_opening_database(monk
     connect.assert_not_called()
 
 
-def test_api_readiness_uses_read_only_connection_and_rejects_wrong_live_identity(monkeypatch):
+def test_api_readiness_reads_ready_then_rejects_wrong_live_identity(monkeypatch):
+    """The API's database and schema readiness is its own GET /ready (backend/health.py, bounded, honouring the
+    compatibility record); this check opens no connection of its own, then confirms /health's commit and mode."""
     import io
-    from unittest.mock import MagicMock
+    from urllib.error import HTTPError
     from backend import config, db_schema
     from backend.models import db
     from backend.scripts import check_ready
     monkeypatch.setattr(check_ready.startup_checks, "require_config", lambda _: None)
     monkeypatch.setattr(config, "IS_PRODUCTION", False)
     monkeypatch.setattr(check_ready, "build_commit", lambda: "a" * 40)
+    no_db = Mock(side_effect=AssertionError("the API's readiness is /ready, not a connection of its own"))
+    monkeypatch.setattr(db.engine, "connect", no_db)
+    monkeypatch.setattr(db_schema, "check_schema_at_head", no_db)
+    health = {"status": "ok", "commit": "a" * 40, "mode": "serving"}
+    asked = []
+    ready = {"status": 200}
+
+    def answer(url, **_kw):
+        asked.append(url.rsplit("/", 1)[-1])
+        if url.endswith("/ready") and ready["status"] != 200:
+            raise HTTPError(url, ready["status"], "Service Unavailable", {}, io.BytesIO(b"{}"))
+        return io.StringIO(json.dumps(health if url.endswith("/health") else {"status": "ready"}))
+
+    monkeypatch.setattr(check_ready, "urlopen", answer)
+    check_ready.check("api")
+    assert asked == ["ready", "health"]
+    health["commit"] = "b" * 40
+    with pytest.raises(RuntimeError, match="identity"):
+        check_ready.check("api")
+    health["commit"] = "a" * 40
+    ready["status"] = 503
+    with pytest.raises(RuntimeError, match="not ready"):
+        check_ready.check("api")
+    no_db.assert_not_called()
+
+
+def test_worker_readiness_uses_read_only_connection_schema_and_fresh_state(monkeypatch):
+    from unittest.mock import MagicMock
+    from backend import config, db_schema
+    from backend.models import db
+    from backend.scripts import check_ready
+    monkeypatch.setattr(check_ready.startup_checks, "require_config", lambda _: None)
+    monkeypatch.setattr(config, "IS_PRODUCTION", False)
     schema = Mock()
     monkeypatch.setattr(db_schema, "check_schema_at_head", schema)
     connection = MagicMock()
     connection.__enter__.return_value = connection
     monkeypatch.setattr(db.engine, "connect", lambda: connection)
-    health = {"status": "ok", "commit": "a" * 40, "mode": "serving"}
-    monkeypatch.setattr(check_ready, "urlopen", lambda *_args, **_kw: io.StringIO(json.dumps(health)))
-    check_ready.check("api")
+    state = Mock()
+    monkeypatch.setattr(check_ready, "check_worker_state", state)
+    check_ready.check("worker")
     assert [str(call.args[0]) for call in connection.execute.call_args_list] == ["SET TRANSACTION READ ONLY", "SELECT 1"]
     schema.assert_called_once_with()
-    health["commit"] = "b" * 40
-    with pytest.raises(RuntimeError, match="identity"):
-        check_ready.check("api")
+    state.assert_called_once_with()
 
 
 @pytest.mark.asyncio
